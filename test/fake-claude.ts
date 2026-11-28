@@ -3,6 +3,7 @@
 //   SLEEP:<s>   wait s seconds after the first message     TICK:<n>   n assistant lines, 100 ms apart
 //   FAIL        result is_error=true, exit 1                COMMIT     create and commit a file in cwd
 //   DIRTY       leave an uncommitted file in cwd            BIGLINE    one 10 MB assistant line
+//   BRANCH:<n>  check out a new local branch at HEAD~n first (n defaults to 0), as a worker may
 // Cost is cumulative per session across --resume, like the real total_cost_usd. A file named .fake-claude-nologin in
 // $HOME makes every call answer "Not logged in".
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -42,6 +43,8 @@ emit({ type: "system", subtype: "init", session_id: sessionId, cwd: process.cwd(
 say(`working on: ${prompt.slice(0, 60)}`);
 
 const kw = (name: string) => new RegExp(`${name}(?::(\\d+(?:\\.\\d+)?))?`).exec(prompt);
+const br = kw("BRANCH");
+if (br) Bun.spawnSync(["git", "checkout", "-qb", `own-${prior.turns + 1}`, `HEAD~${br[1] ?? 0}`]);
 if (kw("COMMIT")) {
   const f = `fake-${prior.turns + 1}.txt`;
   await Bun.write(f, `turn ${prior.turns + 1}\n`);

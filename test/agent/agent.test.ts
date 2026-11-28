@@ -91,6 +91,21 @@ describe("a turn", () => {
     expect(files).not.toContain(".wd-tmp");
   });
 
+  test("work committed on a branch of the worker's own still reaches the thread's branch; one that would drop commits goes beside it", async () => {
+    const sessionId = crypto.randomUUID();
+    await h.call("/start", h.turn({ sessionId, prompt: "BRANCH COMMIT first" }));
+    const first = await endOf("t1", 1);
+    expect(first).toMatchObject({ pushed: true, pushError: null });
+    expect(h.originHead("wd/t1")).toBe(first.head!);
+    // Branching from HEAD~1 leaves out the first commit, so wd/t1 keeps it and HEAD goes to wd/t1-head.
+    await h.call("/start", h.turn({ sessionId, turn: 2, resume: true, prompt: "BRANCH:1 COMMIT second" }));
+    const second = await endOf("t1", 2);
+    expect(second.pushed).toBe(false);
+    expect(second.pushError).toContain("HEAD is not on wd/t1 and lacks some of its commits; HEAD was pushed to wd/t1-head");
+    expect(h.originHead("wd/t1")).toBe(first.head!);
+    expect(h.originHead("wd/t1-head")).toBe(second.head!);
+  });
+
   test("a turn with no commits ahead of ref pushes nothing", async () => {
     await h.call("/start", h.turn({ prompt: "just talk" }));
     const end = await endOf();
