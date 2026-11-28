@@ -24,6 +24,9 @@ const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").tr
 export function turnEnv(s: StartTurn, wt: string, o: { path?: string; extra?: Record<string, string> } = {}): Record<string, string> {
   const home = process.env.HOME ?? userInfo().homedir, user = process.env.USER ?? userInfo().username;
   return {
+    // Compact at 200k tokens, not near the 1M window: every call re-reads the whole context, so a long turn at 400k
+    // costs about twice one compacted at 200k. The agent's envFile may override it.
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
     ...(o.extra ?? {}),   // the agent's envFile (e.g. ANTHROPIC_API_KEY); the fixed entries below still win
     HOME: home, USER: user, LOGNAME: process.env.LOGNAME ?? user,
     PATH: o.path ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
