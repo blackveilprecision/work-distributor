@@ -109,6 +109,14 @@ export class Scheduler {
     return this.get(id);
   }
 
+  // Priority only orders the queue, so only a queued thread's can change; its follow-ups stay with it.
+  setPriority(id: string, on: boolean) {
+    const t = this.get(id);
+    if (t.state !== "queued") throw new HttpError(409, `only a queued thread's priority can change, not a ${t.state} one's`);
+    this.db.setThread(id, { priority: on ? 1 : 0 });
+    return this.get(id);
+  }
+
   async release(id: string) {
     const t = this.get(id);
     if (t.state === "queued" || t.state === "running") throw new HttpError(409, `cancel a ${t.state} thread instead`);

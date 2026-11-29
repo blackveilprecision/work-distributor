@@ -22,12 +22,12 @@ async function setup(opts: { drop?: boolean } = {}) {
   return { coord, cfg, server, refresh, client, events, ctl };
 }
 
-test("declares the channel capability and the eight tools", async () => {
+test("declares the channel capability and the ten tools", async () => {
   const { client } = await setup();
   expect(client.getServerCapabilities()?.experimental).toHaveProperty("claude/channel");
   expect(client.getInstructions()).toContain("channel");
   const names = (await client.listTools()).tools.map((t) => t.name).sort();
-  expect(names).toEqual(["wd_ack", "wd_cancel", "wd_hosts", "wd_inbox", "wd_release", "wd_send", "wd_status", "wd_submit"]);
+  expect(names).toEqual(["wd_ack", "wd_cancel", "wd_hosts", "wd_inbox", "wd_priority", "wd_queue", "wd_release", "wd_send", "wd_status", "wd_submit"]);
 });
 
 test("tools call the coordinator and return at once", async () => {
@@ -102,7 +102,7 @@ test("stream: reconnects with backoff after the connection drops, without duplic
 
 test("tools come from the coordinator; a changed list on reconnect sends tools/list_changed", async () => {
   const { coord, cfg, server, refresh, client, events, ctl } = await setup();
-  expect((await client.listTools()).tools.length).toBe(8);
+  expect((await client.listTools()).tools.length).toBe(10);
   void streamReports(cfg, server, ctl.signal, 20, 100, refresh);   // what wd mcp wires up
   await until(() => coord.reqs.some((q) => q.path.startsWith("/reports/stream")));
   await Bun.sleep(50);
