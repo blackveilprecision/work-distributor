@@ -77,7 +77,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
     }
     if (method === "POST" && path === "/threads") return json(s.submit(body as SubmitRequest), 201);
     if (method === "GET" && path === "/threads") return json(s.views(caller));
-    if ((m = path.match(/^\/threads\/([\w-]+)(?:\/(send|cancel|release|steps))?$/))) {
+    if ((m = path.match(/^\/threads\/([\w-]+)(?:\/(send|cancel|release|steps|priority))?$/))) {
       const [, id, act] = m;
       if (method === "GET" && act === "steps") {
         const num = (k: string) => (url.searchParams.has(k) ? Number(url.searchParams.get(k)) : undefined);
@@ -96,6 +96,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       }
       if (method === "POST" && act === "send") return json(s.send(id, body?.text), 202);
       if (method === "POST" && act === "cancel") return json(threadView(await s.cancel(id)));
+      if (method === "POST" && act === "priority") return json(threadView(s.setPriority(id, body?.priority !== false)));
       if (method === "POST" && act === "release") return json(threadView(await s.release(id)));
     }
     if (method === "GET" && path === "/reports") return json(reports.pending(caller, Number(url.searchParams.get("after") ?? 0)));

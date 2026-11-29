@@ -1,6 +1,6 @@
 // The MCP tools live here, not in `wd mcp`: that process runs as long as its Claude session, so tools defined in the
 // coordinator change with a coordinator restart. Each tool maps onto a caller API route.
-import { EFFORTS, type ThreadView } from "../shared/types";
+import { EFFORTS, type QueueView, type ThreadView } from "../shared/types";
 import { HttpError } from "./scheduler";
 
 const str = { type: "string" };
@@ -16,7 +16,9 @@ export const TOOLS = [
   tool("wd_cancel", "Cancel a thread.", { thread: str }, ["thread"]),
   tool("wd_release", "Free a thread's worktree (the branch stays pushed).", { thread: str }, ["thread"]),
   tool("wd_status", "State of one thread, or a one-line summary of this caller's newest 50 threads when no thread is given. Not needed to get results. full: the whole last message, which reports cut at 16000 chars.", { thread: str, full: { type: "boolean" } }),
+  tool("wd_priority", "Give a queued thread priority, or take it away with priority false. Its queued follow-ups stay with it.", { thread: str, priority: { type: "boolean" } }, ["thread"]),
   tool("wd_hosts", "List hosts and their headroom."),
+  tool("wd_queue", "Why queued threads and follow-ups have not started: each host's first failing check (memory, held for another thread, cpu load, usage-limit hold), and the usage-limit holds in force."),
   tool("wd_inbox", "Unacknowledged reports (backup for channel delivery)."),
   tool("wd_ack", "Acknowledge a report by id.", { id: { type: "number" } }, ["id"]),
 ];
@@ -38,7 +40,9 @@ export function toolRoute(name: string, a: any, caller: string): Route {
     case "wd_cancel": return { method: "POST", path: `/threads/${id(a.thread)}/cancel` };
     case "wd_release": return { method: "POST", path: `/threads/${id(a.thread)}/release` };
     case "wd_status": return a.thread ? { method: "GET", path: `/threads/${id(a.thread)}${a.full ? "?full=1" : ""}` } : { method: "GET", path: `/threads${c}`, shape: compact };
+    case "wd_priority": return { method: "POST", path: `/threads/${id(a.thread)}/priority`, body: { priority: a.priority !== false } };
     case "wd_hosts": return { method: "GET", path: "/hosts" };
+    case "wd_queue": return { method: "GET", path: "/queue", shape: (q: QueueView) => ({ ...q, queued: q.queued.map(({ prompt, ...e }) => e) }) };
     case "wd_inbox": return { method: "GET", path: `/reports${c}` };
     case "wd_ack": return { method: "POST", path: `/reports/${id(a.id)}/ack` };
   }

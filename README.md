@@ -164,6 +164,7 @@ wd reports --wait           # block until there is one, print it, exit 0
 wd ack <report id>
 wd release <id>             # remove the worktree; the branch stays pushed; no report (you asked for it)
 wd cancel <id>
+wd priority <id> [--off]    # move a queued thread ahead (or back) without losing its queued follow-ups
 wd hosts [--repo <owner/name>]   # --repo: per host, why a thread of that repo would not start there
 wd queue [--json]           # every caller: queued threads and why they wait, pending follow-ups, idle threads,
                             # what runs on each host and the last thing each running thread did
@@ -184,8 +185,8 @@ hc wait --children any      # returns when a report arrives
 
 ### From a Claude Code session (plugin)
 The plugin gives a session these tools:
-- `wd_submit`, `wd_send`, `wd_cancel`, `wd_release`;
-- `wd_status`, `wd_hosts`;
+- `wd_submit`, `wd_send`, `wd_cancel`, `wd_release`, `wd_priority`;
+- `wd_status`, `wd_hosts`, `wd_queue` (why queued work waits, and the usage-limit holds);
 - `wd_inbox`, `wd_ack`.
 
 It also brings a short skill. Reports reach the session in two ways:

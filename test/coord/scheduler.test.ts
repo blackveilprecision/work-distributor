@@ -62,6 +62,18 @@ describe("placement", () => {
     expect(state(h, id)).toBe("running");
   });
 
+  test("a queued thread's priority changes in place and keeps its follow-ups; a running one's is refused", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 2048 + 2048 + 100 });
+    const first = submit(h), second = submit(h);
+    h.sched.send(second, "and this");
+    h.sched.setPriority(second, true);
+    expect(h.db.all("SELECT text FROM sends WHERE thread=?", second)).toEqual([{ text: "and this" }]);
+    await h.sched.tick();
+    expect([state(h, first), state(h, second)]).toEqual(["queued", "running"]);
+    expect(() => h.sched.setPriority(second, false)).toThrow("not a running one's");
+  });
+
   test("floors: disk below the floor and memory below estimate + reserve are skipped", async () => {
     const h = harness();
     await ready(h, ["a"], { diskFreePct: 10 });

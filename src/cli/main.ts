@@ -139,6 +139,12 @@ const status = defineCommand({
   async run({ args }) { json(await call(cfgOf(args), "GET", `/threads/${args.id}${args.full ? "?full=1" : ""}`)); },
 });
 
+const priority = defineCommand({
+  meta: { name: "priority", description: "Give a queued thread priority (placed before threads without it), keeping its queued follow-ups. Prints the thread." },
+  args: { ...thread, off: { type: "boolean", description: "Take the priority away instead" }, ...caller },
+  async run({ args }) { json(await call(cfgOf(args), "POST", `/threads/${args.id}/priority`, { priority: !args.off })); },
+});
+
 const send = defineCommand({
   meta: { name: "send", description: "Queue a follow-up turn on a running or idle thread. It resumes the same session in the same worktree on the same host, after the current turn ends. Prints {queued: n}." },
   args: { ...thread, text: { type: "positional", required: true, valueHint: "text...", description: "The follow-up; several words are joined" }, ...caller },
@@ -355,7 +361,7 @@ export const main = defineCommand({
     description: "Queue Claude Code threads, run them on your hosts, and get reports back. The coordinator's address and token come from WD_URL and WD_TOKEN, or ~/.config/wd/client.json (WD_CLIENT_CONFIG names another file).",
   },
   subCommands: {
-    submit, ls, status, send, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, hosts, repo,
+    submit, ls, status, send, priority, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, hosts, repo,
     coord, host, agent, mcp, "init-local": initLocal,
   },
 });

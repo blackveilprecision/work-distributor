@@ -50,8 +50,11 @@ export async function loginCheck(cfg: AgentConfig): Promise<Login> {
   let res: any = null;
   try { const j = JSON.parse(r.out); res = Array.isArray(j) ? j.findLast((e) => e?.type === "result") : j; } catch {}
   let error: string | null = null;
+  // A usage limit is no broken login: the login works, and holding starts is the coordinator's usage-limit hold.
+  // Counted good, it is rechecked hourly, not every two minutes, and the host is not refused for api-billed turns.
+  const limited = !!res?.is_error && /usage limit|limit reached|hit your .*limit/i.test(String(res.result));
   if (!res) error = `claude -p gave no result (exit ${r.code}): ${(r.err || r.out).slice(0, 300)}`;
-  else if (res.is_error || /not logged in/i.test(String(res.result))) error = String(res.result ?? "is_error").slice(0, 300);
+  else if ((res.is_error && !limited) || /not logged in/i.test(String(res.result))) error = String(res.result ?? "is_error").slice(0, 300);
   const exp = Number(res?.credential_expires_at) || null;
   const l = { at: Date.now(), ok: !error, error, expires: exp && exp < 1e12 ? exp * 1000 : exp, claude: cfg.claude };
   if (mine === gen) login = l;
