@@ -59,7 +59,9 @@ for _ in $(seq 60); do
   sleep 5
 done
 [ -n "$run" ] || { echo "the release workflow for v$v did not start"; exit 1; }
-gh run watch "$run" --exit-status >/dev/null || { echo "the release workflow failed: gh run view $run --log-failed"; exit 1; }
+# Polled rather than `gh run watch`, which exits non-zero when the connection drops and so reads as a failed run.
+until s=$(gh run view "$run" --json status,conclusion -q '.status + " " + .conclusion' 2>/dev/null) && [ "${s%% *}" = completed ]; do sleep 15; done
+[ "$s" = "completed success" ] || { echo "the release workflow ended $s: gh run view $run --log-failed"; exit 1; }
 echo "v$v has its Linux binaries and formula"
 
 [ -n "$deploy" ] || exit 0
