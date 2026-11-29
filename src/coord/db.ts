@@ -59,6 +59,12 @@ export class Db {
     try { this.raw.exec("ALTER TABLE threads ADD COLUMN account TEXT"); } catch {}
     for (const c of ["est_cpu REAL DEFAULT 0", "cpu_rate REAL DEFAULT 0", "cpu_peak REAL DEFAULT 0", "cpu_at INTEGER", "cpu_base INTEGER DEFAULT 0"])
       try { this.raw.exec(`ALTER TABLE turns ADD COLUMN ${c}`); } catch {}
+    // Once: peaks recorded before 0.4.25 counted Linux file cache (systemd's MemoryPeak) and sized builds at several
+    // times their need. Clearing them sends estimates back to the size defaults until new turns are measured.
+    if (!this.meta("peaks_without_cache")) this.tx(() => {
+      this.run("UPDATE turns SET mem_peak=0 WHERE ended IS NOT NULL");
+      this.setMeta("peaks_without_cache", "1");
+    });
   }
   all<T>(sql: string, ...p: any[]): T[] { return this.raw.query(sql).all(...p) as T[]; }
   get<T>(sql: string, ...p: any[]): T | null { return (this.raw.query(sql).get(...p) as T) ?? null; }
