@@ -420,10 +420,12 @@ export class Scheduler {
       "SELECT SUM(MAX(est_mb-mem_peak,0)) s FROM turns WHERE host=? AND ended IS NULL", h.name)!.s ?? 0;
     const freeMb = p.memAvailMb + back - reserved - est.mb;
     if (freeMb < f.memReserveMb) return `memory ${p.memAvailMb + back - reserved} MB free, needs ${est.mb}+${f.memReserveMb}`;
-    // CPU never stops a start, as in Kubernetes: a build spreads over whatever cores are free, contention only slows it,
-    // and on Linux each turn is a systemd unit of its own, so busy turns get equal shares whatever their thread counts.
-    // CPU only ranks hosts: single-core speed times the idle share, split over the turns already there.
+    // CPU is compressible, as in Kubernetes: contention only slows a build, so it ranks hosts (single-core speed times the
+    // idle share, split over the turns already there) and stops a start only on a host loaded well past its cores, where
+    // every turn there would crawl. A hold looks past it (back > 0): the load ends with the running turns, like their memory.
     if (!p.cores) return { score: 0, freeMb };
+    const load = p.load1 ?? 0;
+    if (!back && load > p.cores * f.loadPerCore) return `cpu load ${load} on ${p.cores} cores, limit ${+(p.cores * f.loadPerCore).toFixed(1)}`;
     return { score: ((p.cpuScore ?? 1) * Math.max(0.05, 1 - (p.load1 ?? 0) / p.cores)) / (1 + run), freeMb };
   }
 

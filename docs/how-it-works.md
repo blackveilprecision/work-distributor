@@ -36,9 +36,10 @@ The scheduler ticks every `tickMs` (default 5 s). It considers queued threads wi
 - if it sets `maxThreads` (an optional cap; there is none by default), its running turns are fewer;
 - its free disk is at least `floors.diskFreePct` (default 15%);
 - its available memory, minus reservations, covers the memory estimate plus `floors.memReserveMb` (default 2048);
+- its 1-minute load average is at most `floors.loadPerCore` (default 1.5) times its cores;
 - it is not held for an earlier thread (see Holds below).
 
-CPU never stops a start. As in Kubernetes, CPU is treated as compressible and memory is not: a build spreads over whatever cores are free and contention only slows it, while running out of memory kills work. On Linux each turn is a systemd unit of its own, so busy turns get equal CPU shares whatever their thread counts.
+CPU stops a start only on a host loaded past 1.5 times its cores, where every turn there would crawl; below that it only ranks hosts. As in Kubernetes, CPU is treated as compressible and memory is not: a build spreads over whatever cores are free and contention only slows it, while running out of memory kills work. Follow-ups wait for the load like new threads do, and a hold ignores it, since the load ends with the running turns. On Linux each turn is a systemd unit of its own, so busy turns get equal CPU shares whatever their thread counts.
 
 The thread goes to the qualifying host where it would run fastest: the host's single-core speed times its idle share (1 minus the 1-minute load average over its cores, at least 0.05), divided by one more than the turns already running there, so threads placed together spread out before their builds reach the load average. Speed is a benchmark each agent runs when it starts and every 10 minutes after (sorting and a JSON round trip, best of three 200 ms runs); `cpuScore` is the best result so far, kept in `<dataDir>/speed` across restarts, because a busy host benchmarks slow and a host never gets faster. Among hosts within 5% of the best, the one with the most memory left over wins. More rules:
 - **Estimate:** memory, per repo and size (`small`, the default, and `heavy` keep separate histories, so a read-only review is not sized like the builds of the same repo): the p90 of each turn's peak over the last 20 turns of that repo's threads of that size, never less than 2048 MB. A `heavy` thread is estimated at least 8192 MB until 5 heavy turns of its repo are measured; after that its own history decides, so a repo whose builds peak at 4 GB does not wait for 10 GB of room. Light turns of a repo cannot shrink a heavy thread's estimate, or the memory cap that comes from it, because they are in the small history.
@@ -60,7 +61,7 @@ When an agent reports a `rate_limit_event` with status `rejected`, the turn's ac
    - HOME, USER, LOGNAME, `SHELL=/bin/bash`;
    - PATH: `path` from `agent.json`, or else the PATH an interactive login shell of the host user prints (`$SHELL -lic`, bash or zsh), read once when the agent starts, followed by the service's own. Tools that add themselves only in `~/.bashrc` or `~/.zshrc` (bun, nvm) are found this way;
    - a per-thread `TMPDIR` inside the worktree;
-   - `WD_THREAD`, `WD_KEY`, and `WD_DEADLINE`: when the runtime cap stops the turn, in epoch seconds. The headless note tells the session to finish, push and report before it. The note itself stays the same on every turn, because a system prompt that changed would lose the session's prompt cache;
+   - `WD_THREAD`, `WD_KEY`, and `WD_DEADLINE`: when the runtime cap stops the turn, in epoch seconds. The headless note tells the session to finish, push and report before it. The note also sets the report's shape for an orchestrator: the outcome and where it is first, then what changed and how it was verified, then what is left or blocked, with no preamble, narration or suggested next actions, over any output-style rules the user's own settings load. The note itself stays the same on every turn, because a system prompt that changed would lose the session's prompt cache;
    - `DISABLE_AUTOUPDATER=1`;
    - `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, `BASH_MAX_TIMEOUT_MS` (the turn's runtime) and `BASH_DEFAULT_TIMEOUT_MS=1800000` (see below).
    - `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000`: the session compacts at 200k tokens instead of near the 1M window, since every call re-reads the whole context. The envFile may set another value.
@@ -177,7 +178,7 @@ Hosts and repos can be listed in `coord.json` or registered through the caller A
 | `callerToken` | required | token for submitters |
 | `hosts.<name>` | | `{url, token, labels?, maxThreads?}`; labels and `maxThreads` normally come from the agent. Optional: hosts can be registered through the API |
 | `repos.<owner/name>` | | `{url, defaultRef, doctor?, requires?}`. Optional: repos can be registered through the API |
-| `floors` | `{diskFreePct: 15, memReserveMb: 2048}` | placement floors |
+| `floors` | `{diskFreePct: 15, memReserveMb: 2048, loadPerCore: 1.5}` | placement floors |
 | `tickMs`, `lostAfterSec`, `asleepLostSec`, `stallMin`, `runtimeMaxSec` | 5000, 120, 21600, 20, 14400 | timings |
 
 **Agent:** `~/.config/wd/agent.json`, the path in `WD_AGENT_CONFIG`, or `wd agent --config <file>`.
