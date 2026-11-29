@@ -6,7 +6,7 @@ import type { ThreadState, ThreadView } from "../shared/types";
 
 export interface ThreadRow {
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;
-  prompt: string; model: string | null; runner: "claude" | "pi" | null; billing: "api" | "session" | null; effort: string | null; requires: string; size: string | null; priority: number; ttl_hours: number;
+  prompt: string; model: string | null; runner: "claude" | "pi" | null; billing: "api" | "session" | null; effort: string | null; account: string | null; requires: string; size: string | null; priority: number; ttl_hours: number;
   state: ThreadState; host: string | null; epoch: number; turns: number; head: string | null; cost: number;
   last_message: string | null; reason: string | null; session_id: string; released: number;
   created: number; updated: number; idle_at: number | null; final_at: number | null;
@@ -56,6 +56,7 @@ export class Db {
     try { this.raw.exec("ALTER TABLE threads ADD COLUMN runner TEXT"); } catch {}
     try { this.raw.exec("ALTER TABLE threads ADD COLUMN billing TEXT"); } catch {}
     try { this.raw.exec("ALTER TABLE threads ADD COLUMN effort TEXT"); } catch {}
+    try { this.raw.exec("ALTER TABLE threads ADD COLUMN account TEXT"); } catch {}
     for (const c of ["est_cpu REAL DEFAULT 0", "cpu_rate REAL DEFAULT 0", "cpu_peak REAL DEFAULT 0", "cpu_at INTEGER", "cpu_base INTEGER DEFAULT 0"])
       try { this.raw.exec(`ALTER TABLE turns ADD COLUMN ${c}`); } catch {}
   }

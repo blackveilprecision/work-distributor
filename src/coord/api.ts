@@ -19,14 +19,14 @@ export function hostViews(s: Scheduler, repo?: string): HostView[] {
     if (!row) {
       return { name, os: "linux", state: "lost" as HostState, reason: "never seen", labels: c.labels ?? [], cores: 0, memTotalMb: 0, memAvailMb: 0,
         diskFreePct: 0, load1: 0, cpuScore: null, running: 0, maxThreads: c.maxThreads ?? null, claudeVersion: null, loginExpiresAt: null,
-        piVersion: null, piOk: false, piError: null, lastSeenAt: null, doctorFailed, ...why };
+        piVersion: null, piOk: false, piError: null, accounts: [], lastSeenAt: null, doctorFailed, ...why };
     }
     const hb = JSON.parse(row.hb) as Heartbeat, p = hb.probe;
     return { name, os: p.os, state: row.state as HostState, reason: row.reason, labels: hb.labels ?? c.labels ?? [], cores: p.cores,
       memTotalMb: p.memTotalMb, memAvailMb: p.memAvailMb, diskFreePct: p.diskFreePct, load1: p.load1 ?? 0, cpuScore: p.cpuScore ?? null,
       running: s.db.runningOn(name), maxThreads: s.maxThreads(row),
       claudeVersion: p.claudeVersion, loginExpiresAt: p.loginExpiresAt,
-      piVersion: p.piVersion ?? null, piOk: p.piOk ?? false, piError: p.piError ?? null, lastSeenAt: row.seen, doctorFailed, ...why };
+      piVersion: p.piVersion ?? null, piOk: p.piOk ?? false, piError: p.piError ?? null, accounts: hb.accounts ?? [], lastSeenAt: row.seen, doctorFailed, ...why };
   });
 }
 
@@ -115,10 +115,10 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       return json(hostViews(s, repo));
     }
     if (method === "GET" && path === "/queue") return json(s.queue(hostViews(s)));
-    // The usage-limit hold ends at the reset time Claude gave; a limit reset early (by the owner) is cleared here.
+    // A usage-limit hold ends at the reset time Claude gave; limits reset early (by the owner) are all cleared here.
     if (method === "DELETE" && path === "/hold") {
-      const was = Number(s.db.meta("hold_until") ?? 0) || null;
-      s.db.run("DELETE FROM meta WHERE k='hold_until'");
+      const was = s.db.get<{ m: number | null }>("SELECT MAX(CAST(v AS INTEGER)) m FROM meta WHERE k='hold_until' OR k LIKE 'hold:%'")!.m || null;
+      s.db.run("DELETE FROM meta WHERE k='hold_until' OR k LIKE 'hold:%'");
       return json({ cleared: was !== null && was > Date.now(), was: was ? new Date(was).toISOString() : null });
     }
     if (method === "PUT" && (m = path.match(/^\/hosts\/([^/]+)$/))) {

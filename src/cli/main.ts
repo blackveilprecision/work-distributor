@@ -44,7 +44,8 @@ async function tail(cfg: Cfg, id: string, v: { n?: string; turn?: string; follow
 
 export function queueText(q: QueueView): string {
   const out: string[] = [];
-  if (q.holdUntil) out.push(`usage-limit hold until ${new Date(q.holdUntil).toISOString()}`);
+  if (q.holdUntil) out.push(`usage-limit hold (host login) until ${new Date(q.holdUntil).toISOString()}`);
+  for (const [a, at] of Object.entries(q.accountHolds ?? {})) out.push(`usage-limit hold on account ${a} until ${new Date(at).toISOString()}`);
   out.push(`queued (${q.queued.length})`);
   for (const t of q.queued) out.push(`  ${[t.id, t.repo, t.tag ?? "-", t.caller, ago(t.since), t.priority ? "priority" : "", t.holds ? `holds ${t.holds}` : "", t.waiting ?? "starting"].filter(Boolean).join("  ")}`);
   if (q.followUps.length) out.push(`follow-ups (${q.followUps.length})`);
@@ -197,11 +198,11 @@ const ackCmd = defineCommand({
 // ---- the fleet ----
 
 const hosts = defineCommand({
-  meta: { name: "hosts", description: "Every host: state, running/max threads, available/total memory, free disk, why it is refused, and the repos whose doctor fails there." },
+  meta: { name: "hosts", description: "Every host: state, running/max threads, available/total memory, free disk, Claude accounts, why it is refused, and the repos whose doctor fails there." },
   args: { repo: { type: "string", valueHint: "owner/name", description: "Also say per host why a new thread of this repo would not start there now, or eligible" }, ...caller },
   async run({ args }) {
     for (const h of (await call(cfgOf(args), "GET", `/hosts${args.repo ? qs({ repo: args.repo }) : ""}`)) as HostView[])
-      console.log([h.name, h.state, `run=${runs(h)}`, cpu(h), `mem=${h.memAvailMb}/${h.memTotalMb}MB`, `disk=${h.diskFreePct}%`,
+      console.log([h.name, h.state, `run=${runs(h)}`, cpu(h), `mem=${h.memAvailMb}/${h.memTotalMb}MB`, `disk=${h.diskFreePct}%`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
         h.reason ?? "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
   },
@@ -217,12 +218,13 @@ const queue = defineCommand({
 });
 
 const hold = defineCommand({
-  meta: { name: "hold", description: "Show the usage-limit hold: after Claude rejects a turn for the usage limit, no new turn starts until the reset time it gave." },
-  args: { clear: { type: "boolean", description: "End the hold now, for a limit that was reset early (DELETE /hold)" }, ...caller },
+  meta: { name: "hold", description: "Show the usage-limit holds: after Claude rejects a turn for the usage limit, that account (or, without account tokens, the host login) starts no new turn until the reset time it gave." },
+  args: { clear: { type: "boolean", description: "End every hold now, for limits that were reset early (DELETE /hold)" }, ...caller },
   async run({ args }) {
     if (args.clear) return json(await call(cfgOf(args), "DELETE", "/hold"));
-    const h = ((await call(cfgOf(args), "GET", "/queue")) as QueueView).holdUntil;
-    console.log(h ? `new starts held until ${new Date(h).toISOString()} (wd hold --clear ends it)` : "no hold");
+    const q = (await call(cfgOf(args), "GET", "/queue")) as QueueView;
+    const held = [...(q.holdUntil ? [["host login", q.holdUntil] as const] : []), ...Object.entries(q.accountHolds ?? {})];
+    console.log(held.length ? held.map(([a, at]) => `${a} held until ${new Date(at).toISOString()}`).concat("(wd hold --clear ends them)").join("\n") : "no hold");
   },
 });
 

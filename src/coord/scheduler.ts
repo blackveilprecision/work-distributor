@@ -44,6 +44,8 @@ export function httpAgent(hostCfg: (name: string) => HostCfg | undefined): Agent
 }
 
 const DAY = 86_400_000;
+// The host-login hold keeps its pre-account key, so a hold armed before an upgrade still holds after it.
+export const holdKey = (account: string) => (account ? `hold:${account}` : "hold_until");
 const DEFAULT_MB = { small: 2048, heavy: 8192 };
 const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.9 * v.length) - 1] : 0);
 export type Est = { mb: number };
@@ -125,7 +127,7 @@ export class Scheduler {
 
   onHeartbeat(hb: Heartbeat): HeartbeatReply {
     const now = this.now(), prev = this.db.host(hb.host), p = hb.probe;
-    const reason = p.problems.length ? p.problems.join("; ") : (!p.loginOk && !p.piOk) ? [p.loginError, p.piError].filter(Boolean).join("; ") || "no working runner" : null;
+    const reason = p.problems.length ? p.problems.join("; ") : (!p.loginOk && !p.piOk && !hb.accounts?.length) ? [p.loginError, p.piError].filter(Boolean).join("; ") || "no working runner" : null;
     const state = reason ? "refused" : "ok";
     this.db.run("INSERT OR REPLACE INTO hosts(name,hb,seen,state,reason,since) VALUES(?,?,?,?,?,?)",
       hb.host, JSON.stringify(hb), now, state, reason, prev?.state === state ? prev.since : now);
@@ -175,10 +177,11 @@ export class Scheduler {
       let at = Number(info.resetsAt ?? info.resets_at ?? 0);
       if (!at) at = this.now() + 300_000;
       else if (at < 1e12) at *= 1000;
-      if (at <= Number(this.db.meta("hold_until") ?? 0)) return;
-      this.db.setMeta("hold_until", String(at));
+      const a = t.account ?? "";
+      if (at <= this.holdOf(a)) return;
+      this.db.setMeta(holdKey(a), String(at));
       this.db.setThread(t.id, { reason: `rate-limit hold until ${new Date(at).toISOString()}` });
-      this.reports.add(t.id, "turn", { reason: `rate-limit: session-billed starts held until ${new Date(at).toISOString()}` });
+      this.reports.add(t.id, "turn", { reason: `rate-limit: ${a ? `account ${a}` : "session-billed starts with the host's login"} held until ${new Date(at).toISOString()}` });
     } catch { /* a truncated line is not worth a crash */ }
   }
 
@@ -270,11 +273,13 @@ export class Scheduler {
     const epoch = t.epoch + 1, n = t.turns + 1, now = this.now();
     const h = this.db.host(host), probe = h ? (JSON.parse(h.hb) as Heartbeat).probe : null, memTotal = probe?.memTotalMb ?? 0;
     const memMax = Math.round(memTotal ? Math.min(est.mb * 2, memTotal * 0.9) : est.mb * 2);
+    const account = (h && this.account(t, h)) || "";
     const claimed = this.db.tx(() => {
-      const r = this.db.run("UPDATE threads SET state='running',host=?,epoch=?,turns=?,reason=NULL,updated=? WHERE id=? AND state=? AND epoch=?", host, epoch, n, now, t.id, back, t.epoch);
+      const r = this.db.run("UPDATE threads SET state='running',host=?,epoch=?,turns=?,account=?,reason=NULL,updated=? WHERE id=? AND state=? AND epoch=?", host, epoch, n, account || null, now, t.id, back, t.epoch);
       if (r.changes === 0) return false;
       this.db.run("INSERT INTO turns(thread,n,epoch,host,started,est_mb,mem_max,last_activity) VALUES(?,?,?,?,?,?,?,?)",
         t.id, n, epoch, host, now, est.mb, memMax, now);
+      if (account) this.db.setMeta(`used:${account}`, String(now));
       return true;
     });
     if (!claimed) return "skipped";
@@ -283,7 +288,7 @@ export class Scheduler {
       sessionId: t.session_id, resume: t.turns > 0, prompt, model: t.model ?? undefined, effort: (t.effort as Effort | null) ?? undefined,
       runner: t.runner === "pi" ? "pi" : undefined,
       // Always sent: an agent before 0.4.11 takes a missing billing for api.
-      billing: t.billing === "api" ? "api" : "session",
+      billing: t.billing === "api" ? "api" : "session", account: account || undefined,
       memoryMaxMb: memMax, runtimeMaxSec: this.cfg.runtimeMaxSec,
     };
     const mine = () => { const c = this.db.thread(t.id); return !!c && c.state === "running" && c.epoch === epoch; };
@@ -358,7 +363,6 @@ export class Scheduler {
       if (!h || h.state === "lost") { this.finish(t.id, "lost", "host lost before the follow-up could start"); continue; }
       // A follow-up must run where its worktree is, but it waits there for room like a new thread would.
       const est = this.estimate(t);
-      if ((t.billing ?? "session") !== "api" && this.now() < Number(this.db.meta("hold_until") ?? 0)) continue;
       if (typeof this.fit(t, est, h) === "string") continue;
       const sends = this.db.all<{ id: number; text: string }>("SELECT id,text FROM sends WHERE thread=? ORDER BY id", thread);
       if (!sends.length) continue;
@@ -390,13 +394,17 @@ export class Scheduler {
   // The memory host h would have left after starting thread t, or why it cannot start it now.
   // A reason string when the thread cannot start there now, else how well it would run there.
   // back: memory counted as free on top of what the host has now (what its running turns would give back).
-  private fit(t: Pick<ThreadRow, "repo" | "requires" | "runner">, est: Est, h: HostRow, back = 0): Fit | string {
+  private fit(t: Pick<ThreadRow, "repo" | "requires" | "runner" | "billing" | "account">, est: Est, h: HostRow, back = 0): Fit | string {
     if (h.state !== "ok") return h.reason ? `${h.state}: ${h.reason}` : h.state;
     const repo = this.repo(t.repo), need: string[] = [...JSON.parse(t.requires), ...(repo?.requires ?? [])];   // no repo: launch fails the thread
     const hb = JSON.parse(h.hb) as Heartbeat, p = hb.probe, labels = [h.name, ...(hb.labels ?? this.hostCfg(h.name)?.labels ?? [])], f = this.cfg.floors;   // a host's name is a label, so requires can pin a host
     // A thread runs only on a host whose runner is ready: a pi thread needs pi, everything else needs the claude login.
     if ((t.runner ?? "claude") === "pi") { if (!p.piOk) return p.piError ?? "pi not ready"; }
-    else if (!p.loginOk) return p.loginError ?? "claude not logged in";
+    else if (!p.loginOk && !hb.accounts?.length) return p.loginError ?? "claude not logged in";
+    if (this.account(t, h) === null) {
+      const held = (t.runner !== "pi" && hb.accounts?.length ? hb.accounts : [""]).map((a) => `${a || "host login"} until ${new Date(this.holdOf(a)).toISOString()}`);
+      return `usage-limit hold: ${held.join(", ")}`;
+    }
     const missing = need.filter((l) => !labels.includes(l));
     if (missing.length) return `lacks label ${missing.join(",")}`;
     const doc = repo?.doctor ? this.db.get<{ ok: number; output: string }>("SELECT ok,output FROM doctor WHERE host=? AND repo=?", h.name, t.repo) : null;
@@ -449,17 +457,28 @@ export class Scheduler {
   private queued() { return this.db.all<ThreadRow>("SELECT * FROM threads WHERE state='queued' ORDER BY priority DESC, created, rowid"); }
 
   // Where a queued thread starts now (null: nowhere), and the hold it makes when it is the first that fits nowhere.
-  // `limited`: the subscription's weekly limit holds session-billed starts.
-  private next(t: ThreadRow, limited: boolean, hold: Hold | null): { est: Est; host: string | null; made: Hold | null } {
-    const est = this.estimate(t), host = limited && t.billing !== "api" ? null : this.pick(t, est, hold);
-    return { est, host, made: !host && !limited && !hold ? this.holdFor(t, est) : null };
+  private next(t: ThreadRow, hold: Hold | null): { est: Est; host: string | null; made: Hold | null } {
+    const est = this.estimate(t), host = this.pick(t, est, hold);
+    return { est, host, made: !host && !hold ? this.holdFor(t, est) : null };
+  }
+
+  holdOf(a: string) { return Number(this.db.meta(holdKey(a)) ?? 0); }
+  // The account a turn of t bills on h: "" is the host's own login. A session-billed claude turn uses the host's account
+  // tokens when it has any: the thread's last account while that is free, else the free one used least recently. null:
+  // every account it could use is held by a usage limit. An api-billed turn pays per token and is never held.
+  account(t: Pick<ThreadRow, "runner" | "billing" | "account">, h: HostRow): string | null {
+    if (t.billing === "api") return "";
+    const mine = t.runner === "pi" ? [] : (JSON.parse(h.hb) as Heartbeat).accounts ?? [];
+    const free = (mine.length ? mine : [""]).filter((a) => this.now() >= this.holdOf(a));
+    if (t.account && free.includes(t.account)) return t.account;
+    const used = (a: string) => Number(this.db.meta(`used:${a}`) ?? 0);
+    return free.sort((a, b) => used(a) - used(b))[0] ?? null;
   }
 
   private async place() {
-    const limited = this.now() < Number(this.db.meta("hold_until") ?? 0);
     let hold: Hold | null = null;
     for (const t of this.queued()) {
-      const { est, host, made } = this.next(t, limited, hold);
+      const { est, host, made } = this.next(t, hold);
       hold ??= made;
       if (host) await this.launch(t, host, t.prompt, est, "queued");
     }
@@ -479,24 +498,24 @@ export class Scheduler {
 
   // Read-only: the same checks place() and sends() make, phrased as why each waiting entry has not started.
   queue(hosts: HostView[]): QueueView {
-    const now = this.now(), until = Number(this.db.meta("hold_until") ?? 0), rows = this.db.all<HostRow>("SELECT * FROM hosts ORDER BY name");
-    const held = now < until ? `usage-limit hold until ${new Date(until).toISOString()}` : null;
+    const now = this.now(), until = this.holdOf(""), rows = this.db.all<HostRow>("SELECT * FROM hosts ORDER BY name");
+    const accountHolds = Object.fromEntries(this.db.all<{ k: string; v: string }>("SELECT k,v FROM meta WHERE k LIKE 'hold:%'")
+      .filter((m) => Number(m.v) > now).map((m) => [m.k.slice(5), Number(m.v)]));
     const entry = (t: ThreadRow, since: number, waiting: string | null) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, host: t.host, since, waiting });
     let hold: Hold | null = null;
     const queued = this.queued().map((t) => {
-      const h = hold, { est, host, made } = this.next(t, !!held, h), holds = made?.host ?? null;
+      const h = hold, { est, host, made } = this.next(t, h), holds = made?.host ?? null;
       hold ??= made;
       const why = (r: HostRow) => { const f = this.fit(t, est, r); return r.name === h?.host ? `held for ${h.thread}` : typeof f === "string" ? f : "fits"; };
       const fits = rows.map((r) => `${r.name}: ${why(r)}`).join("; ");
-      const heldHere = t.billing !== "api" ? held : null;   // api-billed threads never wait on the subscription's hold
-      const waiting = heldHere ?? (!rows.length ? "no host has reported" : host ? null : fits);
+      const waiting = !rows.length ? "no host has reported" : host ? null : fits;
       return { ...entry(t, t.created, waiting), priority: !!t.priority, estimateMb: est.mb, holds, prompt: t.prompt.slice(0, 500) };
     });
     const followUps = this.db.all<ThreadRow & { count: number; first: number }>(
       "SELECT t.*, COUNT(*) count, MIN(s.created) first FROM sends s JOIN threads t ON t.id=s.thread GROUP BY s.thread ORDER BY MIN(s.id)").map((t) => {
       const h = t.host ? this.db.host(t.host) : null, f = h?.state === "ok" ? this.fit(t, this.estimate(t), h) : null;
-      const waiting = t.state === "running" ? "current turn still running" : held
-        ?? (!h || h.state !== "ok" ? `host ${t.host} ${h?.state ?? "unknown"}` : typeof f === "string" ? `host ${t.host}: ${f}` : null);
+      const waiting = t.state === "running" ? "current turn still running"
+        : (!h || h.state !== "ok" ? `host ${t.host} ${h?.state ?? "unknown"}` : typeof f === "string" ? `host ${t.host}: ${f}` : null);
       const texts = this.db.all<{ text: string }>("SELECT text FROM sends WHERE thread=? ORDER BY id", t.id).map((x) => x.text.slice(0, 500));
       return { ...entry(t, t.first, waiting), count: t.count, texts };
     });
@@ -506,7 +525,7 @@ export class Scheduler {
     const running = this.db.all<ThreadRow & { started: number }>(
       "SELECT t.*, u.started FROM threads t JOIN turns u ON u.thread=t.id AND u.n=t.turns WHERE t.state='running' ORDER BY u.started");
     return {
-      holdUntil: held ? until : null, queued, followUps, idle,
+      holdUntil: now < until ? until : null, accountHolds, queued, followUps, idle,
       hosts: hosts.map((h) => ({ ...h, threads: running.filter((t) => t.host === h.name)
         .map((t) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, turn: t.turns, startedAt: t.started,
           activity: steps(this.db, t.id, t.turns, { n: 1, results: false }).steps[0] ?? null })),
@@ -516,7 +535,7 @@ export class Scheduler {
 
   // Why a new thread of this repo could not start on that host now; null when it could.
   eligibility(repo: string, host: string): string | null {
-    const h = this.db.host(host), t = { repo, requires: "[]", size: null, runner: "claude" as const };
+    const h = this.db.host(host), t = { repo, requires: "[]", size: null, runner: "claude" as const, billing: null, account: null };
     if (!h) return "never seen";
     const f = this.fit(t, this.estimate(t), h);
     return typeof f === "string" ? f : null;

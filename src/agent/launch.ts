@@ -1,7 +1,7 @@
 // One turn: the run file, the start, how it is doing, how it ended, how it is stopped.
 // Linux: a transient systemd user unit (ported from builder/lib/launch.mjs, which is proven). darwin: a detached
 // process group, because macOS has no cgroups and a process started over ssh cannot reach the keychain anyway.
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { userInfo } from "node:os";
 import type { StartTurn, TurnEnd } from "../shared/types";
@@ -71,11 +71,20 @@ export function piArgs(s: StartTurn, apiKey?: string): string[] {
 // the turn. Only a thread submitted with billing "api" gets them.
 export const sessionEnv = (env: Record<string, string>) => Object.fromEntries(Object.entries(env).filter(([k]) => !k.endsWith("_API_KEY")));
 
+// The accounts this host can bill: a non-empty <name>.token in accountsDir.
+export const ACCOUNT = /^\w[\w.-]*$/;
+export function accountNames(cfg: AgentConfig): string[] {
+  const d = cfg.accountsDir;
+  if (!d || !existsSync(d)) return [];
+  return readdirSync(d).filter((f) => f.endsWith(".token") && statSync(join(d, f)).size > 0).map((f) => f.slice(0, -6)).filter((n) => ACCOUNT.test(n)).sort();
+}
+
 // Every word is quoted here and the file is started by path, because systemd rewrites ${NAME} and $$ in a unit's own
 // arguments. The lock dir makes a second start of the same turn leave at once. The exit file is the only record of
 // claude's own exit code, written last and atomically.
-export function runScript(dir: string, claude: string, args: string[], env: Record<string, string>): string {
-  const envWords = Object.entries(env).map(([k, v]) => quote(`${k}=${v}`)).join(" ");
+// tokenFile: the account token is read when the turn starts, so it is never written into the run file.
+export function runScript(dir: string, claude: string, args: string[], env: Record<string, string>, tokenFile?: string): string {
+  const envWords = [...Object.entries(env).map(([k, v]) => quote(`${k}=${v}`)), ...(tokenFile ? [`"CLAUDE_CODE_OAUTH_TOKEN=$(cat ${quote(tokenFile)})"`] : [])].join(" ");
   return [
     `JOB=${quote(dir)}`,
     `mkdir "$JOB/lock" 2>/dev/null || exit 0`,
@@ -102,8 +111,10 @@ export async function launch(cfg: AgentConfig, s: StartTurn, wt: string): Promis
   if (!bin) throw new Error(`a ${s.runner ?? "claude"} turn needs the agent's ${s.runner === "pi" ? "pi" : "claude"} binary in agent.json`);
   const envFile = envFromFile(cfg.envFile), extra = s.billing === "api" ? envFile : sessionEnv(envFile);
   const args = s.runner === "pi" ? piArgs(s, envFile.ANTHROPIC_API_KEY) : claudeArgs(s);
+  const token = s.account && s.runner !== "pi" && s.billing !== "api" ? join(cfg.accountsDir ?? "", `${s.account}.token`) : undefined;
+  if (token && !(ACCOUNT.test(s.account!) && accountNames(cfg).includes(s.account!))) throw new Error(`account ${s.account} has no token on this host`);
   writeFileSync(join(dir, "prompt.txt"), s.prompt);
-  writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, turnEnv(s, wt, { path: cfg.path, extra })));
+  writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, turnEnv(s, wt, { path: cfg.path, extra }), token));
   if (mode === "systemd") {
     if (/[$%]/.test(dir + wt)) throw new Error(`a path with "$" or "%" cannot go on a systemd-run line: ${dir} ${wt}`);
     const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: s.runtimeMaxSec })]);

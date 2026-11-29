@@ -40,14 +40,18 @@ describe("GET /queue", () => {
     expect(queue(h).queued.find((t) => t.id === id)!.waiting).toBeNull();
   });
 
-  test("a usage-limit hold and an empty fleet are the reason", () => {
+  test("a usage-limit hold and an empty fleet are the reason", async () => {
     const h = harness();
     const id = submit(h, { billing: "session" });
     expect(queue(h).queued[0].waiting).toBe("no host has reported");
     h.db.setMeta("hold_until", String(h.clock.t + 60_000));
+    h.db.setMeta("hold:x", String(h.clock.t + 90_000));
+    await ready(h, ["a"]);
     const q = queue(h);
     expect(q.holdUntil).toBe(h.clock.t + 60_000);
-    expect(q.queued[0]).toMatchObject({ id, waiting: expect.stringMatching(/^usage-limit hold until /) });
+    expect(q.accountHolds).toEqual({ x: h.clock.t + 90_000 });
+    expect(q.queued[0]).toMatchObject({ id, waiting: expect.stringMatching(/^a: usage-limit hold: host login until /) });
+    expect(queueText(q)).toContain("usage-limit hold on account x until");
   });
 
   test("follow-ups wait for the running turn, then for room on their host", async () => {
