@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { harness, hb, ready, submit, turnEnd } from "./helpers";
+import { hostViews } from "../../src/coord/api";
+import { harness, hb, ready, submit, turnEnd, type H } from "./helpers";
 
 const state = (h: ReturnType<typeof harness>, id: string) => h.db.thread(id)!.state;
 
@@ -294,6 +295,64 @@ describe("placement", () => {
     const t3 = submit(h);   // api-billed: never waits on the subscription's hold
     await h.sched.tick();
     expect(state(h, t3)).toBe("running");
+  });
+});
+
+describe("Claude accounts", () => {
+  const limit = (h: H, host: string, id: string, epoch: number, turn: number) => {
+    const line = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.floor(h.clock.t / 1000) + 600 } });
+    h.sched.onEvents({ host, thread: id, epoch, turn, offset: 0, lines: [line], nextOffset: line.length + 1 });
+  };
+  const acct = (h: H, id: string) => h.agent.started.filter((s) => s.b.thread === id).at(-1)!.b.account;
+
+  test("turns spread over the accounts, and a limit holds only its own account", async () => {
+    const h = harness();
+    await ready(h, ["a"], { accounts: ["x", "y"], loginOk: false });   // the tokens stand in for the host's login
+    const t1 = submit(h, { billing: "session" });
+    await h.sched.tick();
+    h.advance(10);
+    const t2 = submit(h, { billing: "session" });
+    await h.sched.tick();
+    expect([acct(h, t1), acct(h, t2)]).toEqual(["x", "y"]);
+    limit(h, "a", t1, 1, 1);
+    expect(h.reports.pending("orch:x").at(-1)!.reason).toContain("account x held until");
+    expect(h.db.meta("hold_until")).toBeNull();
+    h.sched.onTurnEnd(turnEnd("a", t1, 1, 1));
+    h.sched.send(t1, "more");   // its account is held: the follow-up moves to the free one
+    const t3 = submit(h, { billing: "session" });
+    await h.sched.tick();
+    expect([acct(h, t1), acct(h, t3)]).toEqual(["y", "y"]);
+    const api = submit(h, { billing: "api" });
+    await h.sched.tick();
+    expect(acct(h, api)).toBeUndefined();
+    limit(h, "a", t3, 1, 1);
+    const t4 = submit(h, { billing: "session" });
+    await h.sched.tick();
+    expect(state(h, t4)).toBe("queued");
+    expect(h.sched.queue(hostViews(h.sched)).queued[0].waiting).toMatch(/^a: usage-limit hold: x until .*, y until /);
+    h.advance(601_000); h.sched.onHeartbeat(hb("a", { accounts: ["x", "y"], loginOk: false }));
+    await h.sched.tick();
+    expect(state(h, t4)).toBe("running");
+  });
+
+  test("a follow-up keeps its account while it is free; a host without tokens uses its own login", async () => {
+    const h = harness();
+    await ready(h, ["a"], { accounts: ["x", "y"] });
+    const t1 = submit(h, { billing: "session", requires: ["a"] });
+    await h.sched.tick();
+    h.sched.onTurnEnd(turnEnd("a", t1, 1, 1));
+    h.advance(10);
+    const t2 = submit(h, { billing: "session", requires: ["a"] });   // takes y, so x is now the least recently used
+    await h.sched.tick();
+    h.advance(10);
+    h.sched.send(t1, "more");
+    await h.sched.tick();
+    expect([acct(h, t1), acct(h, t2)]).toEqual(["x", "y"]);
+    await ready(h, ["b"]);
+    const t3 = submit(h, { billing: "session", requires: ["b"] });
+    await h.sched.tick();
+    expect(acct(h, t3)).toBeUndefined();
+    expect(h.db.thread(t3)!.account).toBeNull();
   });
 });
 

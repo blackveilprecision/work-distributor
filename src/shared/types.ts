@@ -57,6 +57,7 @@ export interface HostView {
   running: number; maxThreads: number | null;   // null: no cap, memory and CPU decide
   claudeVersion: string | null; loginExpiresAt: number | null; lastSeenAt: number | null;
   piVersion: string | null; piOk: boolean; piError: string | null;   // the pi runner's readiness (nulls before 0.4.8)
+  accounts: string[];          // the Claude accounts whose tokens the host has (see Heartbeat.accounts)
   doctorFailed: string[];      // repos whose doctor fails here: none of their threads go to this host
   why?: string | null;         // GET /hosts?repo=: why a thread of that repo cannot start here now; null when it can
 }
@@ -65,7 +66,8 @@ export interface HostView {
 // `waiting` says why an entry has not started; null means it starts on the next scheduler tick.
 export interface QueueEntry { id: string; caller: string; repo: string; tag: string | null; host: string | null; since: number; waiting: string | null }
 export interface QueueView {
-  holdUntil: number | null;                                    // usage-limit hold on all new starts
+  holdUntil: number | null;                                    // usage-limit hold on session-billed starts with a host's own login
+  accountHolds: Record<string, number>;                        // accounts held by a usage limit, each until its reset time
   queued: (QueueEntry & { priority: boolean; estimateMb: number; holds: string | null; prompt: string })[];   // holds: the host kept for it   // in placement order; prompt cut at 500 chars
   followUps: (QueueEntry & { count: number; texts: string[] })[];   // sends waiting to start a turn on their thread's host, each cut at 500
   // Finished a turn, worktree kept for a follow-up or a release; not using a slot. lastMessage cut at 600 chars.
@@ -92,6 +94,7 @@ export interface StartTurn {
   prompt: string; model?: string; effort?: Effort;
   runner?: "claude" | "pi";            // absent = claude; pi runs the agent's `pi` binary instead of `claude`
   billing?: "api" | "session";         // session drops *_API_KEY and uses the stored login; api: the envFile's keys bill the turn (absent: session; agents before 0.4.11 read absent as api)
+  account?: string;                    // a session-billed claude turn's account: its token, not the host's login, pays (absent: the host's login)
   memoryMaxMb: number; runtimeMaxSec: number;
 }
 export interface StopTurn { thread: string; epoch: number }
@@ -112,7 +115,8 @@ export interface Probe {
 export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number }
 
 // labels and maxThreads come from the agent's own config (agent.json); the coordinator falls back to coord.json if absent.
-export interface Heartbeat { host: string; agentVersion: string; probe: Probe; units: UnitStatus[]; labels?: string[]; maxThreads?: number }
+// accounts: names of the Claude subscription tokens in the agent's accountsDir (<name>.token, from `claude setup-token`).
+export interface Heartbeat { host: string; agentVersion: string; probe: Probe; units: UnitStatus[]; labels?: string[]; maxThreads?: number; accounts?: string[] }
 // Coordinator answers a heartbeat with units to stop (stale epochs, cancelled threads).
 export interface HeartbeatReply { stop: StopTurn[]; version?: string }   // version: the coordinator's; an older agent updates itself to it
 

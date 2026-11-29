@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classify, claudeArgs, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside } from "../../src/agent/launch";
+import { accountNames, classify, claudeArgs, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside } from "../../src/agent/launch";
 import { readLines } from "../../src/agent/tail";
 import { authArgs, dropBuildOutput } from "../../src/agent/workspace";
 import { envFromFile, loadConfig } from "../../src/agent/config";
@@ -111,6 +111,29 @@ describe("run script and environment", () => {
     expect(s).toContain(`JOB='/d/x y'`);
     expect(s).toContain(`env -i 'A=1 2' '/bin/claude' '-p' < "$JOB/prompt.txt" > "$JOB/out.jsonl" 2> "$JOB/err.log"`);
     expect(s).toContain(`echo $? > "$JOB/exit.tmp"; mv "$JOB/exit.tmp" "$JOB/exit"`);
+  });
+
+  test("an account's token is read from its file when the turn starts, never written into the run file", () => {
+    const d = tmp(), tok = join(d, "a b.token");
+    writeFileSync(tok, "sk-secret\n");
+    const s = runScript(d, "/usr/bin/env", [], { A: "1" }, tok);
+    expect(s).toContain(`env -i 'A=1' "CLAUDE_CODE_OAUTH_TOKEN=$(cat '${tok}')" '/usr/bin/env'`);
+    expect(s).not.toContain("sk-secret");
+    writeFileSync(join(d, "prompt.txt"), "");
+    writeFileSync(join(d, "run.sh"), s);
+    Bun.spawnSync(["/bin/bash", join(d, "run.sh")]);
+    expect(readFileSync(join(d, "out.jsonl"), "utf8").split("\n").sort()).toEqual(["", "A=1", "CLAUDE_CODE_OAUTH_TOKEN=sk-secret"]);
+  });
+
+  test("accountNames: non-empty <name>.token files in accountsDir, which defaults to beside agent.json", () => {
+    const d = tmp(), acc = join(d, "accounts");
+    mkdirSync(acc);
+    for (const [f, v] of [["work.token", "t"], ["home.token", "t"], ["empty.token", ""], ["notes.txt", "x"], ["-bad.token", "t"]]) writeFileSync(join(acc, f), v);
+    writeFileSync(join(d, "agent.json"), JSON.stringify({ name: "h", coordUrl: "http://c", token: "t" }));
+    const cfg = loadConfig(join(d, "agent.json"));
+    expect(cfg.accountsDir).toBe(acc);
+    expect(accountNames(cfg)).toEqual(["home", "work"]);
+    expect(accountNames({ ...cfg, accountsDir: join(d, "none") })).toEqual([]);
   });
 
   test("ps parsing: group members, rss and cpu time in both macOS and Linux formats", () => {

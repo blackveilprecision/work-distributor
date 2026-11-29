@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 
 export interface AgentConfig {
   name: string; listen: string; coordUrl: string; token: string; dataDir: string; claude: string;
@@ -9,7 +9,8 @@ export interface AgentConfig {
   path?: string;   // PATH for doctors and turns; without it, the host's interactive login shell's PATH (see loginPath)
   envFile?: string;   // KEY=value lines added to the login check and every turn's environment (e.g. ANTHROPIC_API_KEY); keep it mode 600
   pi?: string;        // the pi coding agent for threads submitted with --runner pi
-  piProbe?: { model?: string };   // model for the pi readiness check, e.g. "deepseek/deepseek-flash"; without it pi's default model is used
+  piProbe?: { model?: string };
+  accountsDir?: string;   // <name>.token files, one per Claude account (`claude setup-token`); default "accounts" beside agent.json   // model for the pi readiness check, e.g. "deepseek/deepseek-flash"; without it pi's default model is used
   heartbeatSec: number; tailMs: number; pushEverySec: number;   // tuning knobs, tests shorten them
 }
 
@@ -21,13 +22,14 @@ export function loadConfig(path?: string): AgentConfig {
   const c = { ...JSON.parse(readFileSync(file, "utf8")) };
   const cfg: AgentConfig = {
     listen: "0.0.0.0:7781", dataDir: "~/.wd", claude: "claude", labels: [],
-    heartbeatSec: 15, tailMs: 1000, pushEverySec: 600, ...c,
+    heartbeatSec: 15, tailMs: 1000, pushEverySec: 600, accountsDir: join(dirname(file), "accounts"), ...c,
   };
   for (const k of ["name", "coordUrl", "token"] as const) if (!cfg[k]) throw new Error(`agent config: "${k}" is required`);
   cfg.dataDir = expand(cfg.dataDir);
   if (cfg.claude.includes("/")) cfg.claude = expand(cfg.claude);
   if (cfg.gitTokenFile) cfg.gitTokenFile = expand(cfg.gitTokenFile);
   if (cfg.envFile) cfg.envFile = expand(cfg.envFile);
+  if (cfg.accountsDir) cfg.accountsDir = expand(cfg.accountsDir);
   if (cfg.pi && cfg.pi.includes("/")) cfg.pi = expand(cfg.pi);
   return cfg;
 }

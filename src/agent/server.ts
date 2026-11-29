@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DoctorRequest, DoctorResult, Heartbeat, HeartbeatReply, Release, StartTurn, StopTurn, TurnEnd, UnitStatus } from "../shared/types";
 import { type AgentConfig, lastChars, loginPath, post, run, sleep } from "./config";
-import { launch, readMeta, stopTurn, turnDir, turnKey } from "./launch";
+import { accountNames, launch, readMeta, stopTurn, turnDir, turnKey } from "./launch";
 import { probe } from "./probe";
 import { SWEEP_EVERY_MS, sweepOrphans } from "./sweep";
 import { type Active, type Ctx, tailTurn } from "./tail";
@@ -95,7 +95,7 @@ async function beat(ctx: Ctx) {
     claudeVersion: null, loginOk: false, loginError: null, loginExpiresAt: null, problems: [`probe failed: ${(e as Error).message}`],
   } as const));
   const units: UnitStatus[] = [...ctx.active.values()].map((a) => ({ thread: a.meta.s.thread, epoch: a.meta.s.epoch, turn: a.meta.s.turn, running: a.running, cpuMs: Math.round(a.cpuMs), memPeakMb: Math.round(a.memPeakMb) }));
-  const hb: Heartbeat = { host: cfg.name, agentVersion: VERSION, probe: p as Heartbeat["probe"], units, labels: cfg.labels, maxThreads: cfg.maxThreads };
+  const hb: Heartbeat = { host: cfg.name, agentVersion: VERSION, probe: p as Heartbeat["probe"], units, labels: cfg.labels, maxThreads: cfg.maxThreads, accounts: accountNames(cfg) };
   const r = await post(cfg, "/agent/heartbeat", hb);
   // The coordinator names turns whose epoch is stale or whose thread was cancelled; they die here.
   if (r.status !== 200) return;
