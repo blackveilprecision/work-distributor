@@ -46,7 +46,7 @@ export function httpAgent(hostCfg: (name: string) => HostCfg | undefined): Agent
 const DAY = 86_400_000;
 // The host-login hold keeps its pre-account key, so a hold armed before an upgrade still holds after it.
 export const holdKey = (account: string) => (account ? `hold:${account}` : "hold_until");
-const DEFAULT_MB = { small: 2048, heavy: 8192 };
+const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
 const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.9 * v.length) - 1] : 0);
 export type Est = { mb: number };
 type Fit = { score: number; freeMb: number };
@@ -252,17 +252,17 @@ export class Scheduler {
     } catch { /* retried by cleanup */ }
   }
 
-  // The size hint is a floor: light turns of a repo must not shrink a heavy thread's estimate, and with it its memory cap
-  // (2x the estimate), to a few hundred MB.
-  // p90 of the last 20 turns of the repo's threads of the same size, never below the size hint. Sizes keep their own
-  // history: a read-only review (small) is not sized like the builds (heavy) of the same repo, and light turns
-  // cannot shrink a heavy thread's estimate.
+  // p90 of the last 20 turns of the repo's threads of the same size. Sizes keep their own history, so a read-only review
+  // (small) is not sized like the builds (heavy) of the same repo, and light turns cannot shrink a heavy thread's estimate.
+  // The heavy hint holds until HEAVY_SEEN heavy turns are measured; after that the measured p90 decides, never below small's,
+  // because a fixed 8 GB floor made heavy threads of repos that peak at 4 GB wait for twice the room they use.
   estimate(t: Pick<ThreadRow, "repo" | "size">): Est {
     const size = t.size === "heavy" ? "heavy" : "small";
     const rows = this.db.all<{ mem_peak: number }>(
       `SELECT u.mem_peak FROM turns u JOIN threads x ON x.id=u.thread
        WHERE x.repo=? AND COALESCE(x.size,'small')=? AND u.ended IS NOT NULL AND u.mem_peak>0 ORDER BY u.started DESC LIMIT 20`, t.repo, size);
-    return { mb: Math.max(p90(rows.map((r) => r.mem_peak)), DEFAULT_MB[size]) };
+    const floor = size === "heavy" && rows.length >= HEAVY_SEEN ? DEFAULT_MB.small : DEFAULT_MB[size];
+    return { mb: Math.max(p90(rows.map((r) => r.mem_peak)), floor) };
   }
 
 

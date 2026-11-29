@@ -88,7 +88,7 @@ wd repo add acme/shop --doctor "bun --version"
 
 # 3. Install an agent on every machine that should run threads (this one included, with `local`).
 wd host install <ssh-host|local> [--label gpu]...
-wd hosts                    # each host should say ok, or give the reason it was refused
+wd hosts                    # each host should say ok (and its wd version), or give the reason it was refused
 wd hosts --repo acme/shop   # per host: eligible, or why its threads would not go there (a failing doctor, no room, ...)
 
 # 4. Install the plugin for the Claude Code sessions that will submit work. It runs `wd mcp`, so `wd` must be on PATH in
