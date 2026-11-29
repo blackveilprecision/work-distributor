@@ -21,7 +21,7 @@ const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").tr
 // What the session may see. No GH_TOKEN, GITHUB_TOKEN or SSH_AUTH_SOCK in its environment, and the agent does the
 // pushing. That is hygiene, not isolation: the worker runs as the same user, so it can still read whatever that user can
 // (gitTokenFile, the host token in ~/.config/wd/agent.json, ~/.ssh). Real isolation needs a separate user for the worker.
-export function turnEnv(s: StartTurn, wt: string, o: { path?: string; extra?: Record<string, string> } = {}): Record<string, string> {
+export function turnEnv(s: StartTurn, wt: string, o: { path?: string; extra?: Record<string, string>; now?: number } = {}): Record<string, string> {
   const home = process.env.HOME ?? userInfo().homedir, user = process.env.USER ?? userInfo().username;
   return {
     // Compact at 200k tokens, not near the 1M window: every call re-reads the whole context, so a long turn at 400k
@@ -31,6 +31,7 @@ export function turnEnv(s: StartTurn, wt: string, o: { path?: string; extra?: Re
     HOME: home, USER: user, LOGNAME: process.env.LOGNAME ?? user,
     PATH: o.path ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
     SHELL: "/bin/bash", TMPDIR: join(wt, ".wd-tmp"), WD_THREAD: s.thread, WD_KEY: `${s.thread}-${s.epoch}`,
+    WD_DEADLINE: String(Math.floor((o.now ?? Date.now()) / 1000) + s.runtimeMaxSec),   // epoch seconds; the note says what it is
     DISABLE_AUTOUPDATER: "1",
     // claude -p waits for background work (Bash, subagents, Workflow runs) after its reply and gives the session a turn
     // for each result, but only 10 idle minutes for subagents and workflows: a workflow longer than that was killed
@@ -43,7 +44,7 @@ export function turnEnv(s: StartTurn, wt: string, o: { path?: string; extra?: Re
 }
 
 // A turn is headless: the session may not know that background work outlives its reply (see turnEnv) and polls instead.
-export const HEADLESS_NOTE = "This session is headless. Background work (Workflow runs, background Bash, background agents) keeps running after you reply, and each result comes back to you as a new turn: no polling loops are needed. The session ends when nothing runs in the background any more, and your last reply is the report, so make it the summary of the whole task, not of the last result.";
+export const HEADLESS_NOTE = "This session is headless. Background work (Workflow runs, background Bash, background agents) keeps running after you reply, and each result comes back to you as a new turn: no polling loops are needed. The session ends when nothing runs in the background any more, and your last reply is the report, so make it the summary of the whole task, not of the last result. The turn is stopped at $WD_DEADLINE (epoch seconds, `date +%s` is now): work you start must end before it, and if the task will not fit, push what is done and write your summary, saying what is left, while there is time.";
 
 
 export function claudeArgs(s: StartTurn): string[] {

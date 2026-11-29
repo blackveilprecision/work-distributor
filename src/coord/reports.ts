@@ -13,6 +13,9 @@ export const httpPost: Poster = async (url, body) => {
 interface Row { id: number; caller: string; body: string; created: number; attempts: number }
 const toReport = (r: Row): Report => ({ ...JSON.parse(r.body), id: r.id, createdAt: r.created });
 
+// Reports and last_message keep this much of a turn's final text; GET /threads/<id>?full=1 has all of it. Most fit.
+export const MESSAGE_MAX = 16_000;
+
 // A report is a row until the caller acks it (or a webhook answers 2xx); nothing expires.
 export class Reports {
   private subs = new Map<string, Set<(r: Report) => void>>();
@@ -25,7 +28,7 @@ export class Reports {
       caller: t.caller, thread: t.id, tag: t.tag, kind, state: t.state, host: t.host, isError: false, message: null,
       branch: t.branch, head: t.head, pushed: false, turnCostUsd: 0, turnSeconds: 0, reason: t.reason, ...o, truncated: false,
     };
-    if (body.message && body.message.length > 4000) Object.assign(body, { message: body.message.slice(0, 4000), truncated: true });
+    if (body.message && body.message.length > MESSAGE_MAX) Object.assign(body, { message: body.message.slice(0, MESSAGE_MAX), truncated: true });
     const created = this.now();
     const { lastInsertRowid } = this.db.run("INSERT INTO reports(caller,thread,body,created) VALUES(?,?,?,?)", t.caller, t.id, JSON.stringify(body), created);
     const r = { ...body, id: Number(lastInsertRowid), createdAt: created } as Report;

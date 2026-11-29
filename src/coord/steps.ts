@@ -29,6 +29,9 @@ export function summarize(raw: string): string[] {
   });
   if (e.type === "result") return [one(`done${e.is_error ? " (error)" : ""}: ${e.result ?? ""}`)];
   if (e.type === "system" && e.subtype === "init") return ["session started"];
+  // A Workflow run or background task reports here, not in assistant messages: a turn waiting on a workflow says nothing else.
+  if (e.type === "system" && e.subtype === "task_progress" && e.description) return [one(`▸ ${e.description}${e.summary ? `: ${e.summary}` : ""}`)];
+  if (e.type === "system" && e.subtype === "task_notification") return [one(`↳ task ${e.status ?? "ended"}: ${e.summary ?? ""}`, 120)];
   // pi events: a tool call starting (args arrive separately, so the name only), a tool finishing with its result,
   // the final message of a step, and the turn's final message.
   if (e.type === "toolcall_start") return [`${typeof e.toolName === "string" ? e.toolName : "tool"}: …`];
@@ -59,7 +62,8 @@ export function steps(db: Db, thread: string, turn: number, o: { n?: number; aft
     if (!rows.length) break;
     next = Math.max(next, rows[0].next_offset);
     for (const r of rows) {
-      const got = (JSON.parse(r.line) as string[]).flatMap(summarize).filter((t) => o.results !== false || !t.startsWith("↳"));
+      const got = (JSON.parse(r.line) as string[]).flatMap(summarize).filter((t) => o.results !== false || !t.startsWith("↳"))
+        .filter((t, i, a) => t !== (a[i + 1] ?? out[0]?.text));   // a workflow repeats its progress line hundreds of times
       out.unshift(...got.map((text) => ({ at: r.at ?? 0, text })));
     }
     if (out.length >= n) break;

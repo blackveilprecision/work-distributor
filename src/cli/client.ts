@@ -56,5 +56,5 @@ export function reportText(r: Report): string {
     r.isError && "is_error", `branch=${r.branch}`, r.head && `head=${r.head.slice(0, 12)}`, r.pushed && "pushed",
     `cost=$${r.turnCostUsd.toFixed(2)}`, `${Math.round(r.turnSeconds)}s`].filter(Boolean).join(" ");
   return [head, r.reason && `reason: ${r.reason}`, r.message,
-    r.truncated && `[message cut at 4000 chars: \`wd status ${r.thread} --full\` (wd_status with full) has the whole text]`].filter(Boolean).join("\n");
+    r.truncated && `[message cut at 16000 chars: \`wd status ${r.thread} --full\` (wd_status with full) has the whole text]`].filter(Boolean).join("\n");
 }
