@@ -47,7 +47,7 @@ describe("run script and environment", () => {
     process.env.GH_TOKEN = "a"; process.env.GITHUB_TOKEN = "b"; process.env.SSH_AUTH_SOCK = "c"; process.env.RANDOM_THING = "d";
     try {
       const e = turnEnv(start(), "/wt/t1");
-      expect(Object.keys(e).sort()).toEqual(["BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "DISABLE_AUTOUPDATER", "HOME", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER", "WD_DEADLINE", "WD_KEY", "WD_THREAD"]);
+      expect(Object.keys(e).sort()).toEqual(["BASH_DEFAULT_TIMEOUT_MS", "BASH_MAX_TIMEOUT_MS", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS", "CLAUDE_CODE_SUBAGENT_MODEL", "DISABLE_AUTOUPDATER", "HOME", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER", "WD_DEADLINE", "WD_KEY", "WD_THREAD"]);
       expect(e).toMatchObject({ WD_KEY: "t1-3", WD_THREAD: "t1", TMPDIR: "/wt/t1/.wd-tmp", SHELL: "/bin/bash", DISABLE_AUTOUPDATER: "1" });
       expect(e).toMatchObject({ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", BASH_MAX_TIMEOUT_MS: String(start().runtimeMaxSec * 1000) });   // background work lives as long as the turn
     } finally { for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "RANDOM_THING"]) delete process.env[k]; }
@@ -58,6 +58,8 @@ describe("run script and environment", () => {
     expect(e.ANTHROPIC_API_KEY).toBe("sk-ant-1");
     expect(e.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("400000");   // the compact window is a default the host may change
     expect(turnEnv(start(), "/wt/t1").CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe("200000");
+    expect(turnEnv(start(), "/wt/t1").CLAUDE_CODE_SUBAGENT_MODEL).toBe("sonnet");
+    expect(turnEnv(start(), "/wt/t1", { extra: { CLAUDE_CODE_SUBAGENT_MODEL: "opus" } }).CLAUDE_CODE_SUBAGENT_MODEL).toBe("opus");
     expect(turnEnv(start(), "/wt/t1", { now: 1_000_000_500 }).WD_DEADLINE).toBe(String(1_000_000 + start().runtimeMaxSec));
     expect(e.HOME).not.toBe("/evil");
     expect(e.USER).not.toBe("root");
