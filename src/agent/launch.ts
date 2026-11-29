@@ -27,6 +27,9 @@ export function turnEnv(s: StartTurn, wt: string, o: { path?: string; extra?: Re
     // Compact at 200k tokens, not near the 1M window: every call re-reads the whole context, so a long turn at 400k
     // costs about twice one compacted at 200k. The agent's envFile may override it.
     CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000",
+    // A thread may run on Opus to orchestrate; its subagents and workflow agent() calls without a model of their own
+    // would inherit that. This puts them on Sonnet; an explicit model still wins, and the envFile may override it.
+    CLAUDE_CODE_SUBAGENT_MODEL: "sonnet",
     ...(o.extra ?? {}),   // the agent's envFile (e.g. ANTHROPIC_API_KEY); the fixed entries below still win
     HOME: home, USER: user, LOGNAME: process.env.LOGNAME ?? user,
     PATH: o.path ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",

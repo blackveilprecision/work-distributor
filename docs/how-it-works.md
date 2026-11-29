@@ -65,6 +65,7 @@ When an agent reports a `rate_limit_event` with status `rejected`, the turn's ac
    - `DISABLE_AUTOUPDATER=1`;
    - `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0`, `BASH_MAX_TIMEOUT_MS` (the turn's runtime) and `BASH_DEFAULT_TIMEOUT_MS=1800000` (see below).
    - `CLAUDE_CODE_AUTO_COMPACT_WINDOW=200000`: the session compacts at 200k tokens instead of near the 1M window, since every call re-reads the whole context. The envFile may set another value.
+   - `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`: subagents and workflow `agent()` calls that name no model run on Sonnet, not on the thread's model (often Opus, to orchestrate). An explicit model still wins; the envFile may set another value.
 
    It never passes `GH_TOKEN`, `GITHUB_TOKEN` or `SSH_AUTH_SOCK`.
 
