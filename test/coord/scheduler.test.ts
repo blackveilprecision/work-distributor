@@ -212,6 +212,19 @@ describe("placement", () => {
     expect(h.db.turn(small, 1)).toMatchObject({ est_mb: 2048, mem_max: 4096 });
   });
 
+  test("the heavy hint holds until 5 heavy turns are measured; then their p90 decides, never below 2048", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 30000 });
+    const peaks = [4000, 3000, 4300, 900, 3500];
+    for (const mb of peaks) {
+      expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).mb).toBe(8192);
+      const t = submit(h, { size: "heavy" });
+      await h.sched.tick();
+      h.sched.onTurnEnd(turnEnd("a", t, 1, 1, { memPeakMb: mb }));
+    }
+    expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).mb).toBe(4300);
+  });
+
   test("most free memory after the estimate wins; priority then FIFO ordering", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 10000 });

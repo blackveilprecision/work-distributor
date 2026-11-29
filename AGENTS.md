@@ -35,9 +35,11 @@ Before a change is done, run `bun test`, `bunx tsc --noEmit` and `bun run build`
 - **Comments:** only where the why is not obvious.
 
 ## Releasing
-1. Set `version` in `package.json` (it is what `wd --version` prints and what installers download), commit, and push to `main`.
-2. On a Mac, run `scripts/release.sh`. It checks the tree, runs the checks, builds and signs the macOS binaries and publishes the GitHub release `v<version>` with them. Hosted macOS runners are too scarce to rely on, so this step is local.
-3. Publishing starts `.github/workflows/release.yml` on Linux: it adds `wd-linux-{x64,arm64}` and `SHA256SUMS` to the release and commits `Formula/wd.rb` (from `scripts/formula.ts`) to `main`.
+On a Mac, with the change committed on `main`: `scripts/release.sh <version> --deploy <coordinator host>`.
+1. It sets `version` in `package.json` (what `wd --version` prints and installers download), commits "wd <version>" and pushes to `main`. Without `<version>` it releases the version already there.
+2. It runs the checks, builds and signs the macOS binaries and publishes the GitHub release `v<version>` with them. Hosted macOS runners are too scarce to rely on, so this step is local.
+3. Publishing starts `.github/workflows/release.yml` on Linux: it adds `wd-linux-{x64,arm64}` and `SHA256SUMS` to the release and commits `Formula/wd.rb` (from `scripts/formula.ts`) to `main`. The script waits for it.
+4. With `--deploy`, it runs `wd coord install <host>` and waits until every host that is ok reports the new version in `wd hosts` (agents update themselves). Hosts not ok are named, not waited for.
 
 CI (`.github/workflows/ci.yml`) runs tsc, the build and the coordinator and client tests on Linux; the full suite is yours to run on macOS.
 

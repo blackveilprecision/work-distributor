@@ -21,7 +21,7 @@ export interface SubmitRequest {
   runner?: "claude" | "pi";  // which agent runs the thread; default claude. pi models are "provider/id[:thinking]"
   billing?: "api" | "session";  // who pays for the turn; default session (the runner's stored subscription login). api: the envFile's keys
   requires?: string[];       // host labels that must all be present; every host also has its own name as a label
-  size?: "small" | "heavy";  // only a hint until p90 estimates exist
+  size?: "small" | "heavy";  // only a hint until p90 estimates exist (heavy: 8192 MB until 5 heavy turns of the repo are measured)
   priority?: boolean;
   ttlHours?: number;         // worktree kept this long after the last turn, default 24
   tag?: string;              // caller's own label, echoed in every report
@@ -55,7 +55,7 @@ export interface HostView {
   load1: number;               // 1-minute load average: every process on the host, wd's or not
   cpuScore: number | null;     // single-core benchmark, the best seen (agent/probe.ts): relative host speed
   running: number; maxThreads: number | null;   // null: no cap, memory and CPU decide
-  claudeVersion: string | null; loginExpiresAt: number | null; lastSeenAt: number | null;
+  agentVersion: string | null; claudeVersion: string | null; loginExpiresAt: number | null; lastSeenAt: number | null;
   piVersion: string | null; piOk: boolean; piError: string | null;   // the pi runner's readiness (nulls before 0.4.8)
   accounts: string[];          // the Claude accounts whose tokens the host has (see Heartbeat.accounts)
   doctorFailed: string[];      // repos whose doctor fails here: none of their threads go to this host

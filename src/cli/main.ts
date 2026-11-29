@@ -198,11 +198,14 @@ const ackCmd = defineCommand({
 // ---- the fleet ----
 
 const hosts = defineCommand({
-  meta: { name: "hosts", description: "Every host: state, running/max threads, available/total memory, free disk, Claude accounts, why it is refused, and the repos whose doctor fails there." },
-  args: { repo: { type: "string", valueHint: "owner/name", description: "Also say per host why a new thread of this repo would not start there now, or eligible" }, ...caller },
+  meta: { name: "hosts", description: "Every host: state, agent version, running/max threads, available/total memory, free disk, Claude accounts, why it is refused, and the repos whose doctor fails there." },
+  args: { repo: { type: "string", valueHint: "owner/name", description: "Also say per host why a new thread of this repo would not start there now, or eligible" },
+    json: { type: "boolean", description: "Print the host views as JSON" }, ...caller },
   async run({ args }) {
-    for (const h of (await call(cfgOf(args), "GET", `/hosts${args.repo ? qs({ repo: args.repo }) : ""}`)) as HostView[])
-      console.log([h.name, h.state, `run=${runs(h)}`, cpu(h), `mem=${h.memAvailMb}/${h.memTotalMb}MB`, `disk=${h.diskFreePct}%`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
+    const all = (await call(cfgOf(args), "GET", `/hosts${args.repo ? qs({ repo: args.repo }) : ""}`)) as HostView[];
+    if (args.json) return json(all);
+    for (const h of all)
+      console.log([h.name, h.state, h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), `mem=${h.memAvailMb}/${h.memTotalMb}MB`, `disk=${h.diskFreePct}%`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
         h.reason ?? "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
   },
