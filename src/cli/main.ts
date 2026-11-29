@@ -142,6 +142,12 @@ const status = defineCommand({
   async run({ args }) { json(await call(cfgOf(args), "GET", `/threads/${args.id}${args.full ? "?full=1" : ""}`)); },
 });
 
+const billing = defineCommand({
+  meta: { name: "billing", description: "Change who pays for a thread's turns from its next one: api (the envFile's keys) or session (the stored subscription login). Prints the thread." },
+  args: { ...thread, billing: { type: "positional", required: true, valueHint: "api|session", description: "api or session" }, ...caller },
+  async run({ args }) { json(await call(cfgOf(args), "POST", `/threads/${args.id}/billing`, { billing: args.billing })); },
+});
+
 const priority = defineCommand({
   meta: { name: "priority", description: "Give a queued thread priority (placed before threads without it), keeping its queued follow-ups. Prints the thread." },
   args: { ...thread, off: { type: "boolean", description: "Take the priority away instead" }, ...caller },
@@ -364,7 +370,7 @@ export const main = defineCommand({
     description: "Queue Claude Code threads, run them on your hosts, and get reports back. The coordinator's address and token come from WD_URL and WD_TOKEN, or ~/.config/wd/client.json (WD_CLIENT_CONFIG names another file).",
   },
   subCommands: {
-    submit, ls, status, send, priority, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, hosts, repo,
+    submit, ls, status, send, priority, billing, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, hosts, repo,
     coord, host, agent, mcp, "init-local": initLocal,
   },
 });

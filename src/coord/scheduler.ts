@@ -117,6 +117,13 @@ export class Scheduler {
     return this.get(id);
   }
 
+  // Read at each turn's launch, so a running turn keeps what it started with and the change applies from the next one.
+  setBilling(id: string, billing: "api" | "session") {
+    this.get(id);
+    this.db.setThread(id, { billing });
+    return this.get(id);
+  }
+
   async release(id: string) {
     const t = this.get(id);
     if (t.state === "queued" || t.state === "running") throw new HttpError(409, `cancel a ${t.state} thread instead`);
