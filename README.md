@@ -165,6 +165,7 @@ wd ack <report id>
 wd release <id>             # remove the worktree; the branch stays pushed; no report (you asked for it)
 wd cancel <id>
 wd priority <id> [--off]    # move a queued thread ahead (or back) without losing its queued follow-ups
+wd billing <id> api|session # switch who pays for a thread's next turns
 wd hosts [--repo <owner/name>]   # --repo: per host, why a thread of that repo would not start there
 wd queue [--json]           # every caller: queued threads and why they wait, pending follow-ups, idle threads,
                             # what runs on each host and the last thing each running thread did

@@ -74,6 +74,15 @@ describe("placement", () => {
     expect(() => h.sched.setPriority(second, false)).toThrow("not a running one's");
   });
 
+  test("billing changes in place and the next turn launches with it", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const id = submit(h);
+    h.sched.setBilling(id, "api");
+    await h.sched.tick();
+    expect(h.agent.started[0].b.billing).toBe("api");
+  });
+
   test("floors: disk below the floor and memory below estimate + reserve are skipped", async () => {
     const h = harness();
     await ready(h, ["a"], { diskFreePct: 10 });

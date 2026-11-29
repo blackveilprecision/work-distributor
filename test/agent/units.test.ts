@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountNames, classify, claudeArgs, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside } from "../../src/agent/launch";
+import { accountNames, cgroupMemMb, classify, claudeArgs, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside } from "../../src/agent/launch";
 import { readLines } from "../../src/agent/tail";
 import { authArgs, dropBuildOutput } from "../../src/agent/workspace";
 import { envFromFile, loadConfig } from "../../src/agent/config";
@@ -317,4 +317,13 @@ test("the speed score is the best seen, and a saved one survives a restart", asy
   writeFileSync(file, "999999");   // measured while the host was quiet
   expect(speed(file)).toBe(999999);
   expect(require("node:fs").readFileSync(file, "utf8")).toBe("999999");
+});
+
+test("a unit's memory leaves out its file cache, and an ended unit's cgroup reads as 0", () => {
+  const root = mkdtempSync(join(tmpdir(), "wd-cg-"));
+  mkdirSync(join(root, "u"));
+  writeFileSync(join(root, "u/memory.current"), String(6000 * 1048576));
+  writeFileSync(join(root, "u/memory.stat"), `anon ${300 * 1048576}\nfile ${5600 * 1048576}\nactive_file ${2000 * 1048576}\ninactive_file ${3200 * 1048576}\n`);
+  expect(cgroupMemMb("/u", root)).toBe(800);
+  expect(cgroupMemMb("/gone", root)).toBe(0);
 });

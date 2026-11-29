@@ -224,11 +224,22 @@ function outsideCached(meta: TurnMeta) {
 
 interface Unit { load: string; active: string; result: string; cpuMs: number; memMb: number }
 async function showUnit(unit: string): Promise<Unit | null> {
-  const r = await run(["systemctl", "--user", "show", unit, "-p", "LoadState,ActiveState,Result,CPUUsageNSec,MemoryPeak"], { timeout: 20_000 });
+  const r = await run(["systemctl", "--user", "show", unit, "-p", "LoadState,ActiveState,Result,CPUUsageNSec,ControlGroup"], { timeout: 20_000 });
   if (!r.ok) return null;
   const f = Object.fromEntries(r.out.split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
   const num = (v: string) => (/^\d+$/.test(v) ? Number(v) : 0);   // "[not set]" once the unit is gone
-  return { load: f.LoadState, active: f.ActiveState, result: f.Result, cpuMs: num(f.CPUUsageNSec) / 1e6, memMb: num(f.MemoryPeak) / 1048576 };
+  return { load: f.LoadState, active: f.ActiveState, result: f.Result, cpuMs: num(f.CPUUsageNSec) / 1e6, memMb: f.ControlGroup ? cgroupMemMb(f.ControlGroup) : 0 };
+}
+
+// The unit's memory less its file cache. MemoryPeak counts the cache too: a cargo build's reaches gigabytes, yet the
+// kernel drops it for anyone who needs the room and MemAvailable already counts it free, so it is no estimate of need.
+// Sampled each time the tailer asks (every second), so the turn's peak is the largest sample.
+export function cgroupMemMb(cg: string, root = "/sys/fs/cgroup"): number {
+  try {
+    const cur = Number(readFileSync(`${root}${cg}/memory.current`, "utf8"));
+    const st = Object.fromEntries(readFileSync(`${root}${cg}/memory.stat`, "utf8").split("\n").map((l) => l.split(" ")));
+    return Math.max(0, cur - Number(st.active_file ?? 0) - Number(st.inactive_file ?? 0)) / 1048576;
+  } catch { return 0; }   // the unit has ended and its cgroup is gone
 }
 const unitRunning = (u: Unit | null) => !!u && u.load === "loaded" && ["active", "activating", "deactivating", "reloading"].includes(u.active);
 
