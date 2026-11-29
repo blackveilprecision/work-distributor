@@ -94,6 +94,9 @@ export async function waitReports(cfg: Cfg, after?: string, everyMs = 2000): Pro
 
 // ---- threads ----
 
+// The words after the first positional (repo or thread id); a lone `-` reads them from stdin.
+const words = async (rest: string[]) => { const w = rest.slice(1).join(" "); return w === "-" ? await Bun.stdin.text() : w; };
+
 const submit = defineCommand({
   meta: { name: "submit", description: "Queue a new thread: a Claude Code session on <repo> that runs <prompt> on a host with room. Prints {id, position}; the report arrives when the turn ends." },
   args: {
@@ -113,7 +116,7 @@ const submit = defineCommand({
     ...caller,
   },
   async run({ args, rawArgs }) {
-    const words = args._.slice(1).join(" "), prompt = words === "-" ? await Bun.stdin.text() : words;
+    const prompt = await words(args._);
     if (!prompt.trim()) throw new Error("submit needs a prompt");
     const cfg = cfgOf(args), requires = many(rawArgs, "require");
     json(await call(cfg, "POST", "/threads", {
@@ -147,8 +150,8 @@ const priority = defineCommand({
 
 const send = defineCommand({
   meta: { name: "send", description: "Queue a follow-up turn on a running or idle thread. It resumes the same session in the same worktree on the same host, after the current turn ends. Prints {queued: n}." },
-  args: { ...thread, text: { type: "positional", required: true, valueHint: "text...", description: "The follow-up; several words are joined" }, ...caller },
-  async run({ args }) { json(await call(cfgOf(args), "POST", `/threads/${args.id}/send`, { text: args._.slice(1).join(" ") })); },
+  args: { ...thread, text: { type: "positional", required: true, valueHint: "text...", description: "The follow-up; several words are joined. `-` reads it from stdin" }, ...caller },
+  async run({ args }) { json(await call(cfgOf(args), "POST", `/threads/${args.id}/send`, { text: await words(args._) })); },
 });
 
 const cancel = defineCommand({
