@@ -158,7 +158,7 @@ wd submit acme/shop "Redesign the order sync." --model opus --effort high   # --
                             # default: the host's settings for the model. pi threads get it as --thinking
 wd ls                       # this caller's threads
 wd status <id> [--full]     # --full: every turn's whole message (reports cut them at 16,000 chars)
-wd send <id> "Also add a regression test."
+wd send <id> "Also add a regression test."   # or `wd send <id> -` to read it from stdin
 wd reports --pending        # unacknowledged reports
 wd reports --wait           # block until there is one, print it, exit 0
 wd ack <report id>

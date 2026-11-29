@@ -34,6 +34,14 @@ test("send / cancel / ack hit the right routes; errors exit 1", async () => {
   expect(await cliMain(["hosts"])).toBe(1);
 });
 
+test("send and submit read the text from stdin on a lone -", async () => {
+  for (const argv of [["send", "th1", "-"], ["submit", "o/r", "-"]]) {
+    const p = Bun.spawn(["bun", join(import.meta.dir, "../../src/main.ts"), ...argv], { stdin: new Blob(["line one\nline two\n"]), env: { ...process.env }, stdout: "ignore", stderr: "pipe" });
+    expect(await p.exited).toBe(0);
+    expect(coord.reqs.at(-1)!.body[argv[0] === "send" ? "text" : "prompt"]).toBe("line one\nline two\n");
+  }
+});
+
 test("reports --pending --hook prints hook JSON and acks", async () => {
   coord.pending.push(rep(1), rep(2, { state: "lost", reason: "host lost", isError: true }));
   expect(await cliMain(["reports", "--pending", "--hook", "--event", "SessionStart"])).toBe(0);
