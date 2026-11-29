@@ -90,6 +90,21 @@ describe("steps of a turn", () => {
     expect((await (handle(new Request(`http://x/threads/nope/steps`, { headers: { authorization: "Bearer ct" } })))).status).toBe(404);
   });
 
+  test("a workflow's progress is a step, repeats collapsed; a turn stopped by the cap names its last steps", async () => {
+    const { h, id, send } = await running();
+    const handle = makeHandler(h.sched, h.reports);
+    const get = async (q: string) => (await handle(new Request(`http://x/threads/${id}/steps${q}`, { headers: { authorization: "Bearer ct" } }))).json() as any;
+    send([assistant({ type: "text", text: "The workflow is running." })]);
+    // A workflow reports through system events, the same progress line many times over: one step until it changes.
+    const prog = (d: string) => JSON.stringify({ type: "system", subtype: "task_progress", task_id: "w", description: d, summary: "Lanes #9", usage: {} });
+    send([prog("Build: build"), prog("Build: build")]);
+    send([prog("Build: build"), JSON.stringify({ type: "system", subtype: "task_notification", task_id: "b1", status: "completed", summary: "cargo test" }), prog("Proof: proof")]);
+    expect((await get("?n=3")).steps.map((s: any) => s.text)).toEqual(["▸ Build: build: Lanes #9", "↳ task completed: cargo test", "▸ Proof: proof: Lanes #9"]);
+    expect((await get("?n=4")).steps.map((s: any) => s.text)[0]).toBe("The workflow is running.");
+    h.sched.onTurnEnd(turnEnd("a", id, 1, 1, { kind: "timeout", result: null }));
+    expect(h.db.thread(id)!.reason).toBe("cap: runtime limit reached; last steps: The workflow is running. | ▸ Build: build: Lanes #9 | ↳ task completed: cargo test | ▸ Proof: proof: Lanes #9");
+  });
+
   test("a database from before the events.at column gets it on open; its old rows have no time", () => {
     const dir = mkdtempSync(join(tmpdir(), "wd-db-")), file = join(dir, "wd.sqlite");
     try {

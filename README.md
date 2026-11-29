@@ -140,8 +140,8 @@ git -C $D/origin.git branch               # the work branch wd/<id> is there
 Use a shell where you do not later run the real installers, or `unset WD_CLIENT_CONFIG` first: `wd coord install` and `wd host install` also read it. In two terminals, run the two `wd coord`/`wd agent` lines without the `nohup` and the redirects.
 
 - **The repo id** (`trial/hello`) is only a name: `wd repo add` and `wd submit` must use the same one. Without `--url` it means `https://github.com/<id>.git`.
-- **Success:** `wd reports` prints JSON. A finished turn is a report with `"state":"idle"`, `"isError":false` and `"pushed":true`; `message` is claude's final text, cut at 4,000 characters, with `"truncated":true` when it was cut (`wd status <id> --full` prints the whole text). `wd reports` lists the reports not yet acknowledged; `wd ack <report id>` clears one and prints nothing. `wd status <id>` and `wd release <id>` print JSON as well.
-- **Follow-ups:** `wd send <id> "..."` prints `{"queued":1}`. The turn starts on the next scheduler tick (a few seconds), and until then the thread still says `idle`. So do not poll for `idle`: wait for a new report (`wd reports --wait`), or for `turns` in `wd status` to go up.
+- **Success:** `wd reports` prints JSON. A finished turn is a report with `"state":"idle"`, `"isError":false` and `"pushed":true`; `message` is claude's final text, cut at 16,000 characters, with `"truncated":true` when it was cut (`wd status <id> --full` prints the whole text). `wd reports` lists the reports not yet acknowledged; `wd ack <report id>` clears one and prints nothing. `wd status <id>` and `wd release <id>` print JSON as well.
+- **Follow-ups:** `wd send <id> "..."` prints `{"queued":1}`; every message queued before the next turn starts goes into it, oldest first. A message to a thread that is still queued joins its first turn. The turn starts on the next scheduler tick (a few seconds), and until then the thread still says `idle`. So do not poll for `idle`: wait for a new report (`wd reports --wait`), or for `turns` in `wd status` to go up.
 - **Queued and not starting:** a thread stays `queued` when the host is under a placement floor: less than 15% free disk, or less than the memory estimate plus 2048 MB available, or while the host is held for an earlier thread. `wd queue` says which, and `wd hosts` shows `cpu=` (load/cores), `mem=` (available/total) and `disk=`. On a busy machine lower them in `$D/coord.json`, for example `"floors": {"diskFreePct": 5, "memReserveMb": 512}`, and restart the coordinator.
 - **Stopping:** `kill $(cat $D/coord.pid $D/agent.pid)`; the agent can take a few seconds to exit. Running turns are not stopped by this.
 - **Starting over:** delete `$D`. Claude Code also keeps its own session files for the worker's worktrees outside it, in `~/.claude/projects/` (directories whose name contains the `$D` path) and in its temp directory.
@@ -157,7 +157,7 @@ wd submit acme/shop "Fix the failing date test in src/date.ts and commit the fix
 wd submit acme/shop "Redesign the order sync." --model opus --effort high   # --effort low|medium|high|xhigh|max;
                             # default: the host's settings for the model. pi threads get it as --thinking
 wd ls                       # this caller's threads
-wd status <id> [--full]     # --full: every turn's whole message (reports cut them at 4,000 chars)
+wd status <id> [--full]     # --full: every turn's whole message (reports cut them at 16,000 chars)
 wd send <id> "Also add a regression test."
 wd reports --pending        # unacknowledged reports
 wd reports --wait           # block until there is one, print it, exit 0

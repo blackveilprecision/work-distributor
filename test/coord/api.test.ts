@@ -253,19 +253,19 @@ describe("why a host gets no threads of a repo, and the whole of a long message"
     expect((await call("GET", "/hosts?repo=nope")).status).toBe(404);
   });
 
-  test("a message over 4000 chars is cut in the report and in lastMessage, marked, and whole with ?full=1", async () => {
+  test("a message over 16000 chars is cut in the report and in lastMessage, marked, and whole with ?full=1", async () => {
     const { h, call } = api();
     await ready(h, ["a"]);
     const id = (await call("POST", "/threads", { caller: "orch:x", repo: "o/app", prompt: "p" })).body.id;
     await h.sched.tick();
-    const text = "x".repeat(4500) + "THE END";
+    const text = "x".repeat(16500) + "THE END";
     await call("POST", "/agent/turn-end", turnEnd("a", id, 1, 1, { result: { isError: false, text, totalCostUsd: 1, durationMs: 1 } }), "ta");
     const [r] = (await call("GET", "/reports?caller=orch:x")).body;
     expect(r).toMatchObject({ truncated: true });
-    expect(r.message).toHaveLength(4000);
-    expect((await call("GET", `/threads/${id}`)).body.lastMessage).toHaveLength(4000);
+    expect(r.message).toHaveLength(16000);
+    expect((await call("GET", `/threads/${id}`)).body.lastMessage).toHaveLength(16000);
     expect((await call("GET", `/threads/${id}?full=1`)).body.lastMessage).toBe(text);
-    expect(reportText(r)).toContain(`[message cut at 4000 chars: \`wd status ${id} --full\``);
+    expect(reportText(r)).toContain(`[message cut at 16000 chars: \`wd status ${id} --full\``);
     await call("POST", "/agent/turn-end", turnEnd("a", id, 1, 1), "ta");   // a repeat changes nothing
     await call("POST", `/threads/${id}/send`, { text: "more" });
     await h.sched.tick();

@@ -399,7 +399,7 @@ describe("events and turn end", () => {
     h.sched.onTurnEnd(turnEnd("a", c, 1, 1, { result: { isError: true, text: "boom", totalCostUsd: 0, durationMs: 1 }, stderrTail: "err" }));
     expect([state(h, a), state(h, b), state(h, c)]).toEqual(["failed", "failed", "idle"]);
     expect(h.db.thread(a)!.reason).toBe("Not logged in");
-    expect(h.db.thread(b)!.reason).toContain("cap");
+    expect(h.db.thread(b)!.reason).toBe("cap: runtime limit reached");
     expect(h.reports.pending("orch:x").map((r) => r.isError)).toEqual([true, true, true]);
   });
 });
@@ -517,6 +517,20 @@ describe("sends and cleanup", () => {
     expect(h.sched.send(id, "later")).toEqual({ queued: 1 });
     await h.sched.cancel(id);
     expect(() => h.sched.send(id, "x")).toThrow("cannot send");
+  });
+
+  test("messages sent while a thread is queued join its first turn, and the queue says so", async () => {
+    const h = harness();
+    const id = submit(h, { requires: ["b"] });
+    expect(h.sched.send(id, "one")).toEqual({ queued: 1 });
+    h.sched.send(id, "two");
+    expect(h.sched.queue(hostViews(h.sched)).followUps[0]).toMatchObject({ id, count: 2, waiting: "joins the first turn" });
+    await ready(h, ["b"]);
+    await h.sched.tick();
+    expect(h.agent.started).toHaveLength(1);
+    expect(h.agent.started[0].b).toMatchObject({ prompt: "do it\n\none\n\ntwo", resume: false });
+    expect(h.db.all("SELECT * FROM sends")).toHaveLength(0);
+    expect(h.db.thread(id)!.prompt).toBe("do it");
   });
 
   test("cancel: running turn is stopped with the old epoch, then the epoch is stale", async () => {

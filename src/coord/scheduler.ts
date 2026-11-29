@@ -5,7 +5,7 @@ import type {
 } from "../shared/types";
 import type { Config, HostCfg, RepoCfg } from "./config";
 import { Db, threadView, type HostRow, type ThreadRow } from "./db";
-import type { Reports } from "./reports";
+import { MESSAGE_MAX, type Reports } from "./reports";
 import { steps } from "./steps";
 import { VERSION } from "../shared/version";
 
@@ -96,7 +96,7 @@ export class Scheduler {
   send(id: string, text: string) {
     const t = this.get(id);
     if (!text) throw new HttpError(400, "text is required");
-    if (t.state !== "running" && t.state !== "idle") throw new HttpError(409, `cannot send to a ${t.state} thread`);
+    if (!["queued", "running", "idle"].includes(t.state)) throw new HttpError(409, `cannot send to a ${t.state} thread`);
     this.db.run("INSERT INTO sends(thread,text,created) VALUES(?,?,?)", id, text, this.now());
     return { queued: this.db.get<{ c: number }>("SELECT COUNT(*) c FROM sends WHERE thread=?", id)!.c };
   }
@@ -196,7 +196,7 @@ export class Scheduler {
     const cost = total - t.cost, secs = (now - u.started) / 1000;
     this.db.run("UPDATE turns SET ended=?, kind=?, cost=?, mem_peak=?, result=? WHERE thread=? AND n=?",
       now, b.kind, cost, b.kind === "oom" ? Math.max(b.memPeakMb, u.mem_max) : b.memPeakMb, r?.text ?? null, b.thread, b.turn);
-    this.db.setThread(b.thread, { head: b.head ?? t.head, cost: total, last_message: r?.text ? r.text.slice(0, 4000) : t.last_message });
+    this.db.setThread(b.thread, { head: b.head ?? t.head, cost: total, last_message: r?.text ? r.text.slice(0, MESSAGE_MAX) : t.last_message });
     const o: Partial<Report> = { message: r?.text ?? null, pushed: b.pushed, head: b.head ?? t.head, turnCostUsd: cost, turnSeconds: secs };
     const tail = b.stderrTail.slice(-1000);
     if (b.kind === "lost") {
@@ -217,11 +217,12 @@ export class Scheduler {
     }
     // The cap is per turn, so an oom says nothing about the host's free memory; name the cap and what was running.
     const last = b.kind === "oom" ? steps(this.db, b.thread, b.turn, { n: 1, results: false }).steps[0]?.text : undefined;
+    const lastSteps = b.kind === "timeout" ? steps(this.db, b.thread, b.turn, { n: 6 }).steps.map((x) => x.text).join(" | ") : "";
     const oom = `oom: the turn reached its ${u.mem_max} MB memory cap (2x its ${u.est_mb} MB estimate; the host's free memory is not the limit)`
       + (last ? `; running: ${last}` : "") + (tail ? `; ${tail}` : "");
     const fail: Record<string, [ThreadState, string]> = {
       exited: ["failed", `exit ${b.exitCode} without a result: ${tail}`], oom: ["failed", oom],
-      timeout: ["failed", "cap: runtime limit reached"], killed: ["failed", "killed"],
+      timeout: ["failed", `cap: runtime limit reached${lastSteps ? `; last steps: ${lastSteps}` : ""}`], killed: ["failed", "killed"],
       "launch-failed": ["failed", tail || "launch failed"],
     };
     const [state, reason] = fail[b.kind] ?? ["failed", b.kind];
@@ -480,7 +481,11 @@ export class Scheduler {
     for (const t of this.queued()) {
       const { est, host, made } = this.next(t, hold);
       hold ??= made;
-      if (host) await this.launch(t, host, t.prompt, est, "queued");
+      if (!host) continue;
+      // Messages sent while it was queued join its first turn.
+      const sends = this.db.all<{ id: number; text: string }>("SELECT id,text FROM sends WHERE thread=? ORDER BY id", t.id);
+      const r = await this.launch(t, host, [t.prompt, ...sends.map((s) => s.text)].join("\n\n"), est, "queued");
+      if (r === "ok" && sends.length) this.db.run("DELETE FROM sends WHERE thread=? AND id<=?", t.id, sends[sends.length - 1].id);
     }
   }
 
@@ -514,7 +519,7 @@ export class Scheduler {
     const followUps = this.db.all<ThreadRow & { count: number; first: number }>(
       "SELECT t.*, COUNT(*) count, MIN(s.created) first FROM sends s JOIN threads t ON t.id=s.thread GROUP BY s.thread ORDER BY MIN(s.id)").map((t) => {
       const h = t.host ? this.db.host(t.host) : null, f = h?.state === "ok" ? this.fit(t, this.estimate(t), h) : null;
-      const waiting = t.state === "running" ? "current turn still running"
+      const waiting = t.state === "queued" ? "joins the first turn" : t.state === "running" ? "current turn still running"
         : (!h || h.state !== "ok" ? `host ${t.host} ${h?.state ?? "unknown"}` : typeof f === "string" ? `host ${t.host}: ${f}` : null);
       const texts = this.db.all<{ text: string }>("SELECT text FROM sends WHERE thread=? ORDER BY id", t.id).map((x) => x.text.slice(0, 500));
       return { ...entry(t, t.first, waiting), count: t.count, texts };

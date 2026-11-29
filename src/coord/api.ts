@@ -87,7 +87,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       }
       if (method === "GET" && !act) {
         const v = threadView(s.get(id));
-        // last_message and reports are cut at 4000 chars; the turn keeps the whole text.
+        // last_message and reports are cut at 16000 chars; the turn keeps the whole text.
         if (url.searchParams.get("full")) {
           v.messages = s.db.all<{ n: number; result: string }>("SELECT n, result FROM turns WHERE thread=? AND result IS NOT NULL ORDER BY n", id).map((u) => ({ turn: u.n, text: u.result }));
           v.lastMessage = v.messages.at(-1)?.text ?? v.lastMessage;

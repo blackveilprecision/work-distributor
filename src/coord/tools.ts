@@ -15,7 +15,7 @@ export const TOOLS = [
   tool("wd_send", "Queue a follow-up turn on an existing thread.", { thread: str, text: str }, ["thread", "text"]),
   tool("wd_cancel", "Cancel a thread.", { thread: str }, ["thread"]),
   tool("wd_release", "Free a thread's worktree (the branch stays pushed).", { thread: str }, ["thread"]),
-  tool("wd_status", "State of one thread, or a one-line summary of this caller's newest 50 threads when no thread is given. Not needed to get results. full: the whole last message, which reports cut at 4000 chars.", { thread: str, full: { type: "boolean" } }),
+  tool("wd_status", "State of one thread, or a one-line summary of this caller's newest 50 threads when no thread is given. Not needed to get results. full: the whole last message, which reports cut at 16000 chars.", { thread: str, full: { type: "boolean" } }),
   tool("wd_hosts", "List hosts and their headroom."),
   tool("wd_inbox", "Unacknowledged reports (backup for channel delivery)."),
   tool("wd_ack", "Acknowledge a report by id.", { id: { type: "number" } }, ["id"]),

@@ -41,7 +41,7 @@ export type ReportKind = "turn" | "final";
 export interface Report {
   id: number; caller: string; thread: string; tag: string | null; kind: ReportKind;
   state: ThreadState; host: string | null; isError: boolean;
-  message: string | null;      // claude's final result text for the turn, cut at 4000 chars
+  message: string | null;      // claude's final result text for the turn, cut at 16000 chars
   truncated: boolean;          // message was cut: GET /threads/:id?full=1 (wd status <id> --full) has every turn's whole text
   branch: string; head: string | null; pushed: boolean;
   turnCostUsd: number; turnSeconds: number;
