@@ -137,7 +137,7 @@ describe("config", () => {
     try {
       const c = loadConfig();
       expect(c.db).toBe(homedir() + "/wd-test.sqlite");
-      expect(c).toMatchObject({ listen: "127.0.0.1:7780", tickMs: 5000, stallMin: 20, lostAfterSec: 120, floors: { diskFreePct: 15, memReserveMb: 2048 } });
+      expect(c).toMatchObject({ listen: "127.0.0.1:7780", tickMs: 5000, stallMin: 20, lostAfterSec: 120, floors: { diskFreePct: 15, memReserveMb: 2048, loadPerCore: 1.5 } });
       expect(c.repos["o/r"]).toMatchObject({ defaultRef: "main", requires: [] });
     } finally { if (prev === undefined) delete process.env.WD_CONFIG; else process.env.WD_CONFIG = prev; }
     expect(() => loadConfig(p.replace(".json", "-missing.json"))).toThrow();

@@ -50,6 +50,18 @@ describe("placement", () => {
     expect(state(h, none)).toBe("queued");
   });
 
+  test("floors: a host loaded past 1.5x its cores starts nothing new until the load drops", async () => {
+    const h = harness();
+    await ready(h, ["a"], { cores: 8, load1: 12.5, memAvailMb: 30000 });
+    const id = submit(h);
+    await h.sched.tick();
+    expect(state(h, id)).toBe("queued");
+    expect(h.sched.queue(hostViews(h.sched)).queued[0].waiting).toBe("a: cpu load 12.5 on 8 cores, limit 12");
+    h.sched.onHeartbeat(hb("a", { cores: 8, load1: 11, memAvailMb: 30000 }));
+    await h.sched.tick();
+    expect(state(h, id)).toBe("running");
+  });
+
   test("floors: disk below the floor and memory below estimate + reserve are skipped", async () => {
     const h = harness();
     await ready(h, ["a"], { diskFreePct: 10 });
@@ -86,9 +98,9 @@ describe("placement", () => {
     expect(ids.map((id) => state(h, id))).toEqual(Array(6).fill("running"));
   });
 
-  test("CPU never stops a start: a host with every core busy still takes what fits in its memory", async () => {
+  test("busy cores up to the load limit do not stop a start: the host takes what fits in its memory", async () => {
     const h = harness();
-    await ready(h, ["a"], { memAvailMb: 100_000, load1: 30 });   // 8 cores
+    await ready(h, ["a"], { memAvailMb: 100_000, load1: 12 });   // 8 cores: 12 is the 1.5x limit
     const ids = Array.from({ length: 6 }, () => submit(h, { size: "heavy" }));
     await h.sched.tick();
     expect(ids.map((id) => state(h, id))).toEqual(Array(6).fill("running"));
