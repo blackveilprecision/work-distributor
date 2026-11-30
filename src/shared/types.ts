@@ -56,6 +56,7 @@ export interface HostView {
   loadLimit: number;           // load1 above this stops new starts here (cores x floors.loadPerCore) when the host reports no cpuPressure
   cpuPressure: { avg10: number; avg60: number } | null;   // Linux: % of time some task waited for a CPU; decides starts, pauses and resumes
   paused: number;              // turns paused here because the host is overloaded
+  cpuRequested: number;        // cores requested by the turns here (paused ones too); a start needs its request to fit in cores
   cpuScore: number | null;     // single-core benchmark, the best seen (agent/probe.ts): relative host speed
   running: number; maxThreads: number | null;   // null: no cap, memory and CPU decide
   draining: boolean;           // starts nothing new until undrained (wd host drain)
@@ -102,6 +103,7 @@ export interface StartTurn {
   billing?: "api" | "session";         // session drops *_API_KEY and uses the stored login; api: the envFile's keys bill the turn (absent: session; agents before 0.4.11 read absent as api)
   account?: string;                    // a session-billed claude turn's account: its token, not the host's login, pays (absent: the host's login)
   memoryMaxMb: number; runtimeMaxSec: number;
+  cpuQuota?: number;   // cores the turn may use (systemd CPUQuota); absent: no limit
 }
 export interface StopTurn { thread: string; epoch: number }
 export interface Release { thread: string }       // remove worktree + tmp, release lane
@@ -119,7 +121,8 @@ export interface Probe {
   piVersion: string | null; piOk: boolean; piError: string | null;   // absent from agents before 0.4.8: all null
   problems: string[];          // anything that should refuse the host, human readable
 }
-export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; frozen?: boolean }
+// throttledMs: time the unit was held back by its CPU quota (cgroup cpu.stat throttled_usec), absent before 0.4.37
+export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; frozen?: boolean; throttledMs?: number }
 
 // labels and maxThreads come from the agent's own config (agent.json); the coordinator falls back to coord.json if absent.
 // accounts: names of the Claude subscription tokens in the agent's accountsDir (<name>.token, from `claude setup-token`).

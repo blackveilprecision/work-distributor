@@ -15,8 +15,9 @@ export interface TurnRow {
   thread: string; n: number; epoch: number; host: string; started: number; ended: number | null; kind: string | null;
   cost: number; mem_peak: number; result: string | null; est_mb: number; mem_max: number;
   last_activity: number; cpu_ms: number; committed: number;
-  // CPU in cores: the estimate at start, the last one-minute rate, and the highest one-minute rate; cpu_at/cpu_base start the window.
-  est_cpu: number; cpu_rate: number; cpu_peak: number; cpu_at: number | null; cpu_base: number;
+  // CPU in cores: the request at start, the rate between the last two heartbeats and the highest such rate; cpu_at: the
+  // last heartbeat's time. cpu_max: the quota (0: none); thr_ms: time the quota held the turn back.
+  est_cpu: number; cpu_rate: number; cpu_peak: number; cpu_at: number | null; cpu_base: number; cpu_max: number; thr_ms: number;
   paused_at: number | null; frozen: number;   // paused by the coordinator (overload) since; frozen: the agent reports the unit frozen
 }
 export interface HostRow { name: string; hb: string; seen: number; state: string; reason: string | null; since: number }
@@ -58,7 +59,7 @@ export class Db {
     try { this.raw.exec("ALTER TABLE threads ADD COLUMN billing TEXT"); } catch {}
     try { this.raw.exec("ALTER TABLE threads ADD COLUMN effort TEXT"); } catch {}
     try { this.raw.exec("ALTER TABLE threads ADD COLUMN account TEXT"); } catch {}
-    for (const c of ["est_cpu REAL DEFAULT 0", "cpu_rate REAL DEFAULT 0", "cpu_peak REAL DEFAULT 0", "cpu_at INTEGER", "cpu_base INTEGER DEFAULT 0", "paused_at INTEGER", "frozen INTEGER DEFAULT 0"])
+    for (const c of ["est_cpu REAL DEFAULT 0", "cpu_rate REAL DEFAULT 0", "cpu_peak REAL DEFAULT 0", "cpu_at INTEGER", "cpu_base INTEGER DEFAULT 0", "paused_at INTEGER", "frozen INTEGER DEFAULT 0", "cpu_max REAL DEFAULT 0", "thr_ms INTEGER DEFAULT 0"])
       try { this.raw.exec(`ALTER TABLE turns ADD COLUMN ${c}`); } catch {}
     // Once: peaks recorded before 0.4.25 counted Linux file cache (systemd's MemoryPeak) and sized builds at several
     // times their need. Clearing them sends estimates back to the size defaults until new turns are measured.

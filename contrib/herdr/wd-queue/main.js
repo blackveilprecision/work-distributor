@@ -128,7 +128,7 @@ export default class WdQueue extends View {
     return v_flex().id(`h-${h.name}`).rounded(6).when(open, (el) => el.bg(t.raised).pb(4))
       .child(h_flex().id(`hh-${h.name}`).h(28).px(8).gap(8).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.toggle(key, cx))
-        .tooltip(ok ? `${cp ? `CPU pressure ${cp.avg10}% (10 s), ${cp.avg60}% (1 min): tasks waiting for a CPU · ${h.paused ?? 0} turns paused for it · load ${busy.toFixed(1)} on ${h.cores} cores` : `load ${busy.toFixed(1)}, new starts stop above ${limit} (${h.cores} cores)`} · RAM ${gb(h.memAvailMb)} free of ${gb(h.memTotalMb)} · disk ${h.diskFreePct}% free · click for details` : h.reason ?? h.state)
+        .tooltip(ok ? `${cp ? `CPU pressure ${cp.avg10}% (10 s), ${cp.avg60}% (1 min): tasks waiting for a CPU · ${h.paused ?? 0} turns paused for it · ${h.cpuRequested ?? 0} of ${h.cores} cores requested · load ${busy.toFixed(1)} on ${h.cores} cores` : `load ${busy.toFixed(1)}, new starts stop above ${limit} (${h.cores} cores)`} · RAM ${gb(h.memAvailMb)} free of ${gb(h.memTotalMb)} · disk ${h.diskFreePct}% free · click for details` : h.reason ?? h.state)
         .child(div().size(7).flex_none().rounded(4).bg(dot))
         .child(div().text_color(t.foreground).when(open, (el) => el.font_medium()).child(h.name))
         .child(div().text_size(11).text_color(full ? t.blocked : t.muted).child(h.maxThreads == null ? `${h.running}` : `${h.running}/${h.maxThreads}`))

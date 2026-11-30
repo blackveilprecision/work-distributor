@@ -137,13 +137,48 @@ describe("placement", () => {
     expect(ids.map((id) => state(h, id))).toEqual(Array(6).fill("running"));
   });
 
-  test("busy cores up to the load limit do not stop a start: the host takes what fits in its memory", async () => {
+  test("busy cores up to the load limit do not stop a start: the host takes what fits in its memory and its cores", async () => {
     const h = harness();
-    await ready(h, ["a"], { memAvailMb: 100_000, load1: 12 });   // 8 cores: 12 is the 1.5x limit
+    await ready(h, ["a"], { memAvailMb: 100_000, cores: 24, load1: 36 });   // 36 is the 1.5x limit
     const ids = Array.from({ length: 6 }, () => submit(h, { size: "heavy" }));
     await h.sched.tick();
     expect(ids.map((id) => state(h, id))).toEqual(Array(6).fill("running"));
-    expect(h.sched.eligibility("o/app", "a")).toBeNull();
+    expect(h.sched.eligibility("o/app", "a")).toBe("cpu 24 of 24 cores requested, needs 1");
+  });
+
+  test("a start needs its CPU request to fit in the host's cores beside the requests of the turns there", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 100_000 });   // 8 cores; a heavy turn with no history requests 4
+    const ids = Array.from({ length: 3 }, () => submit(h, { size: "heavy" }));
+    const small = submit(h);
+    await h.sched.tick();
+    expect([...ids, small].map((id) => state(h, id))).toEqual(["running", "running", "queued", "queued"]);
+    const q = h.sched.queue(hostViews(h.sched));
+    expect(q.hosts[0].cpuRequested).toBe(8);
+    expect(q.queued[0].waiting).toBe("a: cpu 8 of 8 cores requested, needs 4");
+    expect(h.agent.started[0].b.cpuQuota).toBeUndefined();   // no history: no quota
+  });
+
+  test("a CPU request is the p90 of the repo's turns' busiest rate, half again for a throttled turn, and becomes the quota", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 60000 });
+    const est = () => h.sched.estimate({ repo: "o/app", size: null });
+    for (const peak of [1.2, 1.4, 2.1, 1.0, 1.3]) {
+      expect(est()).toMatchObject({ cpu: 1, quota: false });   // the default until five turns are measured
+      const id = submit(h);
+      await h.sched.tick();
+      h.advance(10_000);
+      h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
+      // 2.1 cores, but held back for half of its 10 s: it needed more than its quota
+      h.db.run("UPDATE turns SET cpu_peak=?, thr_ms=? WHERE thread=?", peak, peak === 2.1 ? 5_000 : 500, id);
+    }
+    expect(est()).toMatchObject({ cpu: 3.5, quota: true });   // 2.1 x 1.5, rounded up to half cores
+    h.db.run("UPDATE turns SET thr_ms=0");
+    expect(est()).toMatchObject({ cpu: 2.5, quota: true });
+    submit(h);
+    await h.sched.tick();
+    expect(h.agent.started.at(-1)!.b.cpuQuota).toBe(2.5);
+    expect(h.sched.estimate({ repo: "o/app", size: "heavy" })).toMatchObject({ cpu: 4, quota: false });   // each size its own
   });
 
   test("equal hosts take turns: a host's score is split over the turns already on it", async () => {
@@ -629,6 +664,24 @@ describe("overload: CPU pressure", () => {
     expect(r.thaw).toEqual([{ thread: lo2, epoch: 1 }]);      // paused longest first among equal priority
     h.advance(60_000); r = beat(P(20, 60), 70_000, [lo1]);
     expect(r.thaw).toEqual([{ thread: lo1, epoch: 1 }]);
+  });
+
+  test("far over pressure, turns pause together until what the rest use fits in the cores", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 60000, cores: 4 });
+    const ids = Array.from({ length: 4 }, () => submit(h));
+    await h.sched.tick();
+    const beat = (p: ReturnType<typeof P>, ms: number[], frozen: string[] = []) =>
+      h.sched.onHeartbeat(hb("a", { pressure: p, cores: 4, memAvailMb: 60000, units: ids.map((t, i) => ({ ...unit(t, ms[i]), frozen: frozen.includes(t) })) }));
+    beat(P(10), [0, 0, 0, 0]);
+    h.advance(10_000);
+    const r = beat(P(99), [40_000, 30_000, 20_000, 10_000]);   // 4, 3, 2 and 1 cores: 10 on 4
+    expect(r.freeze).toEqual([{ thread: ids[0], epoch: 1 }, { thread: ids[1], epoch: 1 }]);   // 3 left
+    h.advance(60_000);
+    const fz = [ids[0], ids[1]];
+    expect(beat(P(30), [40_000, 30_000, 170_000, 70_000], fz).thaw).toEqual([]);   // 2.5 + 1 in use: a 1-core request does not fit
+    h.advance(60_000);
+    expect(beat(P(30), [40_000, 30_000, 230_000, 130_000], fz).thaw).toEqual([{ thread: ids[0], epoch: 1 }]);   // 1 + 1
   });
 });
 

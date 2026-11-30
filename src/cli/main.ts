@@ -66,7 +66,7 @@ export function queueText(q: QueueView): string {
 const runs = (h: HostView) => `${h.running}${h.maxThreads === null ? "" : `/${h.maxThreads}`}`;
 // Load average of the host's cores, CPU pressure (% of time a task waited for a CPU) and turns paused for it;
 // speed is the agent's single-core benchmark.
-const cpu = (h: HostView) => `cpu=${h.load1.toFixed(1)}/${h.cores}${h.cpuPressure ? ` pressure=${Math.round(h.cpuPressure.avg10)}%` : ""}${h.paused ? ` paused=${h.paused}` : ""}${h.cpuScore ? ` speed=${h.cpuScore}` : ""}`;
+const cpu = (h: HostView) => `cpu=${h.load1.toFixed(1)}/${h.cores}${h.cpuPressure ? ` pressure=${Math.round(h.cpuPressure.avg10)}%` : ""}${h.cpuRequested ? ` requested=${h.cpuRequested}` : ""}${h.paused ? ` paused=${h.paused}` : ""}${h.cpuScore ? ` speed=${h.cpuScore}` : ""}`;
 
 // The hook must never block the user's prompt: any failure prints nothing and exits 0.
 async function hook(cfg: Cfg, event: string, after?: string): Promise<void> {
