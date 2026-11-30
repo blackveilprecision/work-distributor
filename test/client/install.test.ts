@@ -245,7 +245,7 @@ test("host install: claude is also looked up in an interactive login shell, and 
   await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:1", token: "ct", caller: "" }, call: async () => [], waitSec: 0, log: (s) => out.push(s) });
   expect(out).toContain('installed wd agent "box" on u@box');
   expect(f.log[0].stdin).toContain(`lp 'command -v claude' || li 'command -v claude'`);
-  expect(f.log[0].stdin).toMatch(/li\(\) \{ "\$S" -lic /);
+  expect(f.log[0].stdin).toMatch(/li\(\) \{ r=\$\("\$S" -lic /);
   await expect(hostInstall({ host: "box" }, fakeTarget({ claude: "" }).t, { client: { url: "http://c:1", token: "ct", caller: "" }, call: async () => ({ token: "t" }), log: () => {} }))
     .rejects.toThrow("claude not found");
 });
