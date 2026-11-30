@@ -117,6 +117,15 @@ test("host install registers with the coordinator, writes the git token from gh 
   expect(out.at(-1)).toBe("host box is ok");
 });
 
+test("host install waits for each repo's doctor on the new host and warns about one that fails", async () => {
+  const f = fakeTarget(), out: string[] = [];
+  let n = 0;
+  const views = [{ name: "box", state: "ok", doctorFailed: [], doctorPending: ["o/rust"] }, { name: "box", state: "ok", doctorFailed: ["o/rust"], doctorPending: [] }];
+  const call = async (_c: any, _m: string, path: string) => (path === "/hosts" ? [views[Math.min(n++, 1)]] : { token: "t" });
+  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call, waitSec: 0, doctorWaitSec: 30, log: (s) => out.push(s) });
+  expect(out.slice(-2)).toEqual(["host box is ok", "warning: the doctor of o/rust fails on box, so none of its threads will run there until it passes (`wd hosts`)"]);
+});
+
 test("host install: an explicit --git-token-file, --coord-url and --host-token skip registration and gh", async () => {
   const f = fakeTarget({ files: { "~/.config/wd/agent.json": "{}" } }), calls: any[] = [];
   await hostInstall({ host: "box", coordUrl: "http://c:7780", hostToken: "given", gitTokenFile: "/x/tok" }, f.t,

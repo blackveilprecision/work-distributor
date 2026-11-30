@@ -141,7 +141,7 @@ const loginPathOf = (f: Facts, claude?: string) => [...new Set([`${f.home}/.loca
 const sshName = (t: Target) => t.name.split("@").pop()!;
 const fileExists = async (t: Target, p: string) => (await t.sh(`test -f ${p} && echo yes || echo no`)).trim() === "yes";
 export interface Deps {
-  log?: (s: string) => void; client?: Cfg; call?: typeof call; waitSec?: number; clientPath?: string; caller?: string; env?: Record<string, string | undefined>;
+  log?: (s: string) => void; client?: Cfg; call?: typeof call; waitSec?: number; doctorWaitSec?: number; clientPath?: string; caller?: string; env?: Record<string, string | undefined>;
   source?: string | null; self?: { os: string; arch: string; path: string };   // tests: where the binary comes from
 }
 
@@ -249,6 +249,13 @@ export async function hostInstall(o: InstallOpts, t: Target = openTarget(o.host)
     if (h?.state === "ok" || Date.now() >= end) break;
   }
   log(h?.state === "ok" ? `host ${o.name} is ok` : `host ${o.name} is ${h?.state ?? "not visible yet"}${h?.reason ? `: ${h.reason}` : ""}. Check \`wd hosts\` again shortly`);
+  if (h?.state !== "ok") return;
+  // A repo whose doctor fails gets no threads on this host and nothing else says so: report it here, where someone is
+  // looking. The first doctor of a repo clones its mirror, so this waits longer than the heartbeat.
+  for (const end = Date.now() + (d.doctorWaitSec ?? 300) * 1000; h?.doctorPending?.length && Date.now() < end; await Bun.sleep(3000))
+    h = ((await api(client, "GET", "/hosts").catch(() => [])) as HostView[]).find((x) => x.name === o.name) ?? h;
+  for (const r of h?.doctorFailed ?? []) log(`warning: the doctor of ${r} fails on ${o.name}, so none of its threads will run there until it passes (\`wd hosts\`)`);
+  if (h?.doctorPending?.length) log(`doctor not finished yet on ${o.name} for ${h.doctorPending.join(", ")}: check \`wd hosts\` for "doctor fails"`);
 }
 
 // ---- wd init-local ----
