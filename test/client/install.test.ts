@@ -229,6 +229,17 @@ test("probe uses the target's login shell (zsh-only Macs), adds the usual instal
   expect(out.join("\n")).not.toContain("not logged in");
 });
 
+test("probe prints one line per answer when claude and pi are missing, so the tailnet address stays in its place", async () => {
+  const f = fakeTarget();
+  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call: async (_c, _m, p) => (p === "/hosts" ? [] : { token: "t" }), waitSec: 0, log: () => {} });
+  const probe = f.log.find((l) => l.stdin?.includes("uname -sm"))!;
+  const home = mkdtempSync(join(tmpdir(), "wd-probe-"));
+  const script = probe.stdin!.replaceAll("command -v claude", "command -v wd-no-claude").replaceAll("command -v pi", "command -v wd-no-pi");
+  const r = Bun.spawnSync(["bash", "-s"], { stdin: Buffer.from(script), env: { HOME: home, SHELL: "/bin/bash", PATH: "/usr/bin:/bin" } });
+  const lines = r.stdout.toString().split("\n");
+  expect(lines.slice(3, 5)).toEqual(["", ""]);   // claude and pi each still take their line
+});
+
 test("host install: claude is also looked up in an interactive login shell, and a re-install that keeps agent.json does not need it", async () => {
   const f = fakeTarget({ claude: "", files: { "~/.config/wd/agent.json": "{}" } }), out: string[] = [];
   await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:1", token: "ct", caller: "" }, call: async () => [], waitSec: 0, log: (s) => out.push(s) });
