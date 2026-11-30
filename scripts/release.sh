@@ -45,6 +45,8 @@ bun test
 
 rm -rf dist/release && mkdir -p dist/release
 for t in darwin-arm64 darwin-x64; do bun build --compile --target=bun-$t src/main.ts --outfile dist/release/wd-$t; done
+# shortcut: bun (1.3.14 and 1.4.5) --compile leaves a 60 MB .<hash>.bun-build in the cwd per build; drop this once bun stops.
+rm -f .*.bun-build
 # Apple silicon runs only signed binaries; an ad-hoc signature is enough for brew and curl downloads.
 codesign --force --sign - dist/release/wd-darwin-arm64 dist/release/wd-darwin-x64
 wd="dist/release/wd-darwin-$( [ "$(uname -m)" = arm64 ] && echo arm64 || echo x64)"
