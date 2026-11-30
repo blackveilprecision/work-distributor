@@ -18,7 +18,7 @@ export interface TurnRow {
   // CPU in cores: the request at start, the rate between the last two heartbeats and the highest such rate; cpu_at: the
   // last heartbeat's time. cpu_max: the quota (0: none); thr_ms: time the quota held the turn back.
   est_cpu: number; cpu_rate: number; cpu_peak: number; cpu_at: number | null; cpu_base: number; cpu_max: number; thr_ms: number;
-  paused_at: number | null; frozen: number;   // paused by the coordinator (overload) since; frozen: the agent reports the unit frozen
+  paused_at: number | null; frozen: number;   // paused by the coordinator (overload) since; frozen: the agent reports the unit paused (lowest CPU weight)
 }
 export interface HostRow { name: string; hb: string; seen: number; state: string; reason: string | null; since: number }
 

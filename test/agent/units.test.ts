@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountNames, cgroupMemMb, cgroupThrottledMs, classify, claudeArgs, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside } from "../../src/agent/launch";
+import { accountNames, cgroupMemMb, cgroupThrottledMs, classify, claudeArgs, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, weightArgs } from "../../src/agent/launch";
 import { readLines } from "../../src/agent/tail";
 import { authArgs, dropBuildOutput } from "../../src/agent/workspace";
 import { envFromFile, loadConfig } from "../../src/agent/config";
@@ -21,6 +21,9 @@ describe("systemd launch (argument building only)", () => {
     expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0 })).toContain("RuntimeMaxSec=infinity");
     expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0, cpuQuota: 2.5 })).toContain("CPUQuota=250%");
     expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0 }).join(" ")).not.toContain("CPUQuota");
+    // A pause lowers the turn's CPU weight; it never freezes the unit.
+    expect(weightArgs("wd-t1-1-1", true)).toEqual(["systemctl", "--user", "set-property", "--runtime", "wd-t1-1-1", "CPUWeight=1"]);
+    expect(weightArgs("wd-t1-1-1", false).at(-1)).toBe("CPUWeight=100");
   });
 
   test("classify: a unit's Result wins over the exit file; a gone unit is read by the exit file", () => {
