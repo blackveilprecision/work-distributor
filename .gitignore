@@ -2,4 +2,3 @@ node_modules/
 dist/
 *.sqlite*
 .wd-test/
-*.bun-build
