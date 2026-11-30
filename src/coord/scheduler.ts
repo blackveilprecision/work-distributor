@@ -50,7 +50,7 @@ const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
 const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.9 * v.length) - 1] : 0);
 export type Est = { mb: number };
 type Fit = { score: number; freeMb: number };
-type Hold = { host: string; thread: string };
+type Hold = { host: string; thread: string; spare: number };   // spare: MB the holder can lend and still fit
 const RESUME_PROMPT = "You were interrupted by a host restart. Continue where you left off.";
 const ISFINAL = (s: string) => FINAL.includes(s as ThreadState);
 
@@ -76,6 +76,8 @@ export class Scheduler {
     const repo = this.repo(r.repo);
     if (!repo) throw new HttpError(400, `unknown repo ${r.repo}`);
     if (r.effort && !EFFORTS.includes(r.effort)) throw new HttpError(400, `effort is one of ${EFFORTS.join(", ")}`);
+    // `--tag --size=heavy` parses as the tag "--size=heavy" and silently drops the flag.
+    if (r.tag?.startsWith("-")) throw new HttpError(400, `tag ${JSON.stringify(r.tag)} starts with "-": was it meant as a flag?`);
     const id = crypto.randomUUID().slice(0, 8), t = this.now(), pr = r.priority ? 1 : 0;
     this.db.run(
       `INSERT INTO threads(id,caller,repo,ref,branch,tag,prompt,model,runner,billing,effort,requires,size,priority,ttl_hours,state,session_id,created,updated)
@@ -446,11 +448,12 @@ export class Scheduler {
   }
 
 
-  // The host it would run fastest on; within 5% of that, the one with the most memory to spare. A held host is skipped.
+  // The host it would run fastest on; within 5% of that, the one with the most memory to spare. A held host takes only
+  // a thread that fits now and whose estimate the holder can spare, so the holder still fits once the running turns end.
   private pick(t: ThreadRow, est: Est, hold: Hold | null): string | null {
     let best: (Fit & { name: string }) | null = null;
     for (const h of this.db.all<HostRow>("SELECT * FROM hosts WHERE state='ok'")) {
-      if (h.name === hold?.host) continue;
+      if (h.name === hold?.host && est.mb > hold.spare) continue;
       const f = this.fit(t, est, h);
       if (typeof f === "string") continue;
       const near = best && Math.abs(f.score - best.score) <= 0.05 * Math.max(f.score, best.score);
@@ -470,7 +473,11 @@ export class Scheduler {
       const f = back ? this.fit(t, est, h, back) : "nothing to wait for";
       if (typeof f !== "string" && (!best || f.freeMb > best.freeMb)) best = { host: h.name, freeMb: f.freeMb };
     }
-    return best && { host: best.host, thread: t.id };
+    if (!best) return null;
+    // A lent turn may outlast the running ones, so it must leave the holder a thread slot as well as memory.
+    const h = this.db.host(best.host)!, max = this.maxThreads(h);
+    const slot = max === null || this.db.runningOn(h.name) + 1 < max;
+    return { host: best.host, thread: t.id, spare: slot ? best.freeMb - this.cfg.floors.memReserveMb : 0 };
   }
 
   private queued() { return this.db.all<ThreadRow>("SELECT * FROM threads WHERE state='queued' ORDER BY priority DESC, created, rowid"); }
@@ -478,6 +485,7 @@ export class Scheduler {
   // Where a queued thread starts now (null: nowhere), and the hold it makes when it is the first that fits nowhere.
   private next(t: ThreadRow, hold: Hold | null): { est: Est; host: string | null; made: Hold | null } {
     const est = this.estimate(t), host = this.pick(t, est, hold);
+    if (host && host === hold?.host) hold.spare -= est.mb;
     return { est, host, made: !host && !hold ? this.holdFor(t, est) : null };
   }
 
@@ -529,7 +537,7 @@ export class Scheduler {
     const queued = this.queued().map((t) => {
       const h = hold, { est, host, made } = this.next(t, h), holds = made?.host ?? null;
       hold ??= made;
-      const why = (r: HostRow) => { const f = this.fit(t, est, r); return r.name === h?.host ? `held for ${h.thread}` : typeof f === "string" ? f : "fits"; };
+      const why = (r: HostRow) => { const f = this.fit(t, est, r); return typeof f === "string" ? f : r.name === h?.host && host !== r.name ? `held for ${h.thread}` : "fits"; };
       const fits = rows.map((r) => `${r.name}: ${why(r)}`).join("; ");
       const waiting = !rows.length ? "no host has reported" : host ? null : fits;
       return { ...entry(t, t.created, waiting), priority: !!t.priority, estimateMb: est.mb, holds, prompt: t.prompt.slice(0, 500) };

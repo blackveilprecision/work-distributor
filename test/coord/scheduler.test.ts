@@ -184,6 +184,7 @@ describe("placement", () => {
     expect(sent(plain)).toBeUndefined();
     expect(sent(hard)).toBe("xhigh");
     expect(() => submit(h, { effort: "huge" as any })).toThrow("effort is one of");
+    expect(() => submit(h, { tag: "--size=heavy" })).toThrow('tag "--size=heavy" starts with "-"');
   });
 
   test("placement prefers the host it would run fastest on, then the one with more memory to spare", async () => {
@@ -206,23 +207,47 @@ describe("placement", () => {
   test("the first thread that fits nowhere holds the host its running turns will free; later ones start elsewhere", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 20000 });
-    const t1 = submit(h, { size: "heavy" });
+    const t1 = submit(h);
     await h.sched.tick();
-    const unit = [{ thread: t1, epoch: 1, turn: 1, running: true, cpuMs: 1, memPeakMb: 8192 }];
-    h.sched.onHeartbeat(hb("a", { memAvailMb: 10000, units: unit }));
+    const unit = [{ thread: t1, epoch: 1, turn: 1, running: true, cpuMs: 1, memPeakMb: 6000 }];
+    h.sched.onHeartbeat(hb("a", { memAvailMb: 5000, units: unit }));
     const big = submit(h, { size: "heavy" }), small = submit(h);   // big needs 8192+2048; small needs 2048+2048
     await h.sched.tick();
-    expect([state(h, big), state(h, small)]).toEqual(["queued", "queued"]);   // small would fit on a, but a is held for big
+    // small fits on a now, but once t1 ends big would have 5000+6000-8192-2048 = 760 MB to spare, less than small needs.
+    expect([state(h, big), state(h, small)]).toEqual(["queued", "queued"]);
     const q = h.sched.queue([]);
     expect(q.queued.map((e) => e.holds)).toEqual(["a", null]);
     expect(q.queued[1].waiting).toBe(`a: held for ${big}`);
     await ready(h, ["b"], { memAvailMb: 5000 });
     await h.sched.tick();
     expect(h.db.thread(small)!.host).toBe("b");    // small work flows past on another host
-    h.sched.onTurnEnd(turnEnd("a", t1, 1, 1, { memPeakMb: 8192 }));
+    h.sched.onTurnEnd(turnEnd("a", t1, 1, 1, { memPeakMb: 6000 }));
     h.sched.onHeartbeat(hb("a", { memAvailMb: 19000 }));
     await h.sched.tick();
     expect(h.db.thread(big)!.host).toBe("a");
+  });
+
+  test("a held host takes a small thread whose memory the holder can spare, and keeps a thread slot for the holder", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 20000 });
+    const t1 = submit(h);
+    await h.sched.tick();
+    const unit = [{ thread: t1, epoch: 1, turn: 1, running: true, cpuMs: 1, memPeakMb: 6000 }];
+    h.sched.onHeartbeat(hb("a", { memAvailMb: 9000, units: unit }));
+    // Once t1 ends big has 9000+6000-8192-2048 = 4760 MB to spare: two smalls of 2048. A third fits a now (9000-4096-2048
+    // = 2856 >= 2048) but would leave big short.
+    const big = submit(h, { size: "heavy" }), s1 = submit(h), s2 = submit(h), s3 = submit(h);
+    await h.sched.tick();
+    expect([big, s1, s2, s3].map((t) => state(h, t))).toEqual(["queued", "running", "running", "queued"]);
+    expect(h.sched.queue([]).queued[0].holds).toBe("a");
+    const g = harness();
+    await ready(g, ["a"], { memAvailMb: 20000, maxThreads: 2 });
+    const u1 = submit(g);
+    await g.sched.tick();
+    g.sched.onHeartbeat(hb("a", { memAvailMb: 9000, maxThreads: 2, units: [{ thread: u1, epoch: 1, turn: 1, running: true, cpuMs: 1, memPeakMb: 8192 }] }));
+    const gbig = submit(g, { size: "heavy" }), gs = submit(g);
+    await g.sched.tick();
+    expect([state(g, gbig), state(g, gs)]).toEqual(["queued", "queued"]);   // the last slot stays for gbig
   });
 
   test("a thread no host could ever fit holds nothing", async () => {
