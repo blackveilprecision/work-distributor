@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountNames, cgroupMemMb, classify, claudeArgs, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside } from "../../src/agent/launch";
+import { accountNames, cgroupMemMb, cgroupThrottledMs, classify, claudeArgs, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside } from "../../src/agent/launch";
 import { readLines } from "../../src/agent/tail";
 import { authArgs, dropBuildOutput } from "../../src/agent/workspace";
 import { envFromFile, loadConfig } from "../../src/agent/config";
@@ -19,6 +19,8 @@ describe("systemd launch (argument building only)", () => {
     expect(a).toEqual(["--user", "--quiet", "--unit=wd-t1-3-2", "-p", "MemoryMax=2048M", "-p", "RuntimeMaxSec=600", "-p", "TimeoutStopSec=10", "--working-directory=/d/wt/t1", "/bin/bash", "/d/turns/t1-3-2/run.sh"]);
     expect(a).not.toContain("--collect");
     expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0 })).toContain("RuntimeMaxSec=infinity");
+    expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0, cpuQuota: 2.5 })).toContain("CPUQuota=250%");
+    expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0 }).join(" ")).not.toContain("CPUQuota");
   });
 
   test("classify: a unit's Result wins over the exit file; a gone unit is read by the exit file", () => {
@@ -334,4 +336,7 @@ test("a unit's memory leaves out its file cache, and an ended unit's cgroup read
   writeFileSync(join(root, "u/memory.stat"), `anon ${300 * 1048576}\nfile ${5600 * 1048576}\nactive_file ${2000 * 1048576}\ninactive_file ${3200 * 1048576}\n`);
   expect(cgroupMemMb("/u", root)).toBe(800);
   expect(cgroupMemMb("/gone", root)).toBe(0);
+  writeFileSync(join(root, "u/cpu.stat"), "usage_usec 9000000\nnr_periods 100\nnr_throttled 40\nthrottled_usec 2500000\n");
+  expect(cgroupThrottledMs("/u", root)).toBe(2500);
+  expect(cgroupThrottledMs("/gone", root)).toBe(0);
 });

@@ -11,7 +11,7 @@ export interface TurnMeta {
   s: StartTurn; key: string; dir: string; wt: string; mode: "systemd" | "pgroup";
   pid: number | null; unit: string | null; startedAt: number;
 }
-export interface Status { running: boolean; cpuMs: number; memMb: number; frozen: boolean }
+export interface Status { running: boolean; cpuMs: number; memMb: number; frozen: boolean; throttledMs: number }
 
 export const turnKey = (s: { thread: string; epoch: number; turn: number }) => `${s.thread}-${s.epoch}-${s.turn}`;
 export const turnDir = (cfg: AgentConfig, key: string) => join(cfg.dataDir, "turns", key);
@@ -101,9 +101,10 @@ export function runScript(dir: string, claude: string, args: string[], env: Reco
 }
 
 // Fixed words and paths only. Never --collect: the plain unit plus the exit file keeps every ending readable.
-export function systemdRunArgs(o: { unit: string; dir: string; cwd: string; memoryMb: number; seconds: number }): string[] {
+export function systemdRunArgs(o: { unit: string; dir: string; cwd: string; memoryMb: number; seconds: number; cpuQuota?: number }): string[] {
   return [
     "--user", "--quiet", `--unit=${o.unit}`, "-p", `MemoryMax=${o.memoryMb}M`, "-p", `RuntimeMaxSec=${o.seconds || "infinity"}`,
+    ...(o.cpuQuota ? ["-p", `CPUQuota=${Math.round(o.cpuQuota * 100)}%`] : []),
     "-p", "TimeoutStopSec=10", `--working-directory=${o.cwd}`, "/bin/bash", join(o.dir, "run.sh"),
   ];
 }
@@ -123,7 +124,7 @@ export async function launch(cfg: AgentConfig, s: StartTurn, wt: string): Promis
   writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, turnEnv(s, wt, { path: cfg.path, extra }), token));
   if (mode === "systemd") {
     if (/[$%]/.test(dir + wt)) throw new Error(`a path with "$" or "%" cannot go on a systemd-run line: ${dir} ${wt}`);
-    const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: s.runtimeMaxSec })]);
+    const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: s.runtimeMaxSec, cpuQuota: s.cpuQuota })]);
     if (!r.ok) throw new Error(`systemd-run failed: ${r.err}`);
   } else {
     const p = Bun.spawn(["/bin/bash", join(dir, "run.sh")], { cwd: wt, detached: true, stdio: ["ignore", "ignore", "ignore"] });
@@ -223,13 +224,14 @@ function outsideCached(meta: TurnMeta) {
   return v;
 }
 
-interface Unit { load: string; active: string; result: string; cpuMs: number; memMb: number; frozen: boolean }
+interface Unit { load: string; active: string; result: string; cpuMs: number; memMb: number; frozen: boolean; throttledMs: number }
 async function showUnit(unit: string): Promise<Unit | null> {
   const r = await run(["systemctl", "--user", "show", unit, "-p", "LoadState,ActiveState,Result,CPUUsageNSec,ControlGroup,FreezerState"], { timeout: 20_000 });
   if (!r.ok) return null;
   const f = Object.fromEntries(r.out.split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
   const num = (v: string) => (/^\d+$/.test(v) ? Number(v) : 0);   // "[not set]" once the unit is gone
-  return { load: f.LoadState, active: f.ActiveState, result: f.Result, cpuMs: num(f.CPUUsageNSec) / 1e6, memMb: f.ControlGroup ? cgroupMemMb(f.ControlGroup) : 0, frozen: f.FreezerState === "frozen" };
+  return { load: f.LoadState, active: f.ActiveState, result: f.Result, cpuMs: num(f.CPUUsageNSec) / 1e6, memMb: f.ControlGroup ? cgroupMemMb(f.ControlGroup) : 0,
+    frozen: f.FreezerState === "frozen", throttledMs: f.ControlGroup ? cgroupThrottledMs(f.ControlGroup) : 0 };
 }
 
 // The unit's memory less its file cache. MemoryPeak counts the cache too: a cargo build's reaches gigabytes, yet the
@@ -242,15 +244,20 @@ export function cgroupMemMb(cg: string, root = "/sys/fs/cgroup"): number {
     return Math.max(0, cur - Number(st.active_file ?? 0) - Number(st.inactive_file ?? 0)) / 1048576;
   } catch { return 0; }   // the unit has ended and its cgroup is gone
 }
+// Time the unit waited because its CPU quota was spent: the coordinator raises the repo's CPU request when this is large.
+export function cgroupThrottledMs(cg: string, root = "/sys/fs/cgroup"): number {
+  try { return Number(/^throttled_usec (\d+)$/m.exec(readFileSync(`${root}${cg}/cpu.stat`, "utf8"))?.[1] ?? 0) / 1000; }
+  catch { return 0; }
+}
 const unitRunning = (u: Unit | null) => !!u && u.load === "loaded" && ["active", "activating", "deactivating", "reloading"].includes(u.active);
 
 export async function status(meta: TurnMeta): Promise<Status> {
   if (meta.mode === "systemd") {
     const u = await showUnit(meta.unit!), o = outsideCached(meta);
-    return { running: unitRunning(u), cpuMs: (u?.cpuMs ?? 0) + o.cpuMs, memMb: (u?.memMb ?? 0) + o.memMb, frozen: !!u?.frozen };
+    return { running: unitRunning(u), cpuMs: (u?.cpuMs ?? 0) + o.cpuMs, memMb: (u?.memMb ?? 0) + o.memMb, frozen: !!u?.frozen, throttledMs: u?.throttledMs ?? 0 };
   }
   const { rows } = await groupProcs(meta);
-  return { running: rows.length > 0, cpuMs: cpuCounter(meta.key, rows, true), memMb: rows.reduce((s, p) => s + p.rssKb, 0) / 1024, frozen: false };
+  return { running: rows.length > 0, cpuMs: cpuCounter(meta.key, rows, true), memMb: rows.reduce((s, p) => s + p.rssKb, 0) / 1024, frozen: false, throttledMs: 0 };
 }
 
 // The reason file is written before any kill, so the ending is classified as ours and not as a crash.
