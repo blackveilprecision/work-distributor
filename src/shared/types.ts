@@ -60,6 +60,7 @@ export interface HostView {
   piVersion: string | null; piOk: boolean; piError: string | null;   // the pi runner's readiness (nulls before 0.4.8)
   accounts: string[];          // the Claude accounts whose tokens the host has (see Heartbeat.accounts)
   doctorFailed: string[];      // repos whose doctor fails here: none of their threads go to this host
+  doctorPending?: string[];    // repos whose doctor has not run here yet
   why?: string | null;         // GET /hosts?repo=: why a thread of that repo cannot start here now; null when it can
 }
 
