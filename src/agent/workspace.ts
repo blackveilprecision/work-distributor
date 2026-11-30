@@ -94,19 +94,23 @@ export async function pushWork(cfg: AgentConfig, thread: string, branch: string,
   const base = existsSync(wt + ".base") ? readFileSync(wt + ".base", "utf8").trim() : "";
   const ahead = Number((await git(cfg, wt, ["rev-list", "--count", `${base}..HEAD`])).out || 0);
   if (!head || ahead === 0) return { head, pushed: false, pushError: null };
-  // A worker may commit on a branch of its own. HEAD still goes to the thread's branch, unless that would drop commits
-  // the branch has (locally or as last pushed) and HEAD lacks: then HEAD goes beside it and the report says so.
+  // Pushes only fast-forward: with a lease alone, a periodic push rewound the branch to an old HEAD once a commit made
+  // outside this worktree had reached origin and the tracking ref. A worker may commit on a branch of its own. HEAD goes
+  // to the thread's branch unless that would drop commits the branch has (locally or on origin) and HEAD lacks: then
+  // HEAD goes beside it as <branch>-head, or nowhere when origin already has it, and the report says so.
   const ref = async (r: string) => (await git(cfg, wt, ["rev-parse", "-q", "--verify", r])).out;
   const within = async (r: string, of: string) => !r || r === of || (await git(cfg, wt, ["merge-base", "--is-ancestor", r, of])).ok;
   const onBranch = (await git(cfg, wt, ["symbolic-ref", "-q", "HEAD"])).out === `refs/heads/${branch}`;
   const local = await ref(`refs/heads/${branch}`), last = await ref(`refs/remotes/origin/${branch}`);
-  if (onBranch || ((await within(local, head)) && (await within(last, head)))) {
-    const p = await git(cfg, wt, ["push", "--force-with-lease", "origin", `HEAD:refs/heads/${branch}`], true);
+  if ((await within(last, head)) && (onBranch || (await within(local, head)))) {
+    const p = await git(cfg, wt, ["push", "origin", `HEAD:refs/heads/${branch}`], true);
     return { head, pushed: p.ok, pushError: p.ok ? null : p.err.slice(-1000) };
   }
-  if (local && (await within(last, local))) await git(cfg, wt, ["push", "--force-with-lease", "origin", branch], true);
+  if (last && (await within(head, last))) return { head, pushed: false, pushError: `origin's ${branch} is ahead of HEAD; nothing pushed` };
+  if (!onBranch && local && (await within(last, local))) await git(cfg, wt, ["push", "origin", branch], true);
   const q = await git(cfg, wt, ["push", "--force", "origin", `HEAD:refs/heads/${branch}-head`], true);
-  return { head, pushed: false, pushError: `HEAD is not on ${branch} and lacks some of its commits; HEAD ${q.ok ? `was pushed to ${branch}-head` : `failed to push: ${q.err.slice(-800)}`}` };
+  const why = onBranch ? `has diverged from origin's ${branch}` : `is not on ${branch} and lacks some of its commits`;
+  return { head, pushed: false, pushError: `HEAD ${why}; HEAD ${q.ok ? `was pushed to ${branch}-head` : `failed to push: ${q.err.slice(-800)}`}` };
 }
 
 export async function releaseWorktree(cfg: AgentConfig, thread: string): Promise<void> {

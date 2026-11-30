@@ -106,6 +106,23 @@ describe("a turn", () => {
     expect(h.originHead("wd/t1-head")).toBe(second.head!);
   });
 
+  test("a push never rewinds the branch: origin ahead of HEAD (a commit pushed from elsewhere) is left alone", async () => {
+    const sessionId = crypto.randomUUID();
+    await h.call("/start", h.turn({ sessionId, prompt: "COMMIT first" }));
+    const first = await endOf("t1", 1);
+    // Someone else moves origin's wd/t1 past HEAD, and the tracking ref learns it, so a lease would match.
+    const other = join(h.root, "other");
+    sh(h.root, "git", "clone", "-q", "-b", "wd/t1", h.origin, other);
+    sh(other, "git", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "elsewhere");
+    sh(other, "git", "push", "-q", "origin", "wd/t1");
+    const ahead = h.originHead("wd/t1")!;
+    sh(join(h.cfg.dataDir, "wt", "t1"), "git", "fetch", "-q", "origin");
+    await h.call("/start", h.turn({ sessionId, turn: 2, resume: true, prompt: "just talk" }));
+    const second = await endOf("t1", 2);
+    expect(second).toMatchObject({ head: first.head, pushed: false, pushError: "origin's wd/t1 is ahead of HEAD; nothing pushed" });
+    expect(h.originHead("wd/t1")).toBe(ahead);
+  });
+
   test("a turn with no commits ahead of ref pushes nothing", async () => {
     await h.call("/start", h.turn({ prompt: "just talk" }));
     const end = await endOf();

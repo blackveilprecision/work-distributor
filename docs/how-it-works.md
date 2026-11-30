@@ -83,7 +83,7 @@ When an agent reports a `rate_limit_event` with status `rejected`, the turn's ac
 6. When the turn exits:
    - read the `result` line (`is_error`, result text, cumulative cost);
    - commit anything left uncommitted ("wd: uncommitted work at end of turn"), authored by the git identity the worktree has configured, like the worker's own commits (`wd <wd@localhost>` only when none is set);
-   - if HEAD is ahead of its base, push it to the thread's branch with `--force-with-lease`, using the token in `gitTokenFile`, even when the worker committed on a branch of its own. If HEAD is on another branch and lacks commits the thread's branch has (locally or as last pushed), HEAD goes to `<branch>-head` instead, and the turn end reports it as not pushed, with the reason. While a turn runs, this push also happens every 10 min;
+   - if HEAD is ahead of its base, push it to the thread's branch, fast-forward only, using the token in `gitTokenFile`, even when the worker committed on a branch of its own. A push never rewinds or rewrites the branch: when origin's branch is ahead of HEAD (a commit pushed from elsewhere), nothing is pushed; when HEAD has diverged from it, or is on another branch and lacks commits the thread's branch has, HEAD goes to `<branch>-head` instead. Either way the turn end reports it as not pushed, with the reason. While a turn runs, this push also happens every 10 min;
    - remove the worktree's `target/` (build output, often gigabytes; a worktree stays up to a day after its last turn). A follow-up turn rebuilds it, from the host's compiler cache when there is one;
    - send the turn end. It is retried until the coordinator accepts it.
 
