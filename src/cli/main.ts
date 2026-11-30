@@ -56,7 +56,7 @@ export function queueText(q: QueueView): string {
   for (const h of q.hosts) {
     out.push(`  ${[h.name, h.state, runs(h), cpu(h), `mem=${h.memAvailMb}/${h.memTotalMb}MB`, `disk=${h.diskFreePct}%`, h.reason ?? ""].join("  ").trimEnd()}`);
     for (const t of h.threads) {
-      out.push(`    ${[t.id, t.repo, t.tag ?? "-", t.caller, `turn ${t.turn}`, ago(t.startedAt)].join("  ")}`);
+      out.push(`    ${[t.id, t.repo, t.tag ?? "-", t.caller, `turn ${t.turn}`, ago(t.startedAt), `cpu=${t.cpu}`, `mem=${t.memPeakMb}MB`, t.paused ? "paused" : ""].filter(Boolean).join("  ")}`);
       if (t.activity) out.push(`      ${t.activity.at ? `${ago(t.activity.at)} ago` : "earlier"}: ${t.activity.text}`);
     }
   }
@@ -64,8 +64,9 @@ export function queueText(q: QueueView): string {
 }
 
 const runs = (h: HostView) => `${h.running}${h.maxThreads === null ? "" : `/${h.maxThreads}`}`;
-// Load average of the host's cores; speed is the agent's single-core benchmark.
-const cpu = (h: HostView) => `cpu=${h.load1.toFixed(1)}/${h.cores}${h.cpuScore ? ` speed=${h.cpuScore}` : ""}`;
+// Load average of the host's cores, CPU pressure (% of time a task waited for a CPU) and turns paused for it;
+// speed is the agent's single-core benchmark.
+const cpu = (h: HostView) => `cpu=${h.load1.toFixed(1)}/${h.cores}${h.cpuPressure ? ` pressure=${Math.round(h.cpuPressure.avg10)}%` : ""}${h.paused ? ` paused=${h.paused}` : ""}${h.cpuScore ? ` speed=${h.cpuScore}` : ""}`;
 
 // The hook must never block the user's prompt: any failure prints nothing and exits 0.
 async function hook(cfg: Cfg, event: string, after?: string): Promise<void> {
@@ -149,7 +150,7 @@ const billing = defineCommand({
 });
 
 const priority = defineCommand({
-  meta: { name: "priority", description: "Give a queued thread priority (placed before threads without it), keeping its queued follow-ups. Prints the thread." },
+  meta: { name: "priority", description: "Give a thread priority: placed before threads without it, and paused last on an overloaded host. Keeps its queued follow-ups. Prints the thread." },
   args: { ...thread, off: { type: "boolean", description: "Take the priority away instead" }, ...caller },
   async run({ args }) { json(await call(cfgOf(args), "POST", `/threads/${args.id}/priority`, { priority: !args.off })); },
 });

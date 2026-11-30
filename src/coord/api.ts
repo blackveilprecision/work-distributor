@@ -19,12 +19,12 @@ export function hostViews(s: Scheduler, repo?: string): HostView[] {
     const doctorPending = Object.entries(s.repos()).filter(([id, r]) => r.doctor && !s.db.get("SELECT 1 FROM doctor WHERE host=? AND repo=?", name, id)).map(([id]) => id).sort();
     if (!row) {
       return { name, os: "linux", state: "lost" as HostState, reason: "never seen", labels: c.labels ?? [], cores: 0, memTotalMb: 0, memAvailMb: 0,
-        diskFreePct: 0, load1: 0, loadLimit: 0, cpuScore: null, running: 0, maxThreads: c.maxThreads ?? null, draining: !!s.db.meta(`drain:${name}`), agentVersion: null, claudeVersion: null, loginExpiresAt: null,
+        diskFreePct: 0, load1: 0, loadLimit: 0, cpuPressure: null, paused: 0, cpuScore: null, running: 0, maxThreads: c.maxThreads ?? null, draining: !!s.db.meta(`drain:${name}`), agentVersion: null, claudeVersion: null, loginExpiresAt: null,
         piVersion: null, piOk: false, piError: null, accounts: [], lastSeenAt: null, doctorFailed, doctorPending, ...why };
     }
     const hb = JSON.parse(row.hb) as Heartbeat, p = hb.probe;
     return { name, os: p.os, state: row.state as HostState, reason: row.reason, labels: hb.labels ?? c.labels ?? [], cores: p.cores,
-      memTotalMb: p.memTotalMb, memAvailMb: p.memAvailMb, diskFreePct: p.diskFreePct, load1: p.load1 ?? 0, loadLimit: +(p.cores * s.cfg.floors.loadPerCore).toFixed(1), cpuScore: p.cpuScore ?? null,
+      memTotalMb: p.memTotalMb, memAvailMb: p.memAvailMb, diskFreePct: p.diskFreePct, load1: p.load1 ?? 0, loadLimit: +(p.cores * s.cfg.floors.loadPerCore).toFixed(1), cpuPressure: p.cpuPressure ?? null, paused: s.paused(name), cpuScore: p.cpuScore ?? null,
       running: s.db.runningOn(name), maxThreads: s.maxThreads(row), draining: !!s.db.meta(`drain:${name}`),
       agentVersion: hb.agentVersion ?? null, claudeVersion: p.claudeVersion, loginExpiresAt: p.loginExpiresAt,
       piVersion: p.piVersion ?? null, piOk: p.piOk ?? false, piError: p.piError ?? null, accounts: hb.accounts ?? [], lastSeenAt: row.seen, doctorFailed, doctorPending, ...why };

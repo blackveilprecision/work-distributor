@@ -6,7 +6,8 @@ export interface RepoCfg { url: string; defaultRef: string; doctor?: string; req
 export interface Config {
   listen: string; db: string; callerToken: string;
   hosts: Record<string, HostCfg>; repos: Record<string, RepoCfg>;
-  floors: { diskFreePct: number; memReserveMb: number; loadPerCore: number };
+  // pressure*: % of CPU pressure (Probe.cpuPressure); pacingSec: the least time between two pauses or resumes on a host.
+  floors: { diskFreePct: number; memReserveMb: number; loadPerCore: number; pressureStart: number; pressurePause: number; pacingSec: number };
   tickMs: number; stallMin: number; lostAfterSec: number;
   asleepLostSec: number; runtimeMaxSec: number;
 }
@@ -25,7 +26,7 @@ export function parseConfig(raw: any): Config {
     callerToken: raw.callerToken,
     hosts: raw.hosts ?? {},
     repos,
-    floors: { diskFreePct: 15, memReserveMb: 2048, loadPerCore: 1.5, ...raw.floors },
+    floors: { diskFreePct: 15, memReserveMb: 2048, loadPerCore: 1.5, pressureStart: 40, pressurePause: 80, pacingSec: 60, ...raw.floors },
     tickMs: raw.tickMs ?? 5000,
     stallMin: raw.stallMin ?? 20,
     lostAfterSec: raw.lostAfterSec ?? 120,

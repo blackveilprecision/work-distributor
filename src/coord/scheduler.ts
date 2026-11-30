@@ -1,10 +1,10 @@
 import { type Effort, EFFORTS, FINAL } from "../shared/types";
 import type {
-  DoctorRequest, DoctorResult, EventsAck, EventsBatch, Heartbeat, HeartbeatReply, Release, Report, StartTurn,
+  Probe, DoctorRequest, DoctorResult, EventsAck, EventsBatch, Heartbeat, HeartbeatReply, Release, Report, StartTurn,
   StopTurn, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, HostView, QueueView,
 } from "../shared/types";
 import type { Config, HostCfg, RepoCfg } from "./config";
-import { Db, threadView, type HostRow, type ThreadRow } from "./db";
+import { Db, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
 import { MESSAGE_MAX, type Reports } from "./reports";
 import { steps } from "./steps";
 import { VERSION } from "../shared/version";
@@ -111,10 +111,10 @@ export class Scheduler {
     return this.get(id);
   }
 
-  // Priority only orders the queue, so only a queued thread's can change; its follow-ups stay with it.
+  // Priority orders the queue and which turns an overloaded host pauses last, so it can change until the thread ends.
   setPriority(id: string, on: boolean) {
     const t = this.get(id);
-    if (t.state !== "queued") throw new HttpError(409, `only a queued thread's priority can change, not a ${t.state} one's`);
+    if (ISFINAL(t.state)) throw new HttpError(409, `a ${t.state} thread's priority cannot change`);
     this.db.setThread(id, { priority: on ? 1 : 0 });
     return this.get(id);
   }
@@ -160,10 +160,40 @@ export class Scheduler {
       if (!t || t.host !== hb.host || t.epoch !== u.epoch || t.state !== "running") { stop.push({ thread: u.thread, epoch: u.epoch }); continue; }
       const cur = this.db.turn(u.thread, u.turn);
       if (!cur || cur.ended) continue;
-      this.db.run("UPDATE turns SET mem_peak=MAX(mem_peak,?), cpu_ms=?, last_activity=? WHERE thread=? AND n=?",
-        u.memPeakMb, u.cpuMs, u.cpuMs !== cur.cpu_ms ? now : cur.last_activity, u.thread, u.turn);
+      // cpu_rate: cores used since the last heartbeat. A unit that thaws restarts the stall clock: it was paused, not stuck.
+      const rate = cur.cpu_at ? Math.max(0, u.cpuMs - cur.cpu_ms) / Math.max(1, now - cur.cpu_at) : 0;
+      this.db.run("UPDATE turns SET mem_peak=MAX(mem_peak,?), cpu_ms=?, cpu_rate=?, cpu_peak=MAX(cpu_peak,?), cpu_at=?, frozen=?, last_activity=? WHERE thread=? AND n=?",
+        u.memPeakMb, u.cpuMs, rate, rate, now, u.frozen ? 1 : 0, u.cpuMs !== cur.cpu_ms || (cur.frozen && !u.frozen) ? now : cur.last_activity, u.thread, u.turn);
     }
-    return { stop, version: VERSION };
+    return { stop, version: VERSION, ...(state === "ok" ? this.pace(hb.host, p) : {}) };
+  }
+
+  private live(host: string) {
+    return this.db.all<TurnRow & { priority: number }>(
+      "SELECT u.*, t.priority FROM turns u JOIN threads t ON t.id=u.thread AND t.turns=u.n AND t.epoch=u.epoch WHERE t.state='running' AND t.host=? AND u.ended IS NULL", host);
+  }
+  paused(host: string) { return this.live(host).filter((u) => u.paused_at).length; }
+
+  // Overload control, on hosts that report CPU pressure. While the last minute's pressure is at floors.pressurePause or
+  // more, pause one running turn (lowest priority, then the one using the most CPU), then wait pacingSec before the next;
+  // once the last 10 s are under floors.pressureStart, resume one (highest priority, then paused longest). One turn always
+  // keeps running. A pause stops the turn competing for CPU and keeps its memory, its worktree and its place.
+  // shortcut: paused time counts toward the turn's runtime limit (systemd RuntimeMaxSec); subtract it if pauses get long.
+  private pace(host: string, p: Probe): Pick<HeartbeatReply, "freeze" | "thaw"> {
+    const cp = p.cpuPressure, f = this.cfg.floors, now = this.now(), key = `paced:${host}`, live = this.live(host);
+    if (cp && now - Number(this.db.meta(key) ?? 0) >= f.pacingSec * 1000) {
+      const run = live.filter((u) => !u.paused_at), paused = live.filter((u) => u.paused_at);
+      let pick: (typeof live)[number] | undefined, at: number | null = null;
+      if (cp.avg60 >= f.pressurePause && run.length > 1) { pick = run.sort((a, b) => a.priority - b.priority || b.cpu_rate - a.cpu_rate)[0]; at = now; }
+      else if (cp.avg10 < f.pressureStart && paused.length) pick = paused.sort((a, b) => b.priority - a.priority || a.paused_at! - b.paused_at!)[0];
+      if (pick) {
+        this.db.run("UPDATE turns SET paused_at=?, last_activity=? WHERE thread=? AND n=?", at, now, pick.thread, pick.n);
+        this.db.setMeta(key, String(now));
+        pick.paused_at = at;
+      }
+    }
+    const ref = (u: TurnRow) => ({ thread: u.thread, epoch: u.epoch });
+    return { freeze: live.filter((u) => u.paused_at && !u.frozen).map(ref), thaw: live.filter((u) => !u.paused_at && u.frozen).map(ref) };
   }
 
   // null means the epoch is stale (HTTP 409).
@@ -370,7 +400,7 @@ export class Scheduler {
     const cut = this.now() - this.cfg.stallMin * 60_000;
     for (const t of this.db.all<ThreadRow>(
       `SELECT t.* FROM threads t JOIN turns u ON u.thread=t.id AND u.n=t.turns
-       WHERE t.state='running' AND u.ended IS NULL AND u.last_activity<? AND t.host IN (SELECT name FROM hosts WHERE state='ok')`, cut)) {
+       WHERE t.state='running' AND u.ended IS NULL AND u.paused_at IS NULL AND u.frozen=0 AND u.last_activity<? AND t.host IN (SELECT name FROM hosts WHERE state='ok')`, cut)) {
       await this.kill(t, "stalled");
       this.finish(t.id, "stalled", `stalled: no events and no CPU for ${this.cfg.stallMin} min`);
     }
@@ -445,8 +475,17 @@ export class Scheduler {
     // idle share, split over the turns already there) and stops a start only on a host loaded well past its cores, where
     // every turn there would crawl. A hold looks past it (back > 0): the load ends with the running turns, like their memory.
     if (!p.cores) return { score: 0, freeMb };
-    const load = p.load1 ?? 0;
-    if (!back && load > p.cores * f.loadPerCore) return `cpu load ${load} on ${p.cores} cores, limit ${+(p.cores * f.loadPerCore).toFixed(1)}`;
+    const load = p.load1 ?? 0, cp = p.cpuPressure;
+    // With CPU pressure: paused turns resume before anything new starts, and a host takes its next start only after a
+    // heartbeat newer than its last one, so one tick cannot pile a queue onto a host that looked idle a moment ago.
+    if (cp && !back) {
+      const paused = this.paused(h.name);
+      if (paused) return `${paused} paused turn${paused > 1 ? "s" : ""} resume first`;
+      if (cp.avg10 >= f.pressureStart) return `cpu pressure ${cp.avg10}%, starts below ${f.pressureStart}%`;
+      const last = this.db.get<{ s: number | null }>("SELECT MAX(started) s FROM turns WHERE host=?", h.name)!.s ?? 0;
+      if (last >= h.seen) return "waiting for a heartbeat after its last start";
+    }
+    if (!cp && !back && load > p.cores * f.loadPerCore) return `cpu load ${load} on ${p.cores} cores, limit ${+(p.cores * f.loadPerCore).toFixed(1)}`;
     return { score: ((p.cpuScore ?? 1) * Math.max(0.05, 1 - (p.load1 ?? 0) / p.cores)) / (1 + run), freeMb };
   }
 
@@ -556,13 +595,14 @@ export class Scheduler {
     const idle = this.db.all<ThreadRow>("SELECT * FROM threads WHERE state='idle' AND NOT EXISTS(SELECT 1 FROM sends WHERE thread=threads.id) ORDER BY idle_at DESC")
       .map((t) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, host: t.host, since: t.idle_at ?? t.updated, turns: t.turns, lastMessage: t.last_message?.slice(0, 600) ?? null }));
     const repoIds = Object.keys(this.repos()).sort();
-    const running = this.db.all<ThreadRow & { started: number }>(
-      "SELECT t.*, u.started FROM threads t JOIN turns u ON u.thread=t.id AND u.n=t.turns WHERE t.state='running' ORDER BY u.started");
+    const running = this.db.all<ThreadRow & { started: number; cpu_rate: number; mem_peak: number; paused_at: number | null }>(
+      "SELECT t.*, u.started, u.cpu_rate, u.mem_peak, u.paused_at FROM threads t JOIN turns u ON u.thread=t.id AND u.n=t.turns WHERE t.state='running' ORDER BY u.started");
     return {
       holdUntil: now < until ? until : null, accountHolds, queued, followUps, idle,
       hosts: hosts.map((h) => ({ ...h, threads: running.filter((t) => t.host === h.name)
         .map((t) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, turn: t.turns, startedAt: t.started,
-          activity: steps(this.db, t.id, t.turns, { n: 1, results: false }).steps[0] ?? null })),
+          activity: steps(this.db, t.id, t.turns, { n: 1, results: false }).steps[0] ?? null,
+          cpu: Math.round(t.cpu_rate * 10) / 10, memPeakMb: t.mem_peak, paused: !!t.paused_at })),
         repos: Object.fromEntries(repoIds.map((r) => [r, this.eligibility(r, h.name)])) })),
     };
   }

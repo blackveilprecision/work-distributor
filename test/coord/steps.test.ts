@@ -81,7 +81,7 @@ describe("steps of a turn", () => {
 
     const q = h.sched.queue(hostViews(h.sched));
     expect(q.hosts.find((x) => x.name === "a")!.threads[0].activity).toMatchObject({ text: "Bash: bun test" });   // results are not activity
-    expect(queueText(q)).toMatch(/turn 1 {2}\S+\n {6}\S+ ago: Bash: bun test/);
+    expect(queueText(q)).toMatch(/turn 1 {2}\S+ {2}cpu=0 {2}mem=0MB\n {6}\S+ ago: Bash: bun test/);
     expect(stepLines(newer)[0]).toMatch(/^\d\d:\d\d:\d\d {2}↳ 3 pass$/);
 
     h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
