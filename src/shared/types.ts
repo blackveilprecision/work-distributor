@@ -122,14 +122,14 @@ export interface Probe {
   problems: string[];          // anything that should refuse the host, human readable
 }
 // throttledMs: time the unit was held back by its CPU quota (cgroup cpu.stat throttled_usec), absent before 0.4.37
-export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; frozen?: boolean; throttledMs?: number }
+export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; paused?: boolean; throttledMs?: number }
 
 // labels and maxThreads come from the agent's own config (agent.json); the coordinator falls back to coord.json if absent.
 // accounts: names of the Claude subscription tokens in the agent's accountsDir (<name>.token, from `claude setup-token`).
 export interface Heartbeat { host: string; agentVersion: string; probe: Probe; units: UnitStatus[]; labels?: string[]; maxThreads?: number; accounts?: string[] }
 // Coordinator answers a heartbeat with units to stop (stale epochs, cancelled threads).
-// freeze/thaw: pause or resume these turns (systemctl freeze/thaw of the unit); sent until the agent reports the turn so.
-export interface HeartbeatReply { stop: StopTurn[]; version?: string; freeze?: StopTurn[]; thaw?: StopTurn[] }   // version: the coordinator's; an older agent updates itself to it
+// pause/resume: lower these turns to the least CPU weight or restore it; sent until the agent reports the turn so.
+export interface HeartbeatReply { stop: StopTurn[]; version?: string; pause?: StopTurn[]; resume?: StopTurn[] }   // version: the coordinator's; an older agent updates itself to it
 
 export interface EventsBatch {
   host: string; thread: string; epoch: number; turn: number;

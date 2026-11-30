@@ -620,7 +620,7 @@ describe("loss, sleep, stall", () => {
 
 describe("overload: CPU pressure", () => {
   const P = (avg10: number, avg60 = avg10) => ({ avg10, avg60 });
-  const unit = (t: string, cpu: number, frozen = false) => ({ thread: t, epoch: 1, turn: 1, running: true, cpuMs: cpu, memPeakMb: 10, frozen });
+  const unit = (t: string, cpu: number, paused = false) => ({ thread: t, epoch: 1, turn: 1, running: true, cpuMs: cpu, memPeakMb: 10, paused });
 
   test("starts wait for pressure under pressureStart and for a heartbeat after the host's last start; load is ignored", async () => {
     const h = harness();
@@ -643,29 +643,29 @@ describe("overload: CPU pressure", () => {
     await ready(h, ["a"], { memAvailMb: 30000 });
     const lo1 = submit(h), lo2 = submit(h), hi = submit(h, { priority: true });
     await h.sched.tick();
-    const beat = (p: ReturnType<typeof P>, cpu: number, frozen: string[] = []) =>
-      h.sched.onHeartbeat(hb("a", { pressure: p, memAvailMb: 30000, units: [unit(lo1, cpu), unit(lo2, 2 * cpu), unit(hi, 4 * cpu)].map((u) => ({ ...u, frozen: frozen.includes(u.thread) })) }));
+    const beat = (p: ReturnType<typeof P>, cpu: number, paused: string[] = []) =>
+      h.sched.onHeartbeat(hb("a", { pressure: p, memAvailMb: 30000, units: [unit(lo1, cpu), unit(lo2, 2 * cpu), unit(hi, 4 * cpu)].map((u) => ({ ...u, paused: paused.includes(u.thread) })) }));
     beat(P(10), 0);
     h.advance(10_000);
     let r = beat(P(95, 90), 10_000);                 // lo2 used 2 cores, lo1 1, hi 4: lo2 is the lowest priority's busiest
-    expect(r.freeze).toEqual([{ thread: lo2, epoch: 1 }]);
+    expect(r.pause).toEqual([{ thread: lo2, epoch: 1 }]);
     h.advance(10_000);
     r = beat(P(95, 90), 20_000);
-    expect(r.freeze).toEqual([{ thread: lo2, epoch: 1 }]);   // resent until the agent reports it frozen; no second pause yet
+    expect(r.pause).toEqual([{ thread: lo2, epoch: 1 }]);   // resent until the agent reports it paused; no second pause yet
     const late = submit(h);
     h.advance(60_000); r = beat(P(95, 90), 30_000, [lo2]);
-    expect(r.freeze).toEqual([{ thread: lo1, epoch: 1 }]);
+    expect(r.pause).toEqual([{ thread: lo1, epoch: 1 }]);
     h.advance(60_000); r = beat(P(95, 90), 40_000, [lo1, lo2]);
-    expect(r.freeze).toEqual([]);                    // hi keeps running
+    expect(r.pause).toEqual([]);                    // hi keeps running
     expect(h.sched.queue(hostViews(h.sched)).hosts[0]).toMatchObject({ paused: 2, threads: expect.arrayContaining([expect.objectContaining({ id: hi, paused: false }), expect.objectContaining({ id: lo2, paused: true })]) });
     h.advance(25 * 60_000); r = beat(P(95, 90), 50_000, [lo1, lo2]);
     await h.sched.tick();
     expect([state(h, lo1), state(h, lo2), state(h, late)]).toEqual(["running", "running", "queued"]);   // paused is not stalled
     expect(h.sched.queue(hostViews(h.sched)).queued[0].waiting).toBe("a: 2 paused turns resume first");
     h.advance(60_000); r = beat(P(20, 60), 60_000, [lo1, lo2]);
-    expect(r.thaw).toEqual([{ thread: lo2, epoch: 1 }]);      // paused longest first among equal priority
+    expect(r.resume).toEqual([{ thread: lo2, epoch: 1 }]);      // paused longest first among equal priority
     h.advance(60_000); r = beat(P(20, 60), 70_000, [lo1]);
-    expect(r.thaw).toEqual([{ thread: lo1, epoch: 1 }]);
+    expect(r.resume).toEqual([{ thread: lo1, epoch: 1 }]);
   });
 
   test("far over pressure, turns pause together until what the rest use fits in the cores", async () => {
@@ -673,17 +673,17 @@ describe("overload: CPU pressure", () => {
     await ready(h, ["a"], { memAvailMb: 60000, cores: 4 });
     const ids = Array.from({ length: 4 }, () => submit(h));
     await h.sched.tick();
-    const beat = (p: ReturnType<typeof P>, ms: number[], frozen: string[] = []) =>
-      h.sched.onHeartbeat(hb("a", { pressure: p, cores: 4, memAvailMb: 60000, units: ids.map((t, i) => ({ ...unit(t, ms[i]), frozen: frozen.includes(t) })) }));
+    const beat = (p: ReturnType<typeof P>, ms: number[], paused: string[] = []) =>
+      h.sched.onHeartbeat(hb("a", { pressure: p, cores: 4, memAvailMb: 60000, units: ids.map((t, i) => ({ ...unit(t, ms[i]), paused: paused.includes(t) })) }));
     beat(P(10), [0, 0, 0, 0]);
     h.advance(10_000);
     const r = beat(P(99), [40_000, 30_000, 20_000, 10_000]);   // 4, 3, 2 and 1 cores: 10 on 4
-    expect(r.freeze).toEqual([{ thread: ids[0], epoch: 1 }, { thread: ids[1], epoch: 1 }]);   // 3 left
+    expect(r.pause).toEqual([{ thread: ids[0], epoch: 1 }, { thread: ids[1], epoch: 1 }]);   // 3 left
     h.advance(60_000);
-    const fz = [ids[0], ids[1]];
-    expect(beat(P(30), [40_000, 30_000, 170_000, 70_000], fz).thaw).toEqual([]);   // 2.5 + 1 in use: a 1-core request does not fit
+    const pz = [ids[0], ids[1]];
+    expect(beat(P(30), [40_000, 30_000, 170_000, 70_000], pz).resume).toEqual([]);   // 2.5 + 1 in use: a 1-core request does not fit
     h.advance(60_000);
-    expect(beat(P(30), [40_000, 30_000, 230_000, 130_000], fz).thaw).toEqual([{ thread: ids[0], epoch: 1 }]);   // 1 + 1
+    expect(beat(P(30), [40_000, 30_000, 230_000, 130_000], pz).resume).toEqual([{ thread: ids[0], epoch: 1 }]);   // 1 + 1
   });
 });
 

@@ -162,10 +162,10 @@ export class Scheduler {
       if (!t || t.host !== hb.host || t.epoch !== u.epoch || t.state !== "running") { stop.push({ thread: u.thread, epoch: u.epoch }); continue; }
       const cur = this.db.turn(u.thread, u.turn);
       if (!cur || cur.ended) continue;
-      // cpu_rate: cores used since the last heartbeat. A unit that thaws restarts the stall clock: it was paused, not stuck.
+      // cpu_rate: cores used since the last heartbeat. A turn that resumes restarts the stall clock: it was paused, not stuck.
       const rate = cur.cpu_at ? Math.max(0, u.cpuMs - cur.cpu_ms) / Math.max(1, now - cur.cpu_at) : 0;
       this.db.run("UPDATE turns SET mem_peak=MAX(mem_peak,?), cpu_ms=?, cpu_rate=?, cpu_peak=MAX(cpu_peak,?), cpu_at=?, frozen=?, thr_ms=MAX(thr_ms,?), last_activity=? WHERE thread=? AND n=?",
-        u.memPeakMb, u.cpuMs, rate, rate, now, u.frozen ? 1 : 0, u.throttledMs ?? 0, u.cpuMs !== cur.cpu_ms || (cur.frozen && !u.frozen) ? now : cur.last_activity, u.thread, u.turn);
+        u.memPeakMb, u.cpuMs, rate, rate, now, u.paused ? 1 : 0, u.throttledMs ?? 0, u.cpuMs !== cur.cpu_ms || (cur.frozen && !u.paused) ? now : cur.last_activity, u.thread, u.turn);
     }
     return { stop, version: VERSION, ...(state === "ok" ? this.pace(hb.host, p) : {}) };
   }
@@ -190,7 +190,7 @@ export class Scheduler {
   // floors.pressureStart, resume one whose request fits beside that use (highest priority, then paused longest). One
   // turn always keeps running. A pause stops the turn competing for CPU and keeps its memory, its worktree and its place.
   // shortcut: paused time counts toward the turn's runtime limit (systemd RuntimeMaxSec); subtract it if pauses get long.
-  private pace(host: string, p: Probe): Pick<HeartbeatReply, "freeze" | "thaw"> {
+  private pace(host: string, p: Probe): Pick<HeartbeatReply, "pause" | "resume"> {
     const cp = p.cpuPressure, f = this.cfg.floors, now = this.now(), key = `paced:${host}`, live = this.live(host);
     if (cp && now - Number(this.db.meta(key) ?? 0) >= f.pacingSec * 1000) {
       const run = live.filter((u) => !u.paused_at), paused = live.filter((u) => u.paused_at);
@@ -211,7 +211,7 @@ export class Scheduler {
       if (picks.length) this.db.setMeta(key, String(now));
     }
     const ref = (u: TurnRow) => ({ thread: u.thread, epoch: u.epoch });
-    return { freeze: live.filter((u) => u.paused_at && !u.frozen).map(ref), thaw: live.filter((u) => !u.paused_at && u.frozen).map(ref) };
+    return { pause: live.filter((u) => u.paused_at && !u.frozen).map(ref), resume: live.filter((u) => !u.paused_at && u.frozen).map(ref) };
   }
 
   // null means the epoch is stale (HTTP 409).
