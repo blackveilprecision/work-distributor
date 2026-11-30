@@ -10,6 +10,11 @@ let login: Login | null = null, gen = 0;
 // A check still running when the cache is reset must not store its (now stale) result afterwards, and a result is
 // only reused for the claude it checked (several agents share this module in tests).
 export const resetLoginCache = () => { login = null; gen++; };
+// A good login is cached for an hour, but a login can expire inside that hour (a refresh token used up elsewhere):
+// a turn that failed on authentication drops the cache, so the next heartbeat checks again and the host is refused.
+export function noteTurnResult(r: { isError: boolean; text: string | null } | null) {
+  if (r?.isError && /failed to authenticate|oauth|not logged in|please run \/login/i.test(r.text ?? "")) resetLoginCache();
+}
 
 const noKeys = (env: Record<string, string>) => Object.fromEntries(Object.entries(env).filter(([k]) => !k.endsWith("_API_KEY")));
 

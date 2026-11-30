@@ -437,6 +437,21 @@ describe("release, doctor, probe", () => {
       expect(q.problems).toEqual([]);   // a host without claude can still serve pi threads
     } finally { process.env.HOME = home; resetLoginCache(); }
   });
+
+  test("a turn that failed on authentication drops the cached good login, so the next probe sees it", async () => {
+    const { resetLoginCache, noteTurnResult } = await import("../../src/agent/probe");
+    resetLoginCache();
+    expect((await h.call("/probe")).body.loginOk).toBe(true);
+    const home = process.env.HOME;
+    process.env.HOME = join(h.root, "expired");
+    require("node:fs").mkdirSync(process.env.HOME, { recursive: true });
+    writeFileSync(join(process.env.HOME, ".fake-claude-nologin"), "");
+    try {
+      expect((await h.call("/probe")).body.loginOk).toBe(true);   // cached for an hour
+      noteTurnResult({ isError: true, text: "Failed to authenticate: OAuth session expired and could not be refreshed" });
+      expect((await h.call("/probe")).body.loginOk).toBe(false);
+    } finally { process.env.HOME = home; resetLoginCache(); }
+  });
 });
 
 describe("orphan sweep", () => {
