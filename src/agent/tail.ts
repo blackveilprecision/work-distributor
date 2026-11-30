@@ -9,7 +9,7 @@ import { noteTurnResult } from "./probe";
 import { dropBuildOutput, pushWork, type Pushed } from "./workspace";
 
 export interface Active {
-  meta: TurnMeta; cpuMs: number; memPeakMb: number; running: boolean; stale: boolean; done: Promise<void>;
+  meta: TurnMeta; cpuMs: number; memPeakMb: number; running: boolean; stale: boolean; done: Promise<void>; frozen?: boolean;
 }
 export interface Ctx { cfg: AgentConfig; version: string; active: Map<string, Active>; preparing: Map<string, StartTurn>; closed: boolean }
 
@@ -109,7 +109,7 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     if (ctx.closed) return;
     if (a.stale) break;   // stopped for a dead epoch: nothing more is sent
     const st = await status(meta);
-    a.running = st.running; a.cpuMs = st.cpuMs; a.memPeakMb = Math.max(a.memPeakMb, st.memMb);
+    a.running = st.running; a.cpuMs = st.cpuMs; a.frozen = st.frozen; a.memPeakMb = Math.max(a.memPeakMb, st.memMb);
     if (st.running && Date.now() - meta.startedAt > s.runtimeMaxSec * 1000) await stopTurn(meta, "timeout");
     if (st.running && !pushing && Date.now() - lastPush > cfg.pushEverySec * 1000) {
       lastPush = Date.now();

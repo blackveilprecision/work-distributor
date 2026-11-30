@@ -66,7 +66,7 @@ describe("placement", () => {
     expect(state(h, id)).toBe("running");
   });
 
-  test("a queued thread's priority changes in place and keeps its follow-ups; a running one's is refused", async () => {
+  test("priority changes in place and keeps its follow-ups, until the thread ends", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 2048 + 2048 + 100 });
     const first = submit(h), second = submit(h);
@@ -75,7 +75,9 @@ describe("placement", () => {
     expect(h.db.all("SELECT text FROM sends WHERE thread=?", second)).toEqual([{ text: "and this" }]);
     await h.sched.tick();
     expect([state(h, first), state(h, second)]).toEqual(["queued", "running"]);
-    expect(() => h.sched.setPriority(second, false)).toThrow("not a running one's");
+    expect(h.sched.setPriority(second, false).priority).toBe(0);   // a running one's still decides which turn pauses first
+    await h.sched.cancel(second);
+    expect(() => h.sched.setPriority(second, true)).toThrow("a cancelled thread's priority cannot change");
   });
 
   test("billing changes in place and the next turn launches with it", async () => {
@@ -576,6 +578,57 @@ describe("loss, sleep, stall", () => {
     expect(state(h, dead)).toBe("stalled");
     expect(h.agent.stopped).toEqual([{ host: "a", b: { thread: dead, epoch: 1 } }]);
     expect(h.reports.pending("orch:x")[0]).toMatchObject({ state: "stalled", kind: "final" });
+  });
+});
+
+describe("overload: CPU pressure", () => {
+  const P = (avg10: number, avg60 = avg10) => ({ avg10, avg60 });
+  const unit = (t: string, cpu: number, frozen = false) => ({ thread: t, epoch: 1, turn: 1, running: true, cpuMs: cpu, memPeakMb: 10, frozen });
+
+  test("starts wait for pressure under pressureStart and for a heartbeat after the host's last start; load is ignored", async () => {
+    const h = harness();
+    await ready(h, ["a"], { pressure: P(50), load1: 100, memAvailMb: 30000 });
+    const one = submit(h), two = submit(h);
+    await h.sched.tick();
+    expect(state(h, one)).toBe("queued");
+    expect(h.sched.queue(hostViews(h.sched)).queued[0].waiting).toBe("a: cpu pressure 50%, starts below 40%");
+    h.advance(15_000); h.sched.onHeartbeat(hb("a", { pressure: P(10), load1: 100, memAvailMb: 30000 }));
+    await h.sched.tick();
+    expect([state(h, one), state(h, two)]).toEqual(["running", "queued"]);
+    expect(h.sched.queue(hostViews(h.sched)).queued[0].waiting).toBe("a: waiting for a heartbeat after its last start");
+    h.advance(15_000); h.sched.onHeartbeat(hb("a", { pressure: P(10), memAvailMb: 30000, units: [unit(one, 0)] }));
+    await h.sched.tick();
+    expect(state(h, two)).toBe("running");
+  });
+
+  test("sustained pressure pauses the lowest-priority, busiest turn, one per pacingSec, never the last; low pressure resumes them first", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 30000 });
+    const lo1 = submit(h), lo2 = submit(h), hi = submit(h, { priority: true });
+    await h.sched.tick();
+    const beat = (p: ReturnType<typeof P>, cpu: number, frozen: string[] = []) =>
+      h.sched.onHeartbeat(hb("a", { pressure: p, memAvailMb: 30000, units: [unit(lo1, cpu), unit(lo2, 2 * cpu), unit(hi, 4 * cpu)].map((u) => ({ ...u, frozen: frozen.includes(u.thread) })) }));
+    beat(P(10), 0);
+    h.advance(10_000);
+    let r = beat(P(95, 90), 10_000);                 // lo2 used 2 cores, lo1 1, hi 4: lo2 is the lowest priority's busiest
+    expect(r.freeze).toEqual([{ thread: lo2, epoch: 1 }]);
+    h.advance(10_000);
+    r = beat(P(95, 90), 20_000);
+    expect(r.freeze).toEqual([{ thread: lo2, epoch: 1 }]);   // resent until the agent reports it frozen; no second pause yet
+    const late = submit(h);
+    h.advance(60_000); r = beat(P(95, 90), 30_000, [lo2]);
+    expect(r.freeze).toEqual([{ thread: lo1, epoch: 1 }]);
+    h.advance(60_000); r = beat(P(95, 90), 40_000, [lo1, lo2]);
+    expect(r.freeze).toEqual([]);                    // hi keeps running
+    expect(h.sched.queue(hostViews(h.sched)).hosts[0]).toMatchObject({ paused: 2, threads: expect.arrayContaining([expect.objectContaining({ id: hi, paused: false }), expect.objectContaining({ id: lo2, paused: true })]) });
+    h.advance(25 * 60_000); r = beat(P(95, 90), 50_000, [lo1, lo2]);
+    await h.sched.tick();
+    expect([state(h, lo1), state(h, lo2), state(h, late)]).toEqual(["running", "running", "queued"]);   // paused is not stalled
+    expect(h.sched.queue(hostViews(h.sched)).queued[0].waiting).toBe("a: 2 paused turns resume first");
+    h.advance(60_000); r = beat(P(20, 60), 60_000, [lo1, lo2]);
+    expect(r.thaw).toEqual([{ thread: lo2, epoch: 1 }]);      // paused longest first among equal priority
+    h.advance(60_000); r = beat(P(20, 60), 70_000, [lo1]);
+    expect(r.thaw).toEqual([{ thread: lo1, epoch: 1 }]);
   });
 });
 

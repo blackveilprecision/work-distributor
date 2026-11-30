@@ -142,7 +142,7 @@ Use a shell where you do not later run the real installers, or `unset WD_CLIENT_
 - **The repo id** (`trial/hello`) is only a name: `wd repo add` and `wd submit` must use the same one. Without `--url` it means `https://github.com/<id>.git`.
 - **Success:** `wd reports` prints JSON. A finished turn is a report with `"state":"idle"`, `"isError":false` and `"pushed":true`; `message` is claude's final text, cut at 16,000 characters, with `"truncated":true` when it was cut (`wd status <id> --full` prints the whole text). `wd reports` lists the reports not yet acknowledged; `wd ack <report id>` clears one and prints nothing. `wd status <id>` and `wd release <id>` print JSON as well.
 - **Follow-ups:** `wd send <id> "..."` prints `{"queued":1}`; every message queued before the next turn starts goes into it, oldest first. A message to a thread that is still queued joins its first turn. The turn starts on the next scheduler tick (a few seconds), and until then the thread still says `idle`. So do not poll for `idle`: wait for a new report (`wd reports --wait`), or for `turns` in `wd status` to go up.
-- **Queued and not starting:** a thread stays `queued` when the host is under a placement floor: less than 15% free disk, or less than the memory estimate plus 2048 MB available, a 1-minute load above 1.5 times its cores, or while the host is held for an earlier thread. `wd queue` says which, and `wd hosts` shows `cpu=` (load/cores), `mem=` (available/total) and `disk=`. On a busy machine lower them in `$D/coord.json`, for example `"floors": {"diskFreePct": 5, "memReserveMb": 512, "loadPerCore": 3}`, and restart the coordinator.
+- **Queued and not starting:** a thread stays `queued` when the host is under a placement floor: less than 15% free disk, or less than the memory estimate plus 2048 MB available, CPU pressure of 40% or more on Linux (a 1-minute load above 1.5 times its cores on macOS), a turn paused there for overload, or while the host is held for an earlier thread. `wd queue` says which, and `wd hosts` shows `cpu=` (load/cores, CPU pressure and paused turns), `mem=` (available/total) and `disk=`. On a busy machine lower them in `$D/coord.json`, for example `"floors": {"diskFreePct": 5, "memReserveMb": 512, "loadPerCore": 3}`, and restart the coordinator.
 - **Stopping:** `kill $(cat $D/coord.pid $D/agent.pid)`; the agent can take a few seconds to exit. Running turns are not stopped by this.
 - **Starting over:** delete `$D`. Claude Code also keeps its own session files for the worker's worktrees outside it, in `~/.claude/projects/` (directories whose name contains the `$D` path) and in its temp directory.
 - Pushing to GitHub needs a token: add `"gitTokenFile": "/path/to/token"` to `agent.json`. A `file://` repo needs none.
@@ -164,7 +164,7 @@ wd reports --wait           # block until there is one, print it, exit 0
 wd ack <report id>
 wd release <id>             # remove the worktree; the branch stays pushed; no report (you asked for it)
 wd cancel <id>
-wd priority <id> [--off]    # move a queued thread ahead (or back) without losing its queued follow-ups
+wd priority <id> [--off]    # move a queued thread ahead (or back) without losing its queued follow-ups; a running one is paused last on an overloaded host
 wd billing <id> api|session # switch who pays for a thread's next turns
 wd hosts [--repo <owner/name>]   # --repo: per host, why a thread of that repo would not start there
 wd host drain <host> [--undo]    # start no new turn there (before a reboot); wait for run=0

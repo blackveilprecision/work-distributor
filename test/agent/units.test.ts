@@ -319,6 +319,14 @@ test("the speed score is the best seen, and a saved one survives a restart", asy
   expect(require("node:fs").readFileSync(file, "utf8")).toBe("999999");
 });
 
+test("cpu pressure reads the 'some' line of /proc/pressure/cpu, and nothing where the file is missing", async () => {
+  const { cpuPressure } = await import("../../src/agent/probe");
+  const f = join(tmp(), "cpu");
+  writeFileSync(f, "some avg10=88.70 avg60=91.02 avg300=85.11 total=123\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+  expect(cpuPressure(f)).toEqual({ avg10: 88.7, avg60: 91.02 });
+  expect(cpuPressure(join(tmp(), "none"))).toBeUndefined();
+});
+
 test("a unit's memory leaves out its file cache, and an ended unit's cgroup reads as 0", () => {
   const root = mkdtempSync(join(tmpdir(), "wd-cg-"));
   mkdirSync(join(root, "u"));

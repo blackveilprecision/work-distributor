@@ -20,7 +20,7 @@ describe("GET /queue", () => {
     expect(q.queued.map((t) => [t.id, t.priority, t.estimateMb, t.waiting])).toEqual([[hi, true, 2048, "a: full 1/1"], [lo, false, 2048, "a: full 1/1"]]);
     const a = q.hosts.find((x) => x.name === "a")!;
     expect(a).toMatchObject({ state: "ok", running: 1, maxThreads: 1 });
-    expect(a.threads).toEqual([{ id: run, caller: "orch:x", repo: "o/app", tag: "r", turn: 1, startedAt: h.clock.t - 20, activity: null }]);
+    expect(a.threads).toEqual([{ id: run, caller: "orch:x", repo: "o/app", tag: "r", turn: 1, startedAt: h.clock.t - 20, activity: null, cpu: 0, memPeakMb: 0, paused: false }]);
     expect(q.hosts.find((x) => x.name === "b")).toMatchObject({ state: "lost", reason: "never seen", threads: [] });
   });
 

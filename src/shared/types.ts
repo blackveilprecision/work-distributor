@@ -22,7 +22,7 @@ export interface SubmitRequest {
   billing?: "api" | "session";  // who pays for the turn; default session (the runner's stored subscription login). api: the envFile's keys
   requires?: string[];       // host labels that must all be present; every host also has its own name as a label
   size?: "small" | "heavy";  // only a hint until p90 estimates exist (heavy: 8192 MB until 5 heavy turns of the repo are measured); a heavy cap stays >= 16384 MB
-  priority?: boolean;
+  priority?: boolean;        // starts first, and is paused last (and resumed first) on an overloaded host
   ttlHours?: number;         // worktree kept this long after the last turn, default 24
   tag?: string;              // caller's own label, echoed in every report
   branch?: string;           // default "wd/<thread id>"
@@ -53,7 +53,9 @@ export interface HostView {
   name: string; os: "linux" | "darwin"; state: HostState; reason: string | null; labels: string[];
   cores: number; memTotalMb: number; memAvailMb: number; diskFreePct: number;
   load1: number;               // 1-minute load average: every process on the host, wd's or not
-  loadLimit: number;           // load1 above this stops new starts here (cores x floors.loadPerCore); below it, lower load ranks higher
+  loadLimit: number;           // load1 above this stops new starts here (cores x floors.loadPerCore) when the host reports no cpuPressure
+  cpuPressure: { avg10: number; avg60: number } | null;   // Linux: % of time some task waited for a CPU; decides starts, pauses and resumes
+  paused: number;              // turns paused here because the host is overloaded
   cpuScore: number | null;     // single-core benchmark, the best seen (agent/probe.ts): relative host speed
   running: number; maxThreads: number | null;   // null: no cap, memory and CPU decide
   draining: boolean;           // starts nothing new until undrained (wd host drain)
@@ -76,7 +78,8 @@ export interface QueueView {
   // Finished a turn, worktree kept for a follow-up or a release; not using a slot. lastMessage cut at 600 chars.
   idle: { id: string; caller: string; repo: string; tag: string | null; host: string | null; since: number; turns: number; lastMessage: string | null }[];
   hosts: (HostView & {
-    threads: { id: string; caller: string; repo: string; tag: string | null; turn: number; startedAt: number; activity: Step | null }[];
+    threads: { id: string; caller: string; repo: string; tag: string | null; turn: number; startedAt: number; activity: Step | null;
+      cpu: number; memPeakMb: number; paused: boolean }[];      // cpu: cores the turn used between its last two heartbeats
     repos: Record<string, string | null>;                      // every repo: why a new thread of it could not start here now, null when it could
   })[];
 }
@@ -111,17 +114,19 @@ export interface Probe {
   os: "linux" | "darwin"; cores: number; memTotalMb: number; memAvailMb: number;
   diskFreePct: number; diskFreeGb: number;
   load1?: number; cpuScore?: number;   // absent from agents before 0.4.0
+  cpuPressure?: { avg10: number; avg60: number };   // Linux only (/proc/pressure/cpu "some"); absent before 0.4.36
   claudeVersion: string | null; loginOk: boolean; loginError: string | null; loginExpiresAt: number | null;
   piVersion: string | null; piOk: boolean; piError: string | null;   // absent from agents before 0.4.8: all null
   problems: string[];          // anything that should refuse the host, human readable
 }
-export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number }
+export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; frozen?: boolean }
 
 // labels and maxThreads come from the agent's own config (agent.json); the coordinator falls back to coord.json if absent.
 // accounts: names of the Claude subscription tokens in the agent's accountsDir (<name>.token, from `claude setup-token`).
 export interface Heartbeat { host: string; agentVersion: string; probe: Probe; units: UnitStatus[]; labels?: string[]; maxThreads?: number; accounts?: string[] }
 // Coordinator answers a heartbeat with units to stop (stale epochs, cancelled threads).
-export interface HeartbeatReply { stop: StopTurn[]; version?: string }   // version: the coordinator's; an older agent updates itself to it
+// freeze/thaw: pause or resume these turns (systemctl freeze/thaw of the unit); sent until the agent reports the turn so.
+export interface HeartbeatReply { stop: StopTurn[]; version?: string; freeze?: StopTurn[]; thaw?: StopTurn[] }   // version: the coordinator's; an older agent updates itself to it
 
 export interface EventsBatch {
   host: string; thread: string; epoch: number; turn: number;

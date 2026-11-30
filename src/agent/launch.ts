@@ -11,7 +11,7 @@ export interface TurnMeta {
   s: StartTurn; key: string; dir: string; wt: string; mode: "systemd" | "pgroup";
   pid: number | null; unit: string | null; startedAt: number;
 }
-export interface Status { running: boolean; cpuMs: number; memMb: number }
+export interface Status { running: boolean; cpuMs: number; memMb: number; frozen: boolean }
 
 export const turnKey = (s: { thread: string; epoch: number; turn: number }) => `${s.thread}-${s.epoch}-${s.turn}`;
 export const turnDir = (cfg: AgentConfig, key: string) => join(cfg.dataDir, "turns", key);
@@ -223,13 +223,13 @@ function outsideCached(meta: TurnMeta) {
   return v;
 }
 
-interface Unit { load: string; active: string; result: string; cpuMs: number; memMb: number }
+interface Unit { load: string; active: string; result: string; cpuMs: number; memMb: number; frozen: boolean }
 async function showUnit(unit: string): Promise<Unit | null> {
-  const r = await run(["systemctl", "--user", "show", unit, "-p", "LoadState,ActiveState,Result,CPUUsageNSec,ControlGroup"], { timeout: 20_000 });
+  const r = await run(["systemctl", "--user", "show", unit, "-p", "LoadState,ActiveState,Result,CPUUsageNSec,ControlGroup,FreezerState"], { timeout: 20_000 });
   if (!r.ok) return null;
   const f = Object.fromEntries(r.out.split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
   const num = (v: string) => (/^\d+$/.test(v) ? Number(v) : 0);   // "[not set]" once the unit is gone
-  return { load: f.LoadState, active: f.ActiveState, result: f.Result, cpuMs: num(f.CPUUsageNSec) / 1e6, memMb: f.ControlGroup ? cgroupMemMb(f.ControlGroup) : 0 };
+  return { load: f.LoadState, active: f.ActiveState, result: f.Result, cpuMs: num(f.CPUUsageNSec) / 1e6, memMb: f.ControlGroup ? cgroupMemMb(f.ControlGroup) : 0, frozen: f.FreezerState === "frozen" };
 }
 
 // The unit's memory less its file cache. MemoryPeak counts the cache too: a cargo build's reaches gigabytes, yet the
@@ -247,10 +247,10 @@ const unitRunning = (u: Unit | null) => !!u && u.load === "loaded" && ["active",
 export async function status(meta: TurnMeta): Promise<Status> {
   if (meta.mode === "systemd") {
     const u = await showUnit(meta.unit!), o = outsideCached(meta);
-    return { running: unitRunning(u), cpuMs: (u?.cpuMs ?? 0) + o.cpuMs, memMb: (u?.memMb ?? 0) + o.memMb };
+    return { running: unitRunning(u), cpuMs: (u?.cpuMs ?? 0) + o.cpuMs, memMb: (u?.memMb ?? 0) + o.memMb, frozen: !!u?.frozen };
   }
   const { rows } = await groupProcs(meta);
-  return { running: rows.length > 0, cpuMs: cpuCounter(meta.key, rows, true), memMb: rows.reduce((s, p) => s + p.rssKb, 0) / 1024 };
+  return { running: rows.length > 0, cpuMs: cpuCounter(meta.key, rows, true), memMb: rows.reduce((s, p) => s + p.rssKb, 0) / 1024, frozen: false };
 }
 
 // The reason file is written before any kill, so the ending is classified as ours and not as a crash.
@@ -258,6 +258,7 @@ export async function stopTurn(meta: TurnMeta, reason: "killed" | "timeout" | "s
   const file = join(meta.dir, "reason");
   if (!existsSync(file)) writeFileSync(file, reason);
   if (meta.mode === "systemd") {
+    await run(["systemctl", "--user", "thaw", meta.unit!], { timeout: 20_000 });   // a paused turn must run to take its SIGTERM
     await run(["systemctl", "--user", "stop", meta.unit!], { timeout: 40_000 });
   } else {
     // The tree is read before anything dies: a descendant whose parent is gone is reparented and can no longer be found.

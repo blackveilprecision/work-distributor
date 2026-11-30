@@ -120,12 +120,21 @@ export async function probe(cfg: AgentConfig, waitMs = CHECK_WAIT_MS): Promise<P
     if (!existsSync("/sys/fs/cgroup/cgroup.controllers")) problems.push("cgroup v2 not available");
   }
   return {
-    os, cores: cpus().length, memTotalMb: Math.round(totalmem() / 1048576), memAvailMb: await memAvailMb(),
+    os, cores: cpus().length, cpuPressure: os === "linux" ? cpuPressure() : undefined, memTotalMb: Math.round(totalmem() / 1048576), memAvailMb: await memAvailMb(),
     load1: Math.round(loadavg()[0] * 100) / 100, cpuScore: speed(join(cfg.dataDir, "speed")),
     diskFreePct, diskFreeGb: Math.round((fs.bavail * fs.bsize) / 1e9), claudeVersion,
     loginOk: !!lg?.ok && !!claudeVersion, loginError, loginExpiresAt: lg?.expires ?? null,
     piVersion: pg?.version ?? null, piOk: !!pg?.ok, piError: pg && !pg.ok ? pg.error : null, problems,
   };
+}
+
+// "some avg10=12.34 avg60=5.67 ...": the share of time at least one task waited for a CPU. Unlike the load average it
+// reacts within seconds and does not count tasks blocked on disk.
+export function cpuPressure(file = "/proc/pressure/cpu"): { avg10: number; avg60: number } | undefined {
+  try {
+    const m = /^some avg10=([\d.]+) avg60=([\d.]+)/m.exec(readFileSync(file, "utf8"));
+    return m ? { avg10: Number(m[1]), avg60: Number(m[2]) } : undefined;
+  } catch { return undefined; }   // a kernel without PSI: the coordinator falls back to the load average
 }
 
 // A busy host benchmarks slow, and a host never gets faster, so the score is the best seen, re-measured every 10 minutes
