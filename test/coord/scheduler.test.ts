@@ -159,27 +159,29 @@ describe("placement", () => {
     expect(h.agent.started[0].b.cpuQuota).toBeUndefined();   // no history: no quota
   });
 
-  test("a CPU request is the p90 of the repo's turns' busiest rate, half again for a throttled turn, and becomes the quota", async () => {
+  test("a CPU request is the p90 of the repo's turns' average use; the quota the p90 of their busiest, half again when throttled", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 60000 });
     const est = () => h.sched.estimate({ repo: "o/app", size: null });
-    for (const peak of [1.2, 1.4, 2.1, 1.0, 1.3]) {
-      expect(est()).toMatchObject({ cpu: 1, quota: false });   // the default until five turns are measured
+    for (const [avg, peak] of [[0.5, 1.2], [0.7, 1.4], [1.1, 2.1], [0.4, 1.0], [0.6, 1.3]]) {
+      expect(est()).toMatchObject({ cpu: 1, quota: 0 });   // the default, with no quota, until five turns are measured
       const id = submit(h);
       await h.sched.tick();
       h.advance(10_000);
       h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
-      // 2.1 cores, but held back for half of its 10 s: it needed more than its quota
-      h.db.run("UPDATE turns SET cpu_peak=?, thr_ms=? WHERE thread=?", peak, peak === 2.1 ? 5_000 : 500, id);
+      // 2.1 cores at its busiest, but held back for half of its 10 s: it needed more than its quota
+      h.db.run("UPDATE turns SET cpu_ms=?, cpu_peak=?, thr_ms=? WHERE thread=?", avg * 10_000, peak, peak === 2.1 ? 5_000 : 500, id);
     }
-    expect(est()).toMatchObject({ cpu: 3.5, quota: true });   // 2.1 x 1.5, rounded up to half cores
+    expect(est()).toMatchObject({ cpu: 1.5, quota: 3.5 });   // 1.1 and 2.1 x 1.5, rounded up to half cores
     h.db.run("UPDATE turns SET thr_ms=0");
-    expect(est()).toMatchObject({ cpu: 2.5, quota: true });
+    expect(est()).toMatchObject({ cpu: 1.5, quota: 2.5 });
     submit(h);
     await h.sched.tick();
     expect(h.agent.started.at(-1)!.b.cpuQuota).toBe(2.5);
-    expect(h.sched.estimate({ repo: "o/app", size: "heavy" })).toMatchObject({ cpu: 4, quota: false });   // each size its own
+    expect(h.sched.queue(hostViews(h.sched)).hosts[0].cpuRequested).toBe(1.5);   // a running turn counts the request as it is now
+    expect(h.sched.estimate({ repo: "o/app", size: "heavy" })).toMatchObject({ cpu: 4, quota: 0 });   // each size its own
   });
+
 
   test("equal hosts take turns: a host's score is split over the turns already on it", async () => {
     const h = harness();

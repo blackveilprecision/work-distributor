@@ -50,7 +50,7 @@ const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
 // CPU request in cores until HEAVY_SEEN turns of the repo and size are measured; such a turn gets no quota.
 const DEFAULT_CPU = { small: 1, heavy: 4 };
 const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.9 * v.length) - 1] : 0);
-export type Est = { mb: number; cpu: number; quota: boolean };
+export type Est = { mb: number; cpu: number; quota: number };   // quota 0: none
 type Fit = { score: number; freeMb: number };
 type Hold = { host: string; thread: string; spare: number };   // spare: MB the holder can lend and still fit
 const RESUME_PROMPT = "You were interrupted by a host restart. Continue where you left off.";
@@ -171,13 +171,18 @@ export class Scheduler {
   }
 
   private live(host: string) {
-    return this.db.all<TurnRow & { priority: number; size: string | null }>(
-      "SELECT u.*, t.priority, t.size FROM turns u JOIN threads t ON t.id=u.thread AND t.turns=u.n AND t.epoch=u.epoch WHERE t.state='running' AND t.host=? AND u.ended IS NULL", host);
+    return this.db.all<TurnRow & { priority: number; size: string | null; repo: string }>(
+      "SELECT u.*, t.priority, t.size, t.repo FROM turns u JOIN threads t ON t.id=u.thread AND t.turns=u.n AND t.epoch=u.epoch WHERE t.state='running' AND t.host=? AND u.ended IS NULL", host);
   }
   paused(host: string) { return this.live(host).filter((u) => u.paused_at).length; }
-  // Turns started before 0.4.37 have no request recorded, so they count their size's default.
-  private req = (u: TurnRow & { size: string | null }) => u.est_cpu || DEFAULT_CPU[u.size === "heavy" ? "heavy" : "small"];
-  requested(host: string) { return +this.live(host).reduce((n, u) => n + this.req(u), 0).toFixed(1); }
+  // A running turn counts its repo's request as it is now, not as it was at its start, so a request that history
+  // corrects frees (or takes) cores at once, and turns from before requests existed count too.
+  private req = (u: { repo: string; size: string | null }) => this.estimate(u).cpu;
+  requested(host: string) {
+    const seen = new Map<string, number>(), req = (u: { repo: string; size: string | null }) =>
+      seen.get(`${u.repo} ${u.size}`) ?? seen.set(`${u.repo} ${u.size}`, this.req(u)).get(`${u.repo} ${u.size}`)!;
+    return +this.live(host).reduce((n, u) => n + req(u), 0).toFixed(1);
+  }
 
   // Overload control, on hosts that report CPU pressure. While the last minute's pressure is at floors.pressurePause or
   // more, pause running turns (lowest priority first, then the one using the most CPU) until what those left use fits in
@@ -322,14 +327,19 @@ export class Scheduler {
       `SELECT u.mem_peak FROM turns u JOIN threads x ON x.id=u.thread
        WHERE x.repo=? AND COALESCE(x.size,'small')=? AND u.ended IS NOT NULL AND u.mem_peak>0 ORDER BY u.started DESC LIMIT 20`, t.repo, size);
     const floor = size === "heavy" && rows.length >= HEAVY_SEEN ? DEFAULT_MB.small : DEFAULT_MB[size];
-    // CPU, as a Kubernetes request: the p90 of each turn's busiest heartbeat interval, in half cores. A turn its quota held
-    // back for over a tenth of its run needed more than it got, so it counts half again: the quota is the request, and
-    // this is how a request grows (the CPU twin of an out-of-memory kill raising the memory estimate).
-    const cpu = this.db.all<{ need: number }>(
-      `SELECT u.cpu_peak * CASE WHEN u.thr_ms > (u.ended-u.started)/10 THEN 1.5 ELSE 1 END need FROM turns u JOIN threads x ON x.id=u.thread
+    // CPU as Kubernetes requests and limits, in half cores. The request (what a host reserves) is the p90 of each turn's
+    // average use: an agent turn mostly waits on the model, so its builds' bursts are short, and a request sized for
+    // them would leave hosts idle (rust-cam-workbench: about 1 core on average, 5 at its busiest). The quota is the p90
+    // of each turn's busiest heartbeat interval; a turn the quota held back for over a tenth of its run needed more than
+    // it got, so its peak counts half again, which is how a quota grows (the CPU twin of an out-of-memory kill raising
+    // the memory estimate). Pressure pausing covers bursts that land together.
+    const cpu = this.db.all<{ avg: number; peak: number }>(
+      `SELECT u.cpu_ms*1.0/MAX(u.ended-u.started,1) avg, u.cpu_peak * CASE WHEN u.thr_ms > (u.ended-u.started)/10 THEN 1.5 ELSE 1 END peak
+       FROM turns u JOIN threads x ON x.id=u.thread
        WHERE x.repo=? AND COALESCE(x.size,'small')=? AND u.ended IS NOT NULL AND u.cpu_peak>0 ORDER BY u.started DESC LIMIT 20`, t.repo, size);
-    const quota = cpu.length >= HEAVY_SEEN;
-    return { mb: Math.max(p90(rows.map((r) => r.mem_peak)), floor), cpu: quota ? Math.max(0.5, Math.ceil(p90(cpu.map((r) => r.need)) * 2) / 2) : DEFAULT_CPU[size], quota };
+    const half = (v: number[]) => Math.max(0.5, Math.ceil(p90(v) * 2) / 2), known = cpu.length >= HEAVY_SEEN;
+    const req = known ? half(cpu.map((r) => r.avg)) : DEFAULT_CPU[size];
+    return { mb: Math.max(p90(rows.map((r) => r.mem_peak)), floor), cpu: req, quota: known ? Math.max(req, half(cpu.map((r) => r.peak))) : 0 };
   }
 
 
@@ -344,7 +354,7 @@ export class Scheduler {
     // mixes light turns with big builds, and 2x a p90 of 4 GB killed the builds that peak past 8 GB.
     const cap = 2 * Math.max(est.mb, t.size === "heavy" ? DEFAULT_MB.heavy : 0);
     const memMax = Math.round(memTotal ? Math.min(cap, memTotal * 0.9) : cap);
-    const cpu = probe?.cores ? Math.min(est.cpu, probe.cores) : est.cpu, quota = est.quota ? cpu : 0;
+    const cap1 = (n: number) => probe?.cores ? Math.min(n, probe.cores) : n, cpu = cap1(est.cpu), quota = cap1(est.quota);
     const account = (h && this.account(t, h)) || "";
     const claimed = this.db.tx(() => {
       const r = this.db.run("UPDATE threads SET state='running',host=?,epoch=?,turns=?,account=?,reason=NULL,updated=? WHERE id=? AND state=? AND epoch=?", host, epoch, n, account || null, now, t.id, back, t.epoch);
