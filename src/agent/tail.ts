@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { EventsAck, EventsBatch, StartTurn, TurnEnd } from "../shared/types";
 import { type AgentConfig, lastChars, post, sleep } from "./config";
 import { endOf, status, stopTurn, sweep, type TurnMeta } from "./launch";
+import { noteTurnResult } from "./probe";
 import { dropBuildOutput, pushWork, type Pushed } from "./workspace";
 
 export interface Active {
@@ -134,6 +135,7 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
       const end = await endOf(meta);
       const raw = existsSync(join(dir, "result.json")) ? readFileSync(join(dir, "result.json"), "utf8") : null;
       const result = raw ? parseResult(raw) : null;
+      noteTurnResult(result);
       const err = existsSync(join(dir, "err.log")) ? readFileSync(join(dir, "err.log"), "utf8") : "";
       const noOutput = !existsSync(out) || statSync(out).size === 0;
       // 126/127 is bash failing to start claude; any other failure with no output at all never got going either.
