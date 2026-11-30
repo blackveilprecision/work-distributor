@@ -21,7 +21,7 @@ export interface SubmitRequest {
   runner?: "claude" | "pi";  // which agent runs the thread; default claude. pi models are "provider/id[:thinking]"
   billing?: "api" | "session";  // who pays for the turn; default session (the runner's stored subscription login). api: the envFile's keys
   requires?: string[];       // host labels that must all be present; every host also has its own name as a label
-  size?: "small" | "heavy";  // only a hint until p90 estimates exist (heavy: 8192 MB until 5 heavy turns of the repo are measured)
+  size?: "small" | "heavy";  // only a hint until p90 estimates exist (heavy: 8192 MB until 5 heavy turns of the repo are measured); a heavy cap stays >= 16384 MB
   priority?: boolean;
   ttlHours?: number;         // worktree kept this long after the last turn, default 24
   tag?: string;              // caller's own label, echoed in every report

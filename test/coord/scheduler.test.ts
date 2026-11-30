@@ -297,6 +297,9 @@ describe("placement", () => {
       h.sched.onTurnEnd(turnEnd("a", t, 1, 1, { memPeakMb: mb }));
     }
     expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).mb).toBe(4300);
+    const next = submit(h, { size: "heavy" });
+    await h.sched.tick();
+    expect(h.db.turn(next, 1)).toMatchObject({ est_mb: 4300, mem_max: 16384 });   // placed by the estimate, capped by the hint
   });
 
   test("most free memory after the estimate wins; priority then FIFO ordering", async () => {
