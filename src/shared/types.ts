@@ -55,6 +55,7 @@ export interface HostView {
   load1: number;               // 1-minute load average: every process on the host, wd's or not
   cpuScore: number | null;     // single-core benchmark, the best seen (agent/probe.ts): relative host speed
   running: number; maxThreads: number | null;   // null: no cap, memory and CPU decide
+  draining: boolean;           // starts nothing new until undrained (wd host drain)
   agentVersion: string | null; claudeVersion: string | null; loginExpiresAt: number | null; lastSeenAt: number | null;
   piVersion: string | null; piOk: boolean; piError: string | null;   // the pi runner's readiness (nulls before 0.4.8)
   accounts: string[];          // the Claude accounts whose tokens the host has (see Heartbeat.accounts)

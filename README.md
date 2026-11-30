@@ -167,6 +167,7 @@ wd cancel <id>
 wd priority <id> [--off]    # move a queued thread ahead (or back) without losing its queued follow-ups
 wd billing <id> api|session # switch who pays for a thread's next turns
 wd hosts [--repo <owner/name>]   # --repo: per host, why a thread of that repo would not start there
+wd host drain <host> [--undo]    # start no new turn there (before a reboot); wait for run=0
 wd queue [--json]           # every caller: queued threads and why they wait, pending follow-ups, idle threads,
                             # what runs on each host and the last thing each running thread did
 wd hold [--clear]           # usage-limit holds (per account) from Claude's reset time; --clear ends them after an early reset

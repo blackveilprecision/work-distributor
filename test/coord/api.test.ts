@@ -62,6 +62,10 @@ describe("round trip over HTTP", () => {
     expect((await call("POST", `/threads/${id}/send`, {})).status).toBe(400);
     expect((await call("POST", `/threads/${id}/release`)).body.state).toBe("done");
     expect((await call("GET", "/hosts")).body[0]).toMatchObject({ name: "a", state: "ok", running: 0, agentVersion: "t" });
+    expect((await call("PUT", "/hosts/a/drain")).body).toMatchObject({ name: "a", draining: true });
+    expect((await call("GET", "/hosts")).body[0].draining).toBe(true);
+    expect((await call("DELETE", "/hosts/a/drain")).body.draining).toBe(false);
+    expect((await call("PUT", "/hosts/nope/drain")).status).toBe(404);
     expect((await call("GET", "/threads/missing")).status).toBe(404);
   });
 

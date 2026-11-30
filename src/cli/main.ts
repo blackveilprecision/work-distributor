@@ -220,7 +220,7 @@ const hosts = defineCommand({
     const all = (await call(cfgOf(args), "GET", `/hosts${args.repo ? qs({ repo: args.repo }) : ""}`)) as HostView[];
     if (args.json) return json(all);
     for (const h of all)
-      console.log([h.name, h.state, h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), `mem=${h.memAvailMb}/${h.memTotalMb}MB`, `disk=${h.diskFreePct}%`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
+      console.log([h.name, h.state, h.draining ? "draining" : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), `mem=${h.memAvailMb}/${h.memTotalMb}MB`, `disk=${h.diskFreePct}%`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
         h.reason ?? "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
   },
@@ -310,7 +310,7 @@ const coord = defineCommand({
 });
 
 const host = defineCommand({
-  meta: { name: "host", description: "Install agents on the machines that run threads." },
+  meta: { name: "host", description: "Install agents on the machines that run threads, or drain one." },
   subCommands: {
     install: defineCommand({
       meta: { name: "install", description: "Install an agent: register the host with the coordinator in client.json, copy or build the binary, write agent.json (kept if it exists), copy gh's token for pushes, write client.json there if missing, start the wd-agent service, and wait for the host to be ok." },
@@ -329,6 +329,15 @@ const host = defineCommand({
         await (await import("./install.ts")).hostInstall({
           host: args.target, name: args.name, coordUrl: args["coord-url"], hostToken: args["host-token"], gitTokenFile: args["git-token-file"],
           labels: labels.length ? labels : undefined, claude: args.claude, agentUrl: args["agent-url"] });
+      },
+    }),
+    drain: defineCommand({
+      meta: { name: "drain", description: "Start no new turn on a host (before a reboot or resize); its running turns go on. Prints the host with its running count; wait for run=0. --undo starts placing there again." },
+      args: { name: { type: "positional", required: true, valueHint: "host", description: "Host name, as wd hosts lists it" },
+        undo: { type: "boolean", description: "End the drain" }, ...caller },
+      async run({ args }) {
+        const h = (await call(cfgOf(args), args.undo ? "DELETE" : "PUT", `/hosts/${encodeURIComponent(args.name)}/drain`)) as HostView;
+        console.log(`${h.name}\t${h.draining ? "draining" : "placing"}\trun=${h.running}`);
       },
     }),
   },
