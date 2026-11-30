@@ -290,7 +290,10 @@ export class Scheduler {
     if (!repo) { this.finish(t.id, "failed", `repo ${t.repo} is no longer configured`); return "failed"; }
     const epoch = t.epoch + 1, n = t.turns + 1, now = this.now();
     const h = this.db.host(host), probe = h ? (JSON.parse(h.hb) as Heartbeat).probe : null, memTotal = probe?.memTotalMb ?? 0;
-    const memMax = Math.round(memTotal ? Math.min(est.mb * 2, memTotal * 0.9) : est.mb * 2);
+    // A heavy turn's cap keeps the hint's room even once measured estimates take over placement: a repo's heavy history
+    // mixes light turns with big builds, and 2x a p90 of 4 GB killed the builds that peak past 8 GB.
+    const cap = 2 * Math.max(est.mb, t.size === "heavy" ? DEFAULT_MB.heavy : 0);
+    const memMax = Math.round(memTotal ? Math.min(cap, memTotal * 0.9) : cap);
     const account = (h && this.account(t, h)) || "";
     const claimed = this.db.tx(() => {
       const r = this.db.run("UPDATE threads SET state='running',host=?,epoch=?,turns=?,account=?,reason=NULL,updated=? WHERE id=? AND state=? AND epoch=?", host, epoch, n, account || null, now, t.id, back, t.epoch);
