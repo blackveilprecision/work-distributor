@@ -53,6 +53,7 @@ export interface HostView {
   name: string; os: "linux" | "darwin"; state: HostState; reason: string | null; labels: string[];
   cores: number; memTotalMb: number; memAvailMb: number; diskFreePct: number;
   load1: number;               // 1-minute load average: every process on the host, wd's or not
+  loadLimit: number;           // load1 above this stops new starts here (cores x floors.loadPerCore); below it, lower load ranks higher
   cpuScore: number | null;     // single-core benchmark, the best seen (agent/probe.ts): relative host speed
   running: number; maxThreads: number | null;   // null: no cap, memory and CPU decide
   draining: boolean;           // starts nothing new until undrained (wd host drain)
