@@ -14,7 +14,10 @@ export function createServer(cfg: Cfg): { server: Server; refresh: () => Promise
     instructions: "wd runs Claude Code threads on other hosts. Submit with wd_submit and carry on; never poll. " +
       "When a thread ends its report arrives as a <channel source=\"wd\"> event (meta: report, thread, state, kind, tag). " +
       "After acting on a report, call wd_ack with its report id; an unacknowledged report is shown again on your next prompt. " +
-      "Threads that end lost, failed or stalled are yours to retry or not. wd_inbox lists reports that were missed.",
+      "Threads that end lost, failed or stalled are yours to retry or not. wd_inbox lists reports that were missed. " +
+      "Keep big output out of context, where every later call carries it again: send long command output (builds, test runs, logs, JSON dumps) " +
+      "to a file and search it with grep, head or tail, looking for every error and failure, not only the last lines; read big files in ranges. " +
+      "Never print a whole big file or gate log.",
   });
   let tools: unknown[] = [], known = "";
   const load = async () => { tools = ((await call(cfg, "GET", "/mcp/tools")) as { tools: unknown[] }).tools; };
