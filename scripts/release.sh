@@ -20,6 +20,9 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(uname -s)" = Darwin ] || { echo "run this on a Mac (it builds and signs the macOS binaries)"; exit 1; }
+# The macOS binaries are built here and the Linux ones by release.yml: both must use the same bun (1.3.14 binaries cut piped stdout at 64 KB).
+pin=$(sed -n 's/.*bun-version: //p' .github/workflows/release.yml)
+[ "$(bun --version)" = "$pin" ] || { echo "local bun is $(bun --version), release.yml pins $pin: upgrade bun first"; exit 1; }
 [ -z "$(git status --porcelain)" ] || { echo "the working tree is not clean: commit the change first"; exit 1; }
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || { echo "not on main"; exit 1; }
 git pull -q --rebase origin main
@@ -42,8 +45,6 @@ bun test
 
 rm -rf dist/release && mkdir -p dist/release
 for t in darwin-arm64 darwin-x64; do bun build --compile --target=bun-$t src/main.ts --outfile dist/release/wd-$t; done
-# shortcut: bun 1.3.14 --compile leaves a 60 MB .<hash>.bun-build in the cwd per build; drop this once bun stops.
-rm -f .*.bun-build
 # Apple silicon runs only signed binaries; an ad-hoc signature is enough for brew and curl downloads.
 codesign --force --sign - dist/release/wd-darwin-arm64 dist/release/wd-darwin-x64
 wd="dist/release/wd-darwin-$( [ "$(uname -m)" = arm64 ] && echo arm64 || echo x64)"
