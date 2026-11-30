@@ -18,13 +18,13 @@ export function hostViews(s: Scheduler, repo?: string): HostView[] {
     const doctorFailed = s.db.all<{ repo: string }>("SELECT repo FROM doctor WHERE host=? AND ok=0 ORDER BY repo", name).map((d) => d.repo).filter((r) => s.repo(r));
     if (!row) {
       return { name, os: "linux", state: "lost" as HostState, reason: "never seen", labels: c.labels ?? [], cores: 0, memTotalMb: 0, memAvailMb: 0,
-        diskFreePct: 0, load1: 0, cpuScore: null, running: 0, maxThreads: c.maxThreads ?? null, agentVersion: null, claudeVersion: null, loginExpiresAt: null,
+        diskFreePct: 0, load1: 0, cpuScore: null, running: 0, maxThreads: c.maxThreads ?? null, draining: !!s.db.meta(`drain:${name}`), agentVersion: null, claudeVersion: null, loginExpiresAt: null,
         piVersion: null, piOk: false, piError: null, accounts: [], lastSeenAt: null, doctorFailed, ...why };
     }
     const hb = JSON.parse(row.hb) as Heartbeat, p = hb.probe;
     return { name, os: p.os, state: row.state as HostState, reason: row.reason, labels: hb.labels ?? c.labels ?? [], cores: p.cores,
       memTotalMb: p.memTotalMb, memAvailMb: p.memAvailMb, diskFreePct: p.diskFreePct, load1: p.load1 ?? 0, cpuScore: p.cpuScore ?? null,
-      running: s.db.runningOn(name), maxThreads: s.maxThreads(row),
+      running: s.db.runningOn(name), maxThreads: s.maxThreads(row), draining: !!s.db.meta(`drain:${name}`),
       agentVersion: hb.agentVersion ?? null, claudeVersion: p.claudeVersion, loginExpiresAt: p.loginExpiresAt,
       piVersion: p.piVersion ?? null, piOk: p.piOk ?? false, piError: p.piError ?? null, accounts: hb.accounts ?? [], lastSeenAt: row.seen, doctorFailed, ...why };
   });
@@ -136,6 +136,13 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       const fresh = !cur || !!body?.rotate, token = fresh ? randomBytes(24).toString("hex") : cur!.token;
       s.db.run("INSERT OR REPLACE INTO reg_hosts(name,url,token) VALUES(?,?,?)", name, url, token);
       return json({ name, url, ...(fresh ? { token } : {}), source: "db" });
+    }
+    // A drained host keeps its running turns and starts no new turn, follow-ups included, until undrained.
+    if ((method === "PUT" || method === "DELETE") && (m = path.match(/^\/hosts\/([^/]+)\/drain$/))) {
+      const name = decodeURIComponent(m[1]);
+      if (!s.hostCfg(name)) throw new HttpError(404, "no such host");
+      if (method === "PUT") s.db.setMeta(`drain:${name}`, String(Date.now())); else s.db.run("DELETE FROM meta WHERE k=?", `drain:${name}`);
+      return json(hostViews(s).find((h) => h.name === name));
     }
     if (method === "DELETE" && (m = path.match(/^\/hosts\/([^/]+)$/))) {
       const name = decodeURIComponent(m[1]);

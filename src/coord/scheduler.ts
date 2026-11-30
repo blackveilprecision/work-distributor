@@ -412,6 +412,7 @@ export class Scheduler {
   // back: memory counted as free on top of what the host has now (what its running turns would give back).
   private fit(t: Pick<ThreadRow, "repo" | "requires" | "runner" | "billing" | "account">, est: Est, h: HostRow, back = 0): Fit | string {
     if (h.state !== "ok") return h.reason ? `${h.state}: ${h.reason}` : h.state;
+    if (this.db.meta(`drain:${h.name}`)) return "draining";
     const repo = this.repo(t.repo), need: string[] = [...JSON.parse(t.requires), ...(repo?.requires ?? [])];   // no repo: launch fails the thread
     const hb = JSON.parse(h.hb) as Heartbeat, p = hb.probe, labels = [h.name, ...(hb.labels ?? this.hostCfg(h.name)?.labels ?? [])], f = this.cfg.floors;   // a host's name is a label, so requires can pin a host
     // A thread runs only on a host whose runner is ready: a pi thread needs pi, everything else needs the claude login.

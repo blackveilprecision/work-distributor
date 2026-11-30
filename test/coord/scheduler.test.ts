@@ -87,6 +87,18 @@ describe("placement", () => {
     expect(h.agent.started[0].b.billing).toBe("api");
   });
 
+  test("a draining host starts nothing new until undrained", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    h.db.setMeta("drain:a", "1");
+    const id = submit(h);
+    await h.sched.tick();
+    expect(state(h, id)).toBe("queued");
+    h.db.run("DELETE FROM meta WHERE k=?", "drain:a");
+    await h.sched.tick();
+    expect(state(h, id)).toBe("running");
+  });
+
   test("floors: disk below the floor and memory below estimate + reserve are skipped", async () => {
     const h = harness();
     await ready(h, ["a"], { diskFreePct: 10 });
