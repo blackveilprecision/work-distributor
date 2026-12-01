@@ -10,7 +10,8 @@ wd queues a thread (repo, ref, prompt), runs it on a host that has room, and pus
 ## Submitting
 - Call `wd_submit` with `repo` (a registered repo id) and a self-contained `prompt`. The worker sees nothing of this conversation.
 - It returns `{id, position}` at once. Then go back to your own work.
-- Do not poll, loop or wait. There is no waiting tool, and `wd_status` is not needed to get a result.
+- Do not poll, loop or wait for a result. There is no waiting tool, and `wd_status` is not needed to get a result.
+- A check-in on a long turn is fine: about every 20 min while a turn runs longer than expected, one `wd_queue` call; each running thread shows its latest step. Steer with `wd_send` (`now` if it is wasting time) only when that step contradicts the task; otherwise do nothing. Space check-ins out when they find nothing.
 - Set `tag` to your own label so you can match reports to tasks. Set `requires` only when a host label is really needed.
 - A good prompt pins `ref` to a commit, spells out setup, makes the proof part of the task, and ends with "FINAL message is the report, under N chars: ...". Examples: docs/examples.md in the wd repo.
 

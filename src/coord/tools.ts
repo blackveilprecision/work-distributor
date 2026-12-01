@@ -18,7 +18,7 @@ export const TOOLS = [
   tool("wd_status", "State of one thread, or a one-line summary of this caller's newest 50 threads when no thread is given. Not needed to get results. full: the whole last message, which reports cut at 16000 chars.", { thread: str, full: { type: "boolean" } }),
   tool("wd_priority", "Give a thread priority, or take it away with priority false: a queued one starts first, a running one is paused last on an overloaded host. Its queued follow-ups stay with it.", { thread: str, priority: { type: "boolean" } }, ["thread"]),
   tool("wd_hosts", "List hosts and their headroom."),
-  tool("wd_queue", "Why queued threads and follow-ups have not started: each host's first failing check (memory, held for another thread, cpu pressure or load, paused turns, usage-limit hold), and the usage-limit holds in force."),
+  tool("wd_queue", "Why queued threads and follow-ups have not started: each host's first failing check (memory, held for another thread, cpu pressure or load, paused turns, usage-limit hold), and the usage-limit holds in force. Each host also lists its running threads with their latest step, the cheap check-in on a long turn."),
   tool("wd_inbox", "Unacknowledged reports (backup for channel delivery)."),
   tool("wd_ack", "Acknowledge a report by id.", { id: { type: "number" } }, ["id"]),
 ];
