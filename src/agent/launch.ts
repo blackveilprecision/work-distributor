@@ -38,11 +38,11 @@ export function turnEnv(s: StartTurn, wt: string, o: { path?: string; extra?: Re
     DISABLE_AUTOUPDATER: "1",
     // claude -p waits for background work (Bash, subagents, Workflow runs) after its reply and gives the session a turn
     // for each result, but only 10 idle minutes for subagents and workflows: a workflow longer than that was killed
-    // with the turn. No ceiling here; the turn's own runtime cap still bounds it. Bash may run as long as the turn
-    // (a build or test waited on in the foreground), and a command without a timeout is moved to the background
-    // after 30 min, not 2.
+    // with the turn. No ceiling here; the turn's own runtime cap still bounds it. Bash may run as long as the turn,
+    // and so does a command started without a timeout: the default also kills background commands, so a 30-min
+    // default cut a long gate run in the background short.
     CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0",
-    BASH_MAX_TIMEOUT_MS: String(s.runtimeMaxSec * 1000), BASH_DEFAULT_TIMEOUT_MS: "1800000",
+    BASH_MAX_TIMEOUT_MS: String(s.runtimeMaxSec * 1000), BASH_DEFAULT_TIMEOUT_MS: String(s.runtimeMaxSec * 1000),
   };
 }
 
