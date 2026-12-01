@@ -122,7 +122,7 @@ export async function probe(cfg: AgentConfig, waitMs = CHECK_WAIT_MS): Promise<P
   return {
     os, cores: cpus().length, cpuPressure: os === "linux" ? cpuPressure() : undefined, memTotalMb: Math.round(totalmem() / 1048576), memAvailMb: await memAvailMb(),
     load1: Math.round(loadavg()[0] * 100) / 100, cpuScore: speed(join(cfg.dataDir, "speed")),
-    diskFreePct, diskFreeGb: Math.round((fs.bavail * fs.bsize) / 1e9), claudeVersion,
+    diskFreePct, claudeVersion,
     loginOk: !!lg?.ok && !!claudeVersion, loginError, loginExpiresAt: lg?.expires ?? null,
     piVersion: pg?.version ?? null, piOk: !!pg?.ok, piError: pg && !pg.ok ? pg.error : null, problems,
   };

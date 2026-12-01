@@ -114,7 +114,7 @@ export interface DoctorResult { ok: boolean; output: string }   // output tail, 
 
 export interface Probe {
   os: "linux" | "darwin"; cores: number; memTotalMb: number; memAvailMb: number;
-  diskFreePct: number; diskFreeGb: number;
+  diskFreePct: number;
   load1?: number; cpuScore?: number;   // absent from agents before 0.4.0
   cpuPressure?: { avg10: number; avg60: number };   // Linux only (/proc/pressure/cpu "some"); absent before 0.4.36
   claudeVersion: string | null; loginOk: boolean; loginError: string | null; loginExpiresAt: number | null;

@@ -1,6 +1,6 @@
 // `wd <command>`: the CLI (a thin client of the coordinator's caller API), the installers and the daemons, as citty commands
 // so that `wd <command> --help` explains each one.
-import { defineCommand, renderUsage, runCommand, type ArgsDef, type CommandDef } from "citty";
+import { defineCommand, renderUsage, runCommand, type ArgsDef, type CommandDef, type ParsedArgs } from "citty";
 import { ack, call, loadCfg, qs, reportText, type Cfg } from "./client.ts";
 import { type Effort, EFFORTS, type HostView, type QueueView, type Report, type Steps, type ThreadView } from "../shared/types.ts";
 import { VERSION } from "../shared/version.ts";
@@ -21,6 +21,9 @@ const caller = {
 } as const satisfies ArgsDef;
 const cfgOf = (a: { caller?: string }): Cfg => { const c = loadCfg(); if (a.caller) c.caller = a.caller; return c; };
 const thread = { id: { type: "positional", required: true, valueHint: "thread", description: "Thread id, as printed by submit or ls" } } as const satisfies ArgsDef;
+// A command that is one API call, printing its answer as JSON.
+const apiCmd = <A extends ArgsDef>(name: string, description: string, args: A, req: (a: ParsedArgs<A>) => Promise<[string, string, unknown?]> | [string, string, unknown?]) =>
+  defineCommand({ meta: { name, description }, args: { ...args, ...caller }, async run({ args }) { const [m, path, body] = await req(args as ParsedArgs<A>); json(await call(cfgOf(args), m, path, body)); } });
 
 // Follows the thread's latest turn until it ends; a follow-up turn that starts meanwhile is followed too.
 async function tail(cfg: Cfg, id: string, v: { n?: string; turn?: string; follow?: boolean; json?: boolean }) {
@@ -137,41 +140,23 @@ const ls = defineCommand({
   },
 });
 
-const status = defineCommand({
-  meta: { name: "status", description: "Print one thread as JSON. Its lastMessage, like a report's message, is cut at 4,000 characters." },
-  args: { ...thread, full: { type: "boolean", description: "Uncut lastMessage, plus every turn's whole text in messages" }, ...caller },
-  async run({ args }) { json(await call(cfgOf(args), "GET", `/threads/${args.id}${args.full ? "?full=1" : ""}`)); },
-});
+const status = apiCmd("status", "Print one thread as JSON. Its lastMessage, like a report's message, is cut at 4,000 characters.",
+  { ...thread, full: { type: "boolean", description: "Uncut lastMessage, plus every turn's whole text in messages" } }, (a) => ["GET", `/threads/${a.id}${a.full ? "?full=1" : ""}`]);
 
-const billing = defineCommand({
-  meta: { name: "billing", description: "Change who pays for a thread's turns from its next one: api (the envFile's keys) or session (the stored subscription login). Prints the thread." },
-  args: { ...thread, billing: { type: "positional", required: true, valueHint: "api|session", description: "api or session" }, ...caller },
-  async run({ args }) { json(await call(cfgOf(args), "POST", `/threads/${args.id}/billing`, { billing: args.billing })); },
-});
+const billing = apiCmd("billing", "Change who pays for a thread's turns from its next one: api (the envFile's keys) or session (the stored subscription login). Prints the thread.",
+  { ...thread, billing: { type: "positional", required: true, valueHint: "api|session", description: "api or session" } }, (a) => ["POST", `/threads/${a.id}/billing`, { billing: a.billing }]);
 
-const priority = defineCommand({
-  meta: { name: "priority", description: "Give a thread priority: placed before threads without it, and paused last on an overloaded host. Keeps its queued follow-ups. Prints the thread." },
-  args: { ...thread, off: { type: "boolean", description: "Take the priority away instead" }, ...caller },
-  async run({ args }) { json(await call(cfgOf(args), "POST", `/threads/${args.id}/priority`, { priority: !args.off })); },
-});
+const priority = apiCmd("priority", "Give a thread priority: placed before threads without it, and paused last on an overloaded host. Keeps its queued follow-ups. Prints the thread.",
+  { ...thread, off: { type: "boolean", description: "Take the priority away instead" } }, (a) => ["POST", `/threads/${a.id}/priority`, { priority: !a.off }]);
 
-const send = defineCommand({
-  meta: { name: "send", description: "Queue a follow-up turn on a running or idle thread. It resumes the same session in the same worktree on the same host, after the current turn ends. Prints {queued: n}." },
-  args: { ...thread, text: { type: "positional", required: true, valueHint: "text...", description: "The follow-up; several words are joined. `-` reads it from stdin" }, ...caller },
-  async run({ args }) { json(await call(cfgOf(args), "POST", `/threads/${args.id}/send`, { text: await words(args._) })); },
-});
+const send = apiCmd("send", "Queue a follow-up turn on a running or idle thread. It resumes the same session in the same worktree on the same host, after the current turn ends. Prints {queued: n}.",
+  { ...thread, text: { type: "positional", required: true, valueHint: "text...", description: "The follow-up; several words are joined. `-` reads it from stdin" } }, async (a) => ["POST", `/threads/${a.id}/send`, { text: await words(a._) }]);
 
-const cancel = defineCommand({
-  meta: { name: "cancel", description: "Stop a queued or running thread. It ends as cancelled, with a final report." },
-  args: { ...thread, ...caller },
-  async run({ args }) { json(await call(cfgOf(args), "POST", `/threads/${args.id}/cancel`)); },
-});
+const cancel = apiCmd("cancel", "Stop a queued or running thread. It ends as cancelled, with a final report.",
+  thread, (a) => ["POST", `/threads/${a.id}/cancel`]);
 
-const release = defineCommand({
-  meta: { name: "release", description: "Finish an idle thread: remove its worktree (the pushed branch stays). No report is written, since you asked for it." },
-  args: { ...thread, ...caller },
-  async run({ args }) { json(await call(cfgOf(args), "POST", `/threads/${args.id}/release`)); },
-});
+const release = apiCmd("release", "Finish an idle thread: remove its worktree (the pushed branch stays). No report is written, since you asked for it.",
+  thread, (a) => ["POST", `/threads/${a.id}/release`]);
 
 const tailCmd = defineCommand({
   meta: { name: "tail", description: "What a turn is doing: its recent steps (tool calls by their main input, text claude wrote, ↳ results), with times." },
@@ -277,11 +262,8 @@ const repo = defineCommand({
           console.log([r.id, r.url, r.defaultRef, r.doctor ?? "", r.requires.join(","), r.source].join("\t"));
       },
     }),
-    rm: defineCommand({
-      meta: { name: "rm", description: "Remove a registered repo. Its queued or idle threads fail with \"no longer configured\"." },
-      args: { ...repoId, ...caller },
-      async run({ args }) { json(await call(cfgOf(args), "DELETE", `/repos/${encodeURIComponent(args.id)}`)); },
-    }),
+    rm: apiCmd("rm", "Remove a registered repo. Its queued or idle threads fail with \"no longer configured\".",
+      repoId, (a) => ["DELETE", `/repos/${encodeURIComponent(a.id)}`]),
   },
 });
 
@@ -341,11 +323,8 @@ const host = defineCommand({
         console.log(`${h.name}\t${h.draining ? "draining" : "placing"}\trun=${h.running}`);
       },
     }),
-    rm: defineCommand({
-      meta: { name: "rm", description: "Unregister a host with no running threads (drain it first). Its agent keeps running until you stop its wd-agent service or wd.agent LaunchAgent; its heartbeats are refused." },
-      args: { name: { type: "positional", required: true, valueHint: "host", description: "Host name, as wd hosts lists it" }, ...caller },
-      async run({ args }) { json(await call(cfgOf(args), "DELETE", `/hosts/${encodeURIComponent(args.name)}`)); },
-    }),
+    rm: apiCmd("rm", "Unregister a host with no running threads (drain it first). Its agent keeps running until you stop its wd-agent service or wd.agent LaunchAgent; its heartbeats are refused.",
+      { name: { type: "positional", required: true, valueHint: "host", description: "Host name, as wd hosts lists it" } }, (a) => ["DELETE", `/hosts/${encodeURIComponent(a.name)}`]),
   },
 });
 
@@ -390,9 +369,8 @@ export const main = defineCommand({
   },
 });
 
-// The usage of the command a word list names (`wd repo add --help`), with its whole path in the usage line. citty colours
-// it whenever NO_COLOR is unset, so the colours are dropped when it does not go to a terminal.
-async function usage(argv: string[], tty = !!process.stdout.isTTY): Promise<string> {
+// The (sub)command the leading words of argv name, and its path from `wd`.
+function resolve(argv: string[]) {
   let cmd: CommandDef<any> = main;
   const path = ["wd"];
   for (const w of argv.filter((a) => !a.startsWith("-"))) {
@@ -401,18 +379,19 @@ async function usage(argv: string[], tty = !!process.stdout.isTTY): Promise<stri
     cmd = subs[w];
     path.push(w);
   }
+  return { cmd, path };
+}
+// The usage of the command a word list names (`wd repo add --help`), with its whole path in the usage line. citty colours
+// it whenever NO_COLOR is unset, so the colours are dropped when it does not go to a terminal.
+async function usage(argv: string[], tty = !!process.stdout.isTTY): Promise<string> {
+  const { cmd, path } = resolve(argv);
   const text = await renderUsage(cmd, path.length > 1 ? { meta: { name: path.slice(0, -1).join(" "), version: VERSION } } : undefined);
   return plain(text, tty);
 }
 // citty accepts any flag, so a mistyped one (--requre) would be silently ignored: the first flag the command does not
 // define, or null. Words after `--` are left alone.
 function unknownFlag(argv: string[]): string | null {
-  let cmd: CommandDef<any> = main;
-  for (const w of argv.filter((a) => !a.startsWith("-"))) {
-    const subs = (cmd.subCommands ?? {}) as Record<string, CommandDef<any>>;
-    if (!Object.hasOwn(subs, w)) break;
-    cmd = subs[w];
-  }
+  const { cmd } = resolve(argv);
   const known = new Set(["help", "h"]);
   for (const [name, def] of Object.entries((cmd.args ?? {}) as ArgsDef)) {
     known.add(name);

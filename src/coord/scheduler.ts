@@ -358,13 +358,13 @@ export class Scheduler {
     // mixes light turns with big builds, and 2x a p90 of 4 GB killed the builds that peak past 8 GB.
     const cap = 2 * Math.max(est.mb, t.size === "heavy" ? DEFAULT_MB.heavy : 0);
     const memMax = Math.round(memTotal ? Math.min(cap, memTotal * 0.9) : cap);
-    const cap1 = (n: number) => probe?.cores ? Math.min(n, probe.cores) : n, cpu = cap1(est.cpu), quota = cap1(est.quota);
+    const cap1 = (n: number) => probe?.cores ? Math.min(n, probe.cores) : n, quota = cap1(est.quota);
     const account = (h && this.account(t, h)) || "";
     const claimed = this.db.tx(() => {
       const r = this.db.run("UPDATE threads SET state='running',host=?,epoch=?,turns=?,account=?,reason=NULL,updated=? WHERE id=? AND state=? AND epoch=?", host, epoch, n, account || null, now, t.id, back, t.epoch);
       if (r.changes === 0) return false;
-      this.db.run("INSERT INTO turns(thread,n,epoch,host,started,est_mb,mem_max,est_cpu,cpu_max,last_activity) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        t.id, n, epoch, host, now, est.mb, memMax, cpu, quota, now);
+      this.db.run("INSERT INTO turns(thread,n,epoch,host,started,est_mb,mem_max,cpu_max,last_activity) VALUES(?,?,?,?,?,?,?,?,?)",
+        t.id, n, epoch, host, now, est.mb, memMax, quota, now);
       if (account) this.db.setMeta(`used:${account}`, String(now));
       return true;
     });
@@ -373,7 +373,6 @@ export class Scheduler {
       thread: t.id, epoch, turn: n, repoUrl: repo.url, repoId: t.repo, ref: t.ref, branch: t.branch,
       sessionId: t.session_id, resume: t.turns > 0, prompt, model: t.model ?? undefined, effort: (t.effort as Effort | null) ?? undefined,
       runner: t.runner === "pi" ? "pi" : undefined,
-      // Always sent: an agent before 0.4.11 takes a missing billing for api.
       billing: t.billing === "api" ? "api" : "session", account: account || undefined,
       memoryMaxMb: memMax, runtimeMaxSec: this.cfg.runtimeMaxSec, cpuQuota: quota || undefined,
     };

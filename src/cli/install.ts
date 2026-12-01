@@ -224,8 +224,7 @@ export async function hostInstall(o: InstallOpts, t: Target = openTarget(o.host)
     }
     if (!o.gitTokenFile) {
       const r = (await t.sh("bash -s", PROBE_PRELUDE + `lp 'f=${GIT_TOKEN}; if [ -s "$f" ]; then echo kept; elif ! command -v gh >/dev/null 2>&1; then echo nogh; elif t=$(gh auth token 2>/dev/null) && [ -n "$t" ]; then umask 077; mkdir -p ~/.config/wd; printf %s "$t" > "$f"; echo wrote; else echo none; fi'\n`)).trim();
-      if (r === "none") log("git token: none (gh is not logged in on the host). Pushes need --git-token-file or a credential helper on the host");
-      else if (r === "nogh") log("git token: none (gh was not found on the host). Pushes need --git-token-file or a credential helper on the host");
+      if (r === "none" || r === "nogh") log(`git token: none (gh ${r === "none" ? "is not logged in" : "was not found"} on the host). Pushes need --git-token-file or a credential helper on the host`);
       else { o.gitTokenFile = GIT_TOKEN; log(r === "wrote" ? `git token: wrote ${GIT_TOKEN} on the host from \`gh auth token\`` : `git token: using the existing ${GIT_TOKEN}`); }
     }
     await t.sh("umask 077; cat > ~/.config/wd/agent.json", JSON.stringify(agentJson(o, tg.os), null, 2));
