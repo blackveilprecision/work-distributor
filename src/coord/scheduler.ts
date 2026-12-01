@@ -44,6 +44,8 @@ export function httpAgent(hostCfg: (name: string) => HostCfg | undefined): Agent
 }
 
 const DAY = 86_400_000;
+// Events (the step log behind `wd tail`) are kept this long after a thread ends; the report keeps the result.
+const EVENTS_KEEP = 3 * DAY;
 // The host-login hold keeps its pre-account key, so a hold armed before an upgrade still holds after it.
 export const holdKey = (account: string) => (account ? `hold:${account}` : "hold_until");
 const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
@@ -603,6 +605,8 @@ export class Scheduler {
        AND (state='done' OR (state IN ('failed','lost','stalled','cancelled') AND final_at<?))`, now - DAY)) {
       if (this.db.host(t.host!)?.state === "ok") await this.free(t);
     }
+    if (this.db.run("DELETE FROM events WHERE thread IN (SELECT id FROM threads WHERE final_at<?)", now - EVENTS_KEEP).changes)
+      this.db.raw.exec("PRAGMA incremental_vacuum");
   }
 
   // Read-only: the same checks place() and sends() make, phrased as why each waiting entry has not started.
