@@ -425,6 +425,19 @@ describe("placement", () => {
     await h.sched.tick();
     expect(state(h, t3)).toBe("running");
   });
+
+  test("a rejected window with the overage allowed (usage credits) holds nothing", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const t1 = submit(h, { billing: "session" });
+    await h.sched.tick();
+    const line = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.floor(h.clock.t / 1000) + 600, overageStatus: "allowed", isUsingOverage: true } });
+    h.sched.onEvents({ host: "a", thread: t1, epoch: 1, turn: 1, offset: 0, lines: [line], nextOffset: line.length + 1 });
+    expect(h.sched.holdOf("")).toBe(0);
+    const t2 = submit(h, { billing: "session" });
+    await h.sched.tick();
+    expect(state(h, t2)).toBe("running");
+  });
 });
 
 describe("Claude accounts", () => {

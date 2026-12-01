@@ -236,6 +236,8 @@ export class Scheduler {
     try {
       const ev = JSON.parse(line), info = ev.rate_limit_info ?? ev;
       if (ev.type !== "rate_limit_event" || info.status !== "rejected") return;
+      // Past its limit, an account with usage credits keeps working: the window still says rejected, the overage allowed.
+      if (String(info.overageStatus ?? "").startsWith("allowed")) return;
       // Only the subscription has weekly limits, so only session-billed threads (or legacy ones) can hold starts;
       // api-billed threads pay per token and never arm it.
       if (t.billing === "api") return;
