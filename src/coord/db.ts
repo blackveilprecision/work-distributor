@@ -61,6 +61,10 @@ export class Db {
     try { this.raw.exec("ALTER TABLE threads ADD COLUMN account TEXT"); } catch {}
     for (const c of ["est_cpu REAL DEFAULT 0", "cpu_rate REAL DEFAULT 0", "cpu_peak REAL DEFAULT 0", "cpu_at INTEGER", "cpu_base INTEGER DEFAULT 0", "paused_at INTEGER", "frozen INTEGER DEFAULT 0", "cpu_max REAL DEFAULT 0", "thr_ms INTEGER DEFAULT 0"])
       try { this.raw.exec(`ALTER TABLE turns ADD COLUMN ${c}`); } catch {}
+    // Covering indexes for estimate(), which place() runs for every queued thread each tick: read from the tables, its
+    // columns sit behind each thread's prompt and each turn's result, and it read megabytes a call.
+    this.raw.exec(`CREATE INDEX IF NOT EXISTS threads_repo ON threads(repo, size, id);
+      CREATE INDEX IF NOT EXISTS turns_done ON turns(thread, ended, started, mem_peak, cpu_ms, cpu_peak, thr_ms);`);
     // Once: peaks recorded before 0.4.25 counted Linux file cache (systemd's MemoryPeak) and sized builds at several
     // times their need. Clearing them sends estimates back to the size defaults until new turns are measured.
     if (!this.meta("peaks_without_cache")) this.tx(() => {
