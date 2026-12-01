@@ -51,6 +51,7 @@ export const holdKey = (account: string) => (account ? `hold:${account}` : "hold
 const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
 // CPU request in cores until HEAVY_SEEN turns of the repo and size are measured; such a turn gets no quota.
 const DEFAULT_CPU = { small: 1, heavy: 4 };
+const STALL_CPU = 0.05;   // cores; below this a turn is idle, not working
 const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.9 * v.length) - 1] : 0);
 export type Est = { mb: number; cpu: number; quota: number };   // quota 0: none
 type Fit = { score: number; freeMb: number };
@@ -165,9 +166,10 @@ export class Scheduler {
       const cur = this.db.turn(u.thread, u.turn);
       if (!cur || cur.ended) continue;
       // cpu_rate: cores used since the last heartbeat. A turn that resumes restarts the stall clock: it was paused, not stuck.
+      // Only real work counts as activity: a session idling on a hung command still uses about 0.01 cores.
       const rate = cur.cpu_at ? Math.max(0, u.cpuMs - cur.cpu_ms) / Math.max(1, now - cur.cpu_at) : 0;
       this.db.run("UPDATE turns SET mem_peak=MAX(mem_peak,?), cpu_ms=?, cpu_rate=?, cpu_peak=MAX(cpu_peak,?), cpu_at=?, frozen=?, thr_ms=MAX(thr_ms,?), last_activity=? WHERE thread=? AND n=?",
-        u.memPeakMb, u.cpuMs, rate, rate, now, u.paused ? 1 : 0, u.throttledMs ?? 0, u.cpuMs !== cur.cpu_ms || (cur.frozen && !u.paused) ? now : cur.last_activity, u.thread, u.turn);
+        u.memPeakMb, u.cpuMs, rate, rate, now, u.paused ? 1 : 0, u.throttledMs ?? 0, rate >= STALL_CPU || (cur.frozen && !u.paused) ? now : cur.last_activity, u.thread, u.turn);
     }
     return { stop, version: VERSION, ...(state === "ok" ? this.pace(hb.host, p) : {}) };
   }
@@ -228,7 +230,9 @@ export class Scheduler {
     if (b.offset !== u.committed || b.nextOffset <= u.committed) return { committed: u.committed };
     this.db.tx(() => {
       this.db.run(`INSERT OR IGNORE INTO events(thread,turn,"offset",next_offset,line,at) VALUES(?,?,?,?,?,?)`, b.thread, b.turn, b.offset, b.nextOffset, JSON.stringify(b.lines), this.now());
-      this.db.run("UPDATE turns SET committed=?, last_activity=? WHERE thread=? AND n=?", b.nextOffset, this.now(), b.thread, b.turn);
+      // claude sends tool_progress every 30 s while a command runs, even one that hangs: that alone is not activity.
+      const live = b.lines.some((l) => { try { return JSON.parse(l).type !== "tool_progress"; } catch { return true; } });
+      this.db.run("UPDATE turns SET committed=?, last_activity=IIF(?, ?, last_activity) WHERE thread=? AND n=?", b.nextOffset, live ? 1 : 0, this.now(), b.thread, b.turn);
     });
     for (const l of b.lines) if (l.includes("rate_limit_event")) this.rateLimit(t, l);
     return { committed: b.nextOffset };
