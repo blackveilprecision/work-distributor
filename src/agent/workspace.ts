@@ -126,9 +126,3 @@ export async function releaseWorktree(cfg: AgentConfig, thread: string): Promise
   rmSync(wt + ".base", { force: true });
   if (mirror) await git(cfg, mirror, ["worktree", "prune"]);
 }
-
-// Build output left in the worktree (cargo's target/, for one) can take gigabytes, and a worktree stays a day after its
-// last turn. It goes when a turn ends: a follow-up rebuilds it, from the host's compiler cache when it has one.
-export function dropBuildOutput(wt: string) {
-  if (existsSync(join(wt, "target"))) rmSync(join(wt, "target"), { recursive: true, force: true });
-}

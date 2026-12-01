@@ -24,7 +24,7 @@ Everything is one binary (`src/main.ts`), compiled with `bun build --compile`.
   - So a host that comes back after being declared lost cannot report or push stale work.
 
 States: `queued → running → idle → done`, with side exits `failed`, `lost`, `stalled` and `cancelled`.
-- `idle`: the last turn finished, a report was sent, and the worktree is kept for `send`.
+- `idle`: the last turn finished, a report was sent, and the worktree, build output (`target/`) included, is kept for `send`, so a follow-up builds warm. Each thread has its own worktree; the disk floor stops new turns on a full host.
 - `done`: the caller released the thread, or its TTL (default 24 h) passed after the last turn.
 - Final threads have their worktree removed 24 h after they end.
 
@@ -87,7 +87,6 @@ When an agent reports a `rate_limit_event` with status `rejected` and no overage
    - read the `result` line (`is_error`, result text, cumulative cost);
    - commit anything left uncommitted ("wd: uncommitted work at end of turn"), authored by the git identity the worktree has configured, like the worker's own commits (`wd <wd@localhost>` only when none is set);
    - if HEAD is ahead of its base, push it to the thread's branch, fast-forward only, using the token in `gitTokenFile`, even when the worker committed on a branch of its own. A push never rewinds or rewrites the branch: when origin's branch is ahead of HEAD (a commit pushed from elsewhere), nothing is pushed; when HEAD has diverged from it, or is on another branch and lacks commits the thread's branch has, HEAD goes to `<branch>-head` instead. Either way the turn end reports it as not pushed, with the reason. While a turn runs, this push also happens every 10 min;
-   - remove the worktree's `target/` (build output, often gigabytes; a worktree stays up to a day after its last turn). A follow-up turn rebuilds it, from the host's compiler cache when there is one;
    - send the turn end. It is retried until the coordinator accepts it.
 
 The `/start` request returns at once; cloning and launching happen in the background. A launch failure becomes a `launch-failed` turn end.
