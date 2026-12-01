@@ -149,6 +149,8 @@ Use a shell where you do not later run the real installers, or `unset WD_CLIENT_
 - The agent name is `local`. Its `claude` is the first one found on PATH. `init-local` never rewrites an initialised directory.
 
 ## Usage
+For worked examples from real sessions (handing off a fix, reviews, follow-ups, stuck threads), see [docs/examples.md](docs/examples.md).
+
 ### CLI
 `wd --help` lists the commands, and `wd <command> --help` (or `wd help <command>`) explains one with each of its options.
 

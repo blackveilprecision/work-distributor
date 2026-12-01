@@ -12,6 +12,7 @@ wd queues a thread (repo, ref, prompt), runs it on a host that has room, and pus
 - It returns `{id, position}` at once. Then go back to your own work.
 - Do not poll, loop or wait. There is no waiting tool, and `wd_status` is not needed to get a result.
 - Set `tag` to your own label so you can match reports to tasks. Set `requires` only when a host label is really needed.
+- A good prompt pins `ref` to a commit, spells out setup, makes the proof part of the task, and ends with "FINAL message is the report, under N chars: ...". Examples: docs/examples.md in the wd repo.
 
 ## Reports
 - When a turn ends or a thread reaches a final state, a report arrives by itself as a `<channel source="wd">` event
