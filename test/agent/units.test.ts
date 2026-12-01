@@ -332,6 +332,14 @@ test("cpu pressure reads the 'some' line of /proc/pressure/cpu, and nothing wher
   expect(cpuPressure(join(tmp(), "none"))).toBeUndefined();
 });
 
+test("cpu busy is the share of non-idle core time between two probes, and unknown on the first", async () => {
+  const { cpuBusyPct } = await import("../../src/agent/probe");
+  const core = (busy: number, idle: number) => ({ model: "", speed: 0, times: { user: busy, nice: 0, sys: 0, idle, irq: 0 } });
+  cpuBusyPct([core(0, 0), core(0, 0)]);   // whatever an earlier probe in this process left behind
+  expect(cpuBusyPct([core(100, 100), core(100, 100)])).toBe(50);
+  expect(cpuBusyPct([core(400, 100), core(100, 200)])).toBe(75);   // +300 busy, +100 idle
+});
+
 test("a unit's memory leaves out its file cache, and an ended unit's cgroup reads as 0", () => {
   const root = mkdtempSync(join(tmpdir(), "wd-cg-"));
   mkdirSync(join(root, "u"));

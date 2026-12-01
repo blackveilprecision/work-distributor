@@ -57,7 +57,7 @@ export function queueText(q: QueueView): string {
   for (const t of q.idle ?? []) out.push(`  ${[t.id, t.host ?? "-", t.tag ?? "-", `${t.turns} turn${t.turns === 1 ? "" : "s"}`, ago(t.since)].join("  ")}`);
   out.push("hosts");
   for (const h of q.hosts) {
-    out.push(`  ${[h.name, h.state, runs(h), cpu(h), `mem=${h.memAvailMb}/${h.memTotalMb}MB`, `disk=${h.diskFreePct}%`, h.reason ?? ""].join("  ").trimEnd()}`);
+    out.push(`  ${[h.name, h.state, runs(h), cpu(h), mem(h), `disk=${h.diskFreePct}%`, h.reason ?? ""].join("  ").trimEnd()}`);
     for (const t of h.threads) {
       out.push(`    ${[t.id, t.repo, t.tag ?? "-", t.caller, `turn ${t.turn}`, ago(t.startedAt), `cpu=${t.cpu}`, `mem=${t.memPeakMb}MB`, t.paused ? "paused" : ""].filter(Boolean).join("  ")}`);
       if (t.activity) out.push(`      ${t.activity.at ? `${ago(t.activity.at)} ago` : "earlier"}: ${t.activity.text}`);
@@ -67,9 +67,10 @@ export function queueText(q: QueueView): string {
 }
 
 const runs = (h: HostView) => `${h.running}${h.maxThreads === null ? "" : `/${h.maxThreads}`}`;
-// Load average of the host's cores, CPU pressure (% of time a task waited for a CPU) and turns paused for it;
-// speed is the agent's single-core benchmark.
-const cpu = (h: HostView) => `cpu=${h.load1.toFixed(1)}/${h.cores}${h.cpuPressure ? ` pressure=${Math.round(h.cpuPressure.avg10)}%` : ""}${h.cpuRequested ? ` requested=${h.cpuRequested}` : ""}${h.paused ? ` paused=${h.paused}` : ""}${h.cpuScore ? ` speed=${h.cpuScore}` : ""}`;
+// Cores requested by running turns (what placement counts), % of the cores busy, the load average, turns paused for
+// CPU pressure, and the agent's single-core benchmark. Pressure itself is in `wd hosts --json`.
+const cpu = (h: HostView) => `requested=${h.cpuRequested}/${h.cores}${h.cpuBusyPct !== null ? ` cpu=${h.cpuBusyPct}%` : ""} load=${h.load1.toFixed(1)}${h.paused ? ` paused=${h.paused}` : ""}${h.cpuScore ? ` speed=${h.cpuScore}` : ""}`;
+const mem = (h: HostView) => `mem=${h.memTotalMb - h.memAvailMb}/${h.memTotalMb}MB`;
 
 // The hook must never block the user's prompt: any failure prints nothing and exits 0.
 async function hook(cfg: Cfg, event: string, after?: string): Promise<void> {
@@ -199,14 +200,14 @@ const ackCmd = defineCommand({
 // ---- the fleet ----
 
 const hosts = defineCommand({
-  meta: { name: "hosts", description: "Every host: state, agent version, running/max threads, available/total memory, free disk, Claude accounts, why it is refused, and the repos whose doctor fails there." },
+  meta: { name: "hosts", description: "Every host: state, agent version, running/max threads, CPU cores requested by running turns, % of the CPU busy, used/total memory, free disk, Claude accounts, why it is refused, and the repos whose doctor fails there." },
   args: { repo: { type: "string", valueHint: "owner/name", description: "Also say per host why a new thread of this repo would not start there now, or eligible" },
     json: { type: "boolean", description: "Print the host views as JSON" }, ...caller },
   async run({ args }) {
     const all = (await call(cfgOf(args), "GET", `/hosts${args.repo ? qs({ repo: args.repo }) : ""}`)) as HostView[];
     if (args.json) return json(all);
     for (const h of all)
-      console.log([h.name, h.state, h.draining ? "draining" : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), `mem=${h.memAvailMb}/${h.memTotalMb}MB`, `disk=${h.diskFreePct}%`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
+      console.log([h.name, h.state, h.draining ? "draining" : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), `disk=${h.diskFreePct}%`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
         h.reason ?? "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
   },

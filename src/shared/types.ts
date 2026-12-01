@@ -54,6 +54,7 @@ export interface HostView {
   cores: number; memTotalMb: number; memAvailMb: number; diskFreePct: number;
   load1: number;               // 1-minute load average: every process on the host, wd's or not
   loadLimit: number;           // load1 above this stops new starts here (cores x floors.loadPerCore) when the host reports no cpuPressure
+  cpuBusyPct: number | null;   // % of the cores' time busy over the last heartbeat
   cpuPressure: { avg10: number; avg60: number } | null;   // Linux: % of time some task waited for a CPU; decides starts, pauses and resumes
   paused: number;              // turns paused here because the host is overloaded
   cpuRequested: number;        // cores requested by the turns here (paused ones too); a start needs its request to fit in cores
@@ -116,6 +117,7 @@ export interface Probe {
   os: "linux" | "darwin"; cores: number; memTotalMb: number; memAvailMb: number;
   diskFreePct: number;
   load1?: number; cpuScore?: number;   // absent from agents before 0.4.0
+  cpuBusyPct?: number;   // % of the cores' time busy over the last heartbeat; absent before 0.4.45 and on an agent's first probe
   cpuPressure?: { avg10: number; avg60: number };   // Linux only (/proc/pressure/cpu "some"); absent before 0.4.36
   claudeVersion: string | null; loginOk: boolean; loginError: string | null; loginExpiresAt: number | null;
   piVersion: string | null; piOk: boolean; piError: string | null;   // absent from agents before 0.4.8: all null
