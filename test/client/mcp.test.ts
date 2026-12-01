@@ -41,6 +41,8 @@ test("tools call the coordinator and return at once", async () => {
 
   await client.callTool({ name: "wd_send", arguments: { thread: "th1", text: "more" } });
   expect(coord.reqs.at(-1)).toMatchObject({ method: "POST", path: "/threads/th1/send", body: { text: "more" } });
+  await client.callTool({ name: "wd_send", arguments: { thread: "th1", text: "now", now: true } });
+  expect(coord.reqs.at(-1)!.body).toEqual({ text: "now", now: true });
   await client.callTool({ name: "wd_cancel", arguments: { thread: "th1" } });
   expect(coord.reqs.at(-1)!.path).toBe("/threads/th1/cancel");
   await client.callTool({ name: "wd_release", arguments: { thread: "th1" } });

@@ -22,6 +22,7 @@ wd queues a thread (repo, ref, prompt), runs it on a host that has room, and pus
 
 ## Thread states
 - `idle`: a turn finished; the worktree is kept. Continue with `wd_send`, or free it with `wd_release`.
+- A `wd_send` to a running thread waits for its turn to end. With `now: true` it stops that turn (and its background work) and starts at once in the same session: use it when the thread is going the wrong way or waits on something that will never finish.
 - `done`, `cancelled`: finished.
 - `lost`, `failed`, `stalled`: wd never retries. Read the reason, then decide whether to submit again. That is your call.
 - `wd_cancel` stops a thread. Release threads you no longer need; the branch stays pushed.

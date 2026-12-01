@@ -151,7 +151,9 @@ const priority = apiCmd("priority", "Give a thread priority: placed before threa
   { ...thread, off: { type: "boolean", description: "Take the priority away instead" } }, (a) => ["POST", `/threads/${a.id}/priority`, { priority: !a.off }]);
 
 const send = apiCmd("send", "Queue a follow-up turn on a running or idle thread. It resumes the same session in the same worktree on the same host, after the current turn ends. Prints {queued: n}.",
-  { ...thread, text: { type: "positional", required: true, valueHint: "text...", description: "The follow-up; several words are joined. `-` reads it from stdin" } }, async (a) => ["POST", `/threads/${a.id}/send`, { text: await words(a._) }]);
+  { ...thread, text: { type: "positional", required: true, valueHint: "text...", description: "The follow-up; several words are joined. `-` reads it from stdin" },
+    now: { type: "boolean", description: "Stop the running turn (and its background work) and start this follow-up at once" } },
+  async (a) => ["POST", `/threads/${a.id}/send`, { text: await words(a._), now: a.now || undefined }]);
 
 const cancel = apiCmd("cancel", "Stop a queued or running thread. It ends as cancelled, with a final report.",
   thread, (a) => ["POST", `/threads/${a.id}/cancel`]);
