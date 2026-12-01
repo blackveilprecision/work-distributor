@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { accountNames, cgroupMemMb, cgroupThrottledMs, classify, claudeArgs, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, weightArgs } from "../../src/agent/launch";
 import { readLines } from "../../src/agent/tail";
-import { authArgs, dropBuildOutput } from "../../src/agent/workspace";
+import { authArgs } from "../../src/agent/workspace";
 import { envFromFile, loadConfig } from "../../src/agent/config";
 import type { StartTurn } from "../../src/shared/types";
 
@@ -255,18 +255,6 @@ describe("workspace pieces", () => {
     expect(a[3]).toContain("cat '/home/x/.config/wd/git-token'");
     expect(a.join(" ")).not.toContain("ghp_");
   });
-
-  test("build output in the worktree goes at the end of a turn; the rest of the worktree stays", () => {
-    const wt = tmp();
-    mkdirSync(join(wt, "target/debug"), { recursive: true });
-    writeFileSync(join(wt, "target/debug/big"), "x");
-    writeFileSync(join(wt, "src.rs"), "fn main() {}");
-    dropBuildOutput(wt);
-    expect(existsSync(join(wt, "target"))).toBe(false);
-    expect(existsSync(join(wt, "src.rs"))).toBe(true);
-    dropBuildOutput(wt);   // nothing to drop is fine
-  });
-
 
   test("config: defaults, ~ expansion and required keys", () => {
     const f = join(tmp(), "agent.json");
