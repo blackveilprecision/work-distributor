@@ -51,8 +51,9 @@ export class Db {
   constructor(path: string, public now: () => number = Date.now) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.raw = new Database(path);
-    this.raw.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
+    this.raw.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=67108864;");
     // Cleanup deletes old events; incremental auto-vacuum gives their pages back to the disk. An older file switches with one VACUUM.
+    // journal_size_limit: a checkpointed WAL is cut back to 64 MB, instead of staying as big as its largest write (that VACUUM).
     if ((this.raw.query("PRAGMA auto_vacuum").get() as { auto_vacuum: number }).auto_vacuum !== 2) this.raw.exec("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;");
     this.raw.exec(SCHEMA);
     // Added after the first release: when each event batch arrived. Fails harmlessly once the column exists.
