@@ -457,14 +457,8 @@ describe("release, doctor, probe", () => {
 describe("orphan sweep", () => {
   beforeEach(async () => { h = await harness(); });
   const age = (p: string, hours = 25) => { const t = new Date(Date.now() - hours * 3600_000); utimesSync(p, t, t); };
-  const lease = (name: string, holder: string) => {
-    const dir = join(h.cfg.dataDir, "target/acme__app", name + ".lock");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "key"), holder);
-    return dir;
-  };
 
-  test("removes worktrees, turn dirs and leases of threads the coordinator no longer holds, and nothing else", async () => {
+  test("removes worktrees and turn dirs of threads the coordinator no longer holds, and nothing else", async () => {
     const D = h.cfg.dataDir, t = (thread: string, prompt: string) => h.turn({ thread, branch: `wd/${thread}`, prompt });
     for (const th of ["t1", "t2", "t4"]) { await h.call("/start", t(th, "COMMIT")); await endOf(th); }
     const t3 = t("t3", "SLEEP:60");
@@ -472,11 +466,8 @@ describe("orphan sweep", () => {
     const run = await until(() => [...h.agent.ctx.active.values()].find((a) => a.meta.s.thread === "t3" && a.running), 5000);
     const strayTurn = join(D, "turns/t6-1-1");
     mkdirSync(strayTurn, { recursive: true });                     // a turn dir of a vanished thread: no process, no marker
-    // Old shared target dirs: only one a running turn holds stays (t3's), whether its thread is listed or not.
-    const liveLease = lease("0", "t3-1-1"), orphanLease = lease("1", "t2-1-1"), idleLease = lease("2", "t1-1-1");
-    mkdirSync(join(D, "target/acme__app/3"), { recursive: true });
     for (const th of ["t1", "t2", "t3"]) for (const p of [join(D, "wt", th), join(D, "turns", `${th}-1-1`)]) age(p);
-    for (const p of [strayTurn, liveLease, orphanLease, idleLease]) age(p);   // t4 stays young
+    age(strayTurn);   // t4 stays young
 
     h.coord.live = null;                                           // the list cannot be fetched: nothing is touched
     expect(await sweepOrphans(h.agent.ctx)).toEqual([]);
@@ -484,11 +475,10 @@ describe("orphan sweep", () => {
 
     h.coord.live = ["t1"];
     const removed = await sweepOrphans(h.agent.ctx);
-    expect(removed.sort()).toEqual(["old target dir acme__app/1", "old target dir acme__app/2", "old target dir acme__app/3", "turn dir t2-1-1", "turn dir t6-1-1", "worktree t2"]);
+    expect(removed.sort()).toEqual(["turn dir t2-1-1", "turn dir t6-1-1", "worktree t2"]);
     expect(h.coord.reqs.filter((r) => r.path === "/agent/threads")).toHaveLength(3);   // start, then the two sweeps above
     for (const p of ["wt/t1", "turns/t1-1-1", "wt/t3", "turns/t3-1-1", "wt/t4", "turns/t4-1-1"]) expect(existsSync(join(D, p))).toBe(true);
-    for (const p of ["wt/t2", "wt/t2.base", "turns/t2-1-1", "turns/t6-1-1", "target/acme__app/1.lock", "target/acme__app/2.lock", "target/acme__app/3"]) expect(existsSync(join(D, p))).toBe(false);
-    expect(existsSync(liveLease)).toBe(true);
+    for (const p of ["wt/t2", "wt/t2.base", "turns/t2-1-1", "turns/t6-1-1"]) expect(existsSync(join(D, p))).toBe(false);
     expect(sh(join(D, "repos/acme__app.git"), "git", "worktree", "list")).not.toContain("wt/t2");
     expect(sh(join(D, "repos/acme__app.git"), "git", "worktree", "list")).toContain("wt/t1");
     expect(alive(run.meta.pid!)).toBe(true);                      // t3 is not in the list, but its turn is running

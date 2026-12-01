@@ -2,7 +2,7 @@
 // lost with its host, an agent that crashed mid-turn). The coordinator's list is the only authority: without it, nothing
 // is removed. A thread with a turn that may still run is never touched, and neither is anything younger than a day, which
 // also covers a start the coordinator has claimed but this agent has not been told about yet.
-import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentThreads } from "../shared/types";
 import { get } from "./config";
@@ -52,18 +52,6 @@ export async function sweepOrphans(ctx: Ctx): Promise<string[]> {
     if (!(await orphan(threadOf(n), join(turns, n)))) continue;   // busy() has ruled out a live process, ended marker or not
     rmSync(join(turns, n), { recursive: true, force: true });
     did(`turn dir ${n}`);
-  }
-  // The shared Rust target dirs of agents before 0.4.13 (<dataDir>/target/<repo>/<k>): each goes once no running turn
-  // holds its lease, whatever the coordinator says, since nothing leases them any more.
-  const targets = join(cfg.dataDir, "target");
-  for (const repo of ls(targets)) {
-    for (const n of new Set(ls(join(targets, repo)).map((n) => n.replace(/\.lock$/, "")))) {
-      const dir = join(targets, repo, n), keyFile = join(dir + ".lock", "key");
-      if (existsSync(keyFile) && (await busy(ctx, threadOf(readFileSync(keyFile, "utf8"))))) continue;
-      rmSync(dir, { recursive: true, force: true }); rmSync(dir + ".lock", { recursive: true, force: true });
-      did(`old target dir ${repo}/${n}`);
-    }
-    if (!ls(join(targets, repo)).length) rmSync(join(targets, repo), { recursive: true, force: true });
   }
   // A worktree being added would look half-made to prune, so it waits for the next sweep.
   const repos = join(cfg.dataDir, "repos");

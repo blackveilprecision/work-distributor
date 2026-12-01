@@ -11,7 +11,7 @@ import { dropBuildOutput, pushWork, type Pushed } from "./workspace";
 export interface Active {
   meta: TurnMeta; cpuMs: number; memPeakMb: number; running: boolean; stale: boolean; done: Promise<void>; paused?: boolean; throttledMs?: number;
 }
-export interface Ctx { cfg: AgentConfig; version: string; active: Map<string, Active>; preparing: Map<string, StartTurn>; closed: boolean }
+export interface Ctx { cfg: AgentConfig; active: Map<string, Active>; preparing: Map<string, StartTurn>; closed: boolean }
 
 const CHUNK = 1 << 20, BUDGET = 8 << 20, KEEP = 8000, MAX_BATCH_LINES = 500, MAX_BATCH_BYTES = 1 << 20;
 export interface Line { at: number; text: string; result?: string }
@@ -99,6 +99,18 @@ function parseResult(raw: string): TurnEnd["result"] {
   } catch { return null; }
 }
 
+// Delivered until the coordinator answers; any 4xx (a 409 stale epoch included) means it will never take it. False when
+// the agent closed or the tries ran out first.
+export async function deliverTurnEnd(ctx: Ctx, te: TurnEnd, tries = Infinity): Promise<boolean> {
+  for (let wait = ctx.cfg.tailMs, i = 0; i < tries; wait = Math.min(wait * 2, 30_000), i++) {
+    if (ctx.closed) return false;
+    const r = await post(ctx.cfg, "/agent/turn-end", te);
+    if (r.status >= 200 && r.status < 500) return true;
+    await sleep(wait);
+  }
+  return false;
+}
+
 export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
   const { cfg } = ctx, { meta } = a, { dir, s } = meta;
   const out = join(dir, "out.jsonl"), offset = { v: num(join(dir, "offset")) };
@@ -144,14 +156,7 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
       const te: TurnEnd = { host: cfg.name, thread: s.thread, epoch: s.epoch, turn: s.turn, exitCode: end.exitCode, kind, stderrTail: lastChars(err), result, head: w.head, pushed: w.pushed, pushError: w.pushError, memPeakMb: Math.round(a.memPeakMb) };
       writeFileSync(sentFile, JSON.stringify(te));   // a restart resends this instead of pushing again
     }
-    const te = JSON.parse(readFileSync(sentFile, "utf8"));
-    // Delivered until acknowledged. Any 4xx (a 409 stale epoch included) means the coordinator will never take it.
-    for (let wait = cfg.tailMs; ; wait = Math.min(wait * 2, 30_000)) {
-      if (ctx.closed) return;
-      const r = await post(cfg, "/agent/turn-end", te);
-      if (r.status >= 200 && r.status < 500) break;
-      await sleep(wait);
-    }
+    if (!(await deliverTurnEnd(ctx, JSON.parse(readFileSync(sentFile, "utf8"))))) return;
   }
   writeFileSync(join(dir, "ended"), String(Date.now()));
   dropBuildOutput(meta.wt);

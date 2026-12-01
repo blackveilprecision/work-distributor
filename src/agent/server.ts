@@ -2,14 +2,13 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DoctorRequest, DoctorResult, Heartbeat, HeartbeatReply, Release, StartTurn, StopTurn, TurnEnd, UnitStatus } from "../shared/types";
-import { type AgentConfig, lastChars, loginPath, post, run, sleep } from "./config";
+import { type AgentConfig, lastChars, loginPath, post, run } from "./config";
 import { accountNames, launch, readMeta, stopTurn, turnDir, turnKey, weightArgs } from "./launch";
 import { probe } from "./probe";
 import { SWEEP_EVERY_MS, sweepOrphans } from "./sweep";
-import { type Active, type Ctx, tailTurn } from "./tail";
+import { type Active, type Ctx, deliverTurnEnd, tailTurn } from "./tail";
 import { ensureMirror, git, prepareWorktree, releaseWorktree, wtPath } from "./workspace";
 
-export { VERSION } from "../shared/version";
 import { replaceBinary, wantUpdate } from "./update";
 import { VERSION } from "../shared/version";
 
@@ -47,11 +46,7 @@ async function start(ctx: Ctx, s: StartTurn): Promise<void> {
 
 async function failStart(ctx: Ctx, s: StartTurn, msg: string) {
   const te: TurnEnd = { host: ctx.cfg.name, thread: s.thread, epoch: s.epoch, turn: s.turn, exitCode: null, kind: "launch-failed", stderrTail: lastChars(msg), result: null, head: null, pushed: false, pushError: null, memPeakMb: 0 };
-  for (let wait = ctx.cfg.tailMs, i = 0; i < 40 && !ctx.closed; wait = Math.min(wait * 2, 30_000), i++) {
-    const r = await post(ctx.cfg, "/agent/turn-end", te);
-    if (r.status >= 200 && r.status < 500) return;
-    await sleep(wait);
-  }
+  await deliverTurnEnd(ctx, te, 40);
 }
 
 // Stopped by the coordinator or a heartbeat: its epoch is dead, so nothing of this turn may be committed, pushed or
@@ -91,7 +86,7 @@ async function doctor(cfg: AgentConfig, r: DoctorRequest): Promise<DoctorResult>
 async function beat(ctx: Ctx) {
   const { cfg } = ctx;
   const p = await probe(cfg).catch((e) => ({
-    os: process.platform === "linux" ? "linux" : "darwin", cores: 0, memTotalMb: 0, memAvailMb: 0, diskFreePct: 0, diskFreeGb: 0,
+    os: process.platform === "linux" ? "linux" : "darwin", cores: 0, memTotalMb: 0, memAvailMb: 0, diskFreePct: 0,
     claudeVersion: null, loginOk: false, loginError: null, loginExpiresAt: null, problems: [`probe failed: ${(e as Error).message}`],
   } as const));
   const units: UnitStatus[] = [...ctx.active.values()].map((a) => ({ thread: a.meta.s.thread, epoch: a.meta.s.epoch, turn: a.meta.s.turn, running: a.running, cpuMs: Math.round(a.cpuMs), memPeakMb: Math.round(a.memPeakMb), paused: !!a.paused, throttledMs: Math.round(a.throttledMs ?? 0) }));
@@ -121,7 +116,7 @@ let updating: Promise<void> | null = null;
 export async function startAgent(cfg: AgentConfig) {
   mkdirSync(cfg.dataDir, { recursive: true });
   cfg.path ??= await loginPath();
-  const ctx: Ctx = { cfg, version: VERSION, active: new Map(), preparing: new Map(), closed: false };
+  const ctx: Ctx = { cfg, active: new Map(), preparing: new Map(), closed: false };
   // Resume tailing every turn that never wrote `ended`: its process may well have kept running while we were down.
   const turns = join(cfg.dataDir, "turns");
   if (existsSync(turns)) for (const n of readdirSync(turns)) {
@@ -156,20 +151,15 @@ export async function startAgent(cfg: AgentConfig) {
     },
   });
 
-  void (async () => {
+  // Each runs again a while after its last run ends. The timers are unref'd so a stopped agent exits at once, not after a sleep.
+  const every = (label: string, ms: number, fn: () => Promise<unknown>) => void (async () => {
     while (!ctx.closed) {
-      await beat(ctx).catch((e) => console.error("heartbeat:", e));
-      await new Promise<void>((r) => setTimeout(r, cfg.heartbeatSec * 1000).unref());   // unref'd so a stopped agent exits at once, not after the sleep
+      await fn().catch((e) => console.error(`${label}:`, e));
+      await new Promise<void>((r) => setTimeout(r, ms).unref());
     }
   })();
-
-  // The first sweep waits for the turns above to be tailed again; the timer is unref'd so it never holds a stopped agent up.
-  void (async () => {
-    while (!ctx.closed) {
-      await sweepOrphans(ctx).catch((e) => console.error("orphan sweep:", e));
-      await new Promise<void>((r) => setTimeout(r, SWEEP_EVERY_MS).unref());
-    }
-  })();
+  every("heartbeat", cfg.heartbeatSec * 1000, () => beat(ctx));
+  every("orphan sweep", SWEEP_EVERY_MS, () => sweepOrphans(ctx));   // the first sweep waits for the turns above to be tailed again
 
   // Closing leaves turns running: they are detached on purpose, and the next agent picks their tails up.
   return { port: server.port, ctx, close: async () => { ctx.closed = true; await server.stop(true); } };

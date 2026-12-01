@@ -1,10 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { hostViews } from "../../src/coord/api";
 import { harness, hb, ready, submit, turnEnd, type H } from "./helpers";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { Db } from "../../src/coord/db";
 
 const state = (h: ReturnType<typeof harness>, id: string) => h.db.thread(id)!.state;
 
@@ -915,15 +911,3 @@ describe("review fixes", () => {
   });
 });
 
-test("peaks recorded with file cache are cleared once, on the first open after the upgrade", () => {
-  const path = join(mkdtempSync(join(tmpdir(), "wd-db-")), "wd.sqlite");
-  const a = new Db(path);
-  a.run("DELETE FROM meta WHERE k='peaks_without_cache'");
-  a.run("INSERT INTO turns(thread,n,epoch,host,started,ended,mem_peak) VALUES('t',1,1,'h',1,2,9000)");
-  a.raw.close();
-  const b = new Db(path);
-  expect(b.get<{ p: number }>("SELECT mem_peak p FROM turns")!.p).toBe(0);
-  b.run("UPDATE turns SET mem_peak=700");
-  b.raw.close();
-  expect(new Db(path).get<{ p: number }>("SELECT mem_peak p FROM turns")!.p).toBe(700);
-});

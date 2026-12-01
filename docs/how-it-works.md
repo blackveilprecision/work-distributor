@@ -130,7 +130,7 @@ Reports stay until acknowledged. There are four ways to get them:
 
 ## Cleanup
 - **Release:** `release`, an expired TTL, or a final thread 24 h old makes the agent remove the worktree and its tmp dir. The branch on origin stays. A `release` writes no report: the caller asked for it. A TTL expiry does write a `final` one.
-- **Orphan sweep:** at start and every 6 h, each agent asks the coordinator which threads are still live. It then removes worktrees and turn dirs that belong to no live thread, are more than 24 h old and have no running process. It also removes the shared Rust target dirs of agents before 0.4.13 (`<dataDir>/target`) once no running turn uses them. If the coordinator can't be reached, the sweep does nothing.
+- **Orphan sweep:** at start and every 6 h, each agent asks the coordinator which threads are still live. It then removes worktrees and turn dirs that belong to no live thread, are more than 24 h old and have no running process. If the coordinator can't be reached, the sweep does nothing.
 
 ## Host checks
 Every heartbeat (15 s) carries the agent's probe:

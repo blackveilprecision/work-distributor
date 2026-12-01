@@ -57,7 +57,7 @@ export function hb(host: string, o: { os?: "linux" | "darwin"; memAvailMb?: numb
   pressure?: { avg10: number; avg60: number } } = {}): Heartbeat {
   return {
     host, agentVersion: "t", labels: o.labels, maxThreads: o.maxThreads, accounts: o.accounts, units: o.units ?? [],
-    probe: { os: o.os ?? "linux", cores: o.cores ?? 8, load1: o.load1 ?? 0, cpuScore: o.cpuScore, cpuPressure: o.pressure, memTotalMb: 32768, memAvailMb: o.memAvailMb ?? 16000, diskFreePct: o.diskFreePct ?? 50, diskFreeGb: 100,
+    probe: { os: o.os ?? "linux", cores: o.cores ?? 8, load1: o.load1 ?? 0, cpuScore: o.cpuScore, cpuPressure: o.pressure, memTotalMb: 32768, memAvailMb: o.memAvailMb ?? 16000, diskFreePct: o.diskFreePct ?? 50,
       claudeVersion: "2.0", loginOk: o.loginOk ?? true, loginError: null, loginExpiresAt: null,
       piVersion: o.piOk ? "1.6.1" : null, piOk: o.piOk ?? false, piError: null, problems: o.problems ?? [] },
   };

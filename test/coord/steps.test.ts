@@ -1,10 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { hostViews, makeHandler } from "../../src/coord/api";
-import { Db } from "../../src/coord/db";
 import { summarize } from "../../src/coord/steps";
 import { queueText, stepLines } from "../../src/cli/main";
 import { harness, ready, submit, turnEnd } from "./helpers";
@@ -103,17 +98,5 @@ describe("steps of a turn", () => {
     expect((await get("?n=4")).steps.map((s: any) => s.text)[0]).toBe("The workflow is running.");
     h.sched.onTurnEnd(turnEnd("a", id, 1, 1, { kind: "timeout", result: null }));
     expect(h.db.thread(id)!.reason).toBe("cap: runtime limit reached; last steps: The workflow is running. | ▸ Build: build: Lanes #9 | ↳ task completed: cargo test | ▸ Proof: proof: Lanes #9");
-  });
-
-  test("a database from before the events.at column gets it on open; its old rows have no time", () => {
-    const dir = mkdtempSync(join(tmpdir(), "wd-db-")), file = join(dir, "wd.sqlite");
-    try {
-      const old = new Database(file);
-      old.exec(`CREATE TABLE events(thread TEXT, turn INTEGER, "offset" INTEGER, next_offset INTEGER, line TEXT, PRIMARY KEY(thread, turn, "offset"))`);
-      old.close();
-      const db = new Db(file);
-      expect(db.all<{ name: string }>("PRAGMA table_info(events)").map((c) => c.name)).toContain("at");
-      new Db(file);   // a second open is fine
-    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
