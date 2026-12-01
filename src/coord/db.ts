@@ -52,6 +52,8 @@ export class Db {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.raw = new Database(path);
     this.raw.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;");
+    // Cleanup deletes old events; incremental auto-vacuum gives their pages back to the disk. An older file switches with one VACUUM.
+    if ((this.raw.query("PRAGMA auto_vacuum").get() as { auto_vacuum: number }).auto_vacuum !== 2) this.raw.exec("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;");
     this.raw.exec(SCHEMA);
     // Added after the first release: when each event batch arrived. Fails harmlessly once the column exists.
     try { this.raw.exec("ALTER TABLE events ADD COLUMN at INTEGER"); } catch {}

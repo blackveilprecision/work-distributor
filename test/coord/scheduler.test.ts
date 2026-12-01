@@ -756,6 +756,21 @@ describe("sends and cleanup", () => {
     expect(h.reports.pending("orch:x")).toHaveLength(2);
   });
 
+  test("events of a thread that ended over 3 days ago are deleted; a running thread's stay", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const ev = (id: string) => { const line = JSON.stringify({ type: "assistant" }); h.sched.onEvents({ host: "a", thread: id, epoch: 1, turn: 1, offset: 0, lines: [line], nextOffset: line.length + 1 }); };
+    const old = submit(h);
+    await h.sched.tick(); ev(old);
+    await h.sched.cancel(old);
+    h.advance(3 * 86_400_000 + 60_000); h.sched.onHeartbeat(hb("a"));
+    const live = submit(h);
+    await h.sched.tick(); ev(live);
+    await h.sched.tick();
+    expect(h.db.all<{ thread: string }>("SELECT thread FROM events").map((e) => e.thread)).toEqual([live]);
+    expect(h.db.get<{ auto_vacuum: number }>("PRAGMA auto_vacuum")!.auto_vacuum).toBe(2);
+  });
+
   test("release: idle thread becomes done without a report (the caller asked) and the agent frees the worktree; failures retry", async () => {
     const h = harness();
     await ready(h, ["a"]);
