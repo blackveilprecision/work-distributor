@@ -115,7 +115,7 @@ Other follow-ups from the same sessions:
 - "I read the fix diff and it's good; no re-review needed. One step left before merge: ..."
 
 A follow-up resumes the same session, so the worker still has its earlier context. Don't repeat the first prompt; say
-what changed and what to do now. If you send while a turn is running, the follow-up waits for that turn to end.
+what changed and what to do now. If you send while a turn is running, the follow-up waits for that turn to end. To redirect a thread that is going the wrong way, or one waiting on a hung command, send with `"now": true` (`wd send --now`): wd stops the turn and starts the follow-up at once in the same session.
 
 Then ack the report: `wd_ack {"id": <id>}`, or `wd ack <id>`.
 

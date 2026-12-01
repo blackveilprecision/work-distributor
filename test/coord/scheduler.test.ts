@@ -752,6 +752,27 @@ describe("sends and cleanup", () => {
     expect(h.reports.pending("orch:x")).toHaveLength(2);
   });
 
+  test("send now: the running turn is stopped, the thread stays idle and the follow-up starts at once with resume", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const id = submit(h), idle = submit(h);
+    await h.sched.tick();
+    h.sched.onTurnEnd(turnEnd("a", idle, 1, 1));
+    expect(h.sched.send(id, "stop, do this", true)).toEqual({ queued: 1 });
+    expect(h.agent.stopped).toEqual([{ host: "a", b: { thread: id, epoch: 1 } }]);
+    expect(state(h, id)).toBe("idle");
+    expect(h.sched.onTurnEnd(turnEnd("a", id, 1, 1))).toBe(true);   // the stopped turn's end is stale
+    expect(h.reports.pending("orch:x")).toHaveLength(1);              // only idle's turn report
+    h.sched.send(idle, "more", true);                                // not running: an ordinary follow-up
+    expect(h.agent.stopped).toHaveLength(1);
+    await h.sched.tick();
+    const next = h.agent.started.filter((s) => s.b.thread === id);
+    expect(next).toHaveLength(2);
+    expect(next[1].b).toMatchObject({ epoch: 3, turn: 2, resume: true });
+    expect(next[1].b.prompt).toContain("stop, do this");
+    expect(h.agent.started.filter((s) => s.b.thread === idle)[1].b.prompt).toBe("more");
+  });
+
   test("events of a thread that ended over 3 days ago are deleted; a running thread's stay", async () => {
     const h = harness();
     await ready(h, ["a"]);

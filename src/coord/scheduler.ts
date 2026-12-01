@@ -100,11 +100,19 @@ export class Scheduler {
     return t;
   }
 
-  send(id: string, text: string) {
+  // now: stop a running turn (background work included) so this follow-up starts at once, resuming the same session.
+  // The stopped turn pushes nothing; its commits go out when the follow-up's turn ends.
+  send(id: string, text: string, now = false) {
     const t = this.get(id);
     if (!text) throw new HttpError(400, "text is required");
     if (!["queued", "running", "idle"].includes(t.state)) throw new HttpError(409, `cannot send to a ${t.state} thread`);
+    const interrupt = now && t.state === "running";
+    if (interrupt) text = `(The caller stopped your previous turn, and any background work it had running, to send this.)\n\n${text}`;
     this.db.run("INSERT INTO sends(thread,text,created) VALUES(?,?,?)", id, text, this.now());
+    if (interrupt) {
+      void this.kill(t, "interrupted");   // the epoch moves on at once; the agent's stop is best effort, like cancel's
+      this.db.setThread(id, { state: "idle", idle_at: this.now(), reason: "interrupted by caller" });
+    }
     return { queued: this.db.get<{ c: number }>("SELECT COUNT(*) c FROM sends WHERE thread=?", id)!.c };
   }
 

@@ -12,7 +12,7 @@ export const TOOLS = [
     repo: str, prompt: str, ref: str, model: str, effort: { enum: [...EFFORTS] }, branch: str, tag: str, requires: { type: "array", items: str },
     runner: { enum: ["claude", "pi"] }, billing: { enum: ["api", "session"] }, size: { enum: ["small", "heavy"] }, priority: { type: "boolean" }, ttlHours: { type: "number" },
   }, ["repo", "prompt"]),
-  tool("wd_send", "Queue a follow-up turn on an existing thread.", { thread: str, text: str }, ["thread", "text"]),
+  tool("wd_send", "Queue a follow-up turn on an existing thread; it starts when the current turn ends. now: stop the running turn (and its background work) and start this follow-up at once, in the same session.", { thread: str, text: str, now: { type: "boolean" } }, ["thread", "text"]),
   tool("wd_cancel", "Cancel a thread.", { thread: str }, ["thread"]),
   tool("wd_release", "Free a thread's worktree (the branch stays pushed).", { thread: str }, ["thread"]),
   tool("wd_status", "State of one thread, or a one-line summary of this caller's newest 50 threads when no thread is given. Not needed to get results. full: the whole last message, which reports cut at 16000 chars.", { thread: str, full: { type: "boolean" } }),
@@ -36,7 +36,7 @@ export function toolRoute(name: string, a: any, caller: string): Route {
   const c = `?caller=${encodeURIComponent(caller)}`;
   switch (name) {
     case "wd_submit": return { method: "POST", path: "/threads", body: { ...a, caller } };
-    case "wd_send": return { method: "POST", path: `/threads/${id(a.thread)}/send`, body: { text: a.text } };
+    case "wd_send": return { method: "POST", path: `/threads/${id(a.thread)}/send`, body: { text: a.text, now: a.now === true || undefined } };
     case "wd_cancel": return { method: "POST", path: `/threads/${id(a.thread)}/cancel` };
     case "wd_release": return { method: "POST", path: `/threads/${id(a.thread)}/release` };
     case "wd_status": return a.thread ? { method: "GET", path: `/threads/${id(a.thread)}${a.full ? "?full=1" : ""}` } : { method: "GET", path: `/threads${c}`, shape: compact };
