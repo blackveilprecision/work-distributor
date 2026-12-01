@@ -120,12 +120,21 @@ export async function probe(cfg: AgentConfig, waitMs = CHECK_WAIT_MS): Promise<P
     if (!existsSync("/sys/fs/cgroup/cgroup.controllers")) problems.push("cgroup v2 not available");
   }
   return {
-    os, cores: cpus().length, cpuPressure: os === "linux" ? cpuPressure() : undefined, memTotalMb: Math.round(totalmem() / 1048576), memAvailMb: await memAvailMb(),
+    os, cores: cpus().length, cpuBusyPct: cpuBusyPct(), cpuPressure: os === "linux" ? cpuPressure() : undefined, memTotalMb: Math.round(totalmem() / 1048576), memAvailMb: await memAvailMb(),
     load1: Math.round(loadavg()[0] * 100) / 100, cpuScore: speed(join(cfg.dataDir, "speed")),
     diskFreePct, claudeVersion,
     loginOk: !!lg?.ok && !!claudeVersion, loginError, loginExpiresAt: lg?.expires ?? null,
     piVersion: pg?.version ?? null, piOk: !!pg?.ok, piError: pg && !pg.ok ? pg.error : null, problems,
   };
+}
+
+// % of all cores' time spent busy since the previous probe (one heartbeat); undefined on the first probe.
+let lastTicks: { busy: number; total: number } | undefined;
+export function cpuBusyPct(list = cpus()): number | undefined {
+  const t = list.reduce((s, c) => { const total = Object.values(c.times).reduce((a, b) => a + b, 0); return { busy: s.busy + total - c.times.idle, total: s.total + total }; }, { busy: 0, total: 0 });
+  const prev = lastTicks;
+  lastTicks = t;
+  return prev && t.total > prev.total ? Math.round(((t.busy - prev.busy) / (t.total - prev.total)) * 100) : undefined;
 }
 
 // "some avg10=12.34 avg60=5.67 ...": the share of time at least one task waited for a CPU. Unlike the load average it

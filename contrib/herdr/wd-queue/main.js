@@ -122,20 +122,20 @@ export default class WdQueue extends View {
     const key = `h:${h.name}`, open = this.open.has(key), full = h.maxThreads != null && h.running >= h.maxThreads, ok = h.state === "ok";
     // placement: with CPU pressure (Linux), new starts wait while it is 40% or more; otherwise above the load limit
     const busy = h.load1 ?? 0, limit = h.loadLimit ?? +(h.cores * 1.5).toFixed(1), cp = h.cpuPressure, hot = cp ? cp.avg10 >= 40 : busy > limit;
-    const cpuText = cp ? `cpu ${Math.round(cp.avg10)}%${h.paused ? ` · ${h.paused} paused` : ""}` : `load ${busy.toFixed(1)}/${limit}`;
+    const cpuText = `${h.cpuRequested ?? 0}/${h.cores} req${h.cpuBusyPct != null ? ` · cpu ${h.cpuBusyPct}%` : cp ? "" : ` · load ${busy.toFixed(1)}/${limit}`}${h.paused ? ` · ${h.paused} paused` : ""}`;
     const dot = !ok ? (h.state === "asleep" ? t.idle : t.blocked) : h.running ? t.working : t.dim;
     const repos = Object.entries(h.repos ?? {});
     return v_flex().id(`h-${h.name}`).rounded(6).when(open, (el) => el.bg(t.raised).pb(4))
       .child(h_flex().id(`hh-${h.name}`).h(28).px(8).gap(8).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.toggle(key, cx))
-        .tooltip(ok ? `${cp ? `CPU pressure ${cp.avg10}% (10 s), ${cp.avg60}% (1 min): tasks waiting for a CPU · ${h.paused ?? 0} turns paused for it · ${h.cpuRequested ?? 0} of ${h.cores} cores requested · load ${busy.toFixed(1)} on ${h.cores} cores` : `load ${busy.toFixed(1)}, new starts stop above ${limit} (${h.cores} cores)`} · RAM ${gb(h.memAvailMb)} free of ${gb(h.memTotalMb)} · disk ${h.diskFreePct}% free · click for details` : h.reason ?? h.state)
+        .tooltip(ok ? `${h.cpuRequested ?? 0} of ${h.cores} cores requested by running turns (new turns start only where their request fits)${h.cpuBusyPct != null ? ` · CPU ${h.cpuBusyPct}% busy` : ""} · ${cp ? `CPU pressure ${cp.avg10}% (10 s), ${cp.avg60}% (1 min): tasks waiting for a CPU · ${h.paused ?? 0} turns paused for it · load ${busy.toFixed(1)} on ${h.cores} cores` : `load ${busy.toFixed(1)}, new starts stop above ${limit} (${h.cores} cores)`} · RAM ${gb(h.memTotalMb - h.memAvailMb)} used of ${gb(h.memTotalMb)} · disk ${h.diskFreePct}% free · click for details` : h.reason ?? h.state)
         .child(div().size(7).flex_none().rounded(4).bg(dot))
         .child(div().text_color(t.foreground).when(open, (el) => el.font_medium()).child(h.name))
         .child(div().text_size(11).text_color(full ? t.blocked : t.muted).child(h.maxThreads == null ? `${h.running}` : `${h.running}/${h.maxThreads}`))
         .child(div().flex_1())
         .when(ok, (el) => el
           .child(div().flex_none().text_size(11).text_color(hot || h.paused ? t.blocked : t.dim).child(cpuText))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(`${gb(h.memAvailMb)}/${gbWhole(h.memTotalMb)}`))
+          .child(div().flex_none().text_size(11).text_color(t.dim).child(`${gb(h.memTotalMb - h.memAvailMb)}/${gbWhole(h.memTotalMb)}`))
           .child(div().flex_none().text_size(11).text_color(h.diskFreePct < 20 ? t.blocked : t.dim).child(`${Math.round(h.diskFreePct)}%`)))
         .when(!ok, (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child(h.state))))
       .when(open, (el) => el
