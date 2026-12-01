@@ -341,6 +341,11 @@ const host = defineCommand({
         console.log(`${h.name}\t${h.draining ? "draining" : "placing"}\trun=${h.running}`);
       },
     }),
+    rm: defineCommand({
+      meta: { name: "rm", description: "Unregister a host with no running threads (drain it first). Its agent keeps running until you stop its wd-agent service or wd.agent LaunchAgent; its heartbeats are refused." },
+      args: { name: { type: "positional", required: true, valueHint: "host", description: "Host name, as wd hosts lists it" }, ...caller },
+      async run({ args }) { json(await call(cfgOf(args), "DELETE", `/hosts/${encodeURIComponent(args.name)}`)); },
+    }),
   },
 });
 

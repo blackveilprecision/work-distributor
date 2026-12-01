@@ -97,7 +97,7 @@ li() { r=$("$S" -lic "$FIX $1" </dev/null 2>/dev/null | tail -1); [ -n "$r" ] &&
 `;
 // Workers get the target's login PATH (cargo, bun, ...); the services bind to its tailnet address. claude and pi may be on PATH only in an
 // interactive shell (~/.bashrc adds linuxbrew), so that is tried too; tail keeps its answer and drops what rc files print.
-// Each answer is one line, empty when not found: a missing line (no pi on dev2) shifted the tailnet address out of reach.
+// Each answer is one line, empty when not found: a missing line (a host without pi) shifted the tailnet address out of reach.
 async function facts(t: Target): Promise<Facts> {
   const [uname, home, loginPath, claude, pi, ip] = (await t.sh("bash -s", PROBE_PRELUDE +
     `uname -sm; echo $HOME; lp 'echo $PATH'; lp 'command -v claude' || li 'command -v claude' || echo; lp 'command -v pi' || li 'command -v pi' || echo; lp 'tailscale ip -4 || /Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4' 2>/dev/null | head -1\n`,

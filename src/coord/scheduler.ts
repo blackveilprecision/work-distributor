@@ -333,7 +333,7 @@ export class Scheduler {
     const floor = size === "heavy" && rows.length >= HEAVY_SEEN ? DEFAULT_MB.small : DEFAULT_MB[size];
     // CPU as Kubernetes requests and limits, in half cores. The request (what a host reserves) is the p90 of each turn's
     // average use: an agent turn mostly waits on the model, so its builds' bursts are short, and a request sized for
-    // them would leave hosts idle (rust-cam-workbench: about 1 core on average, 5 at its busiest). The quota is the p90
+    // them would leave hosts idle (a Rust workspace measured: about 1 core on average, 5 at its busiest). The quota is the p90
     // of each turn's busiest heartbeat interval; a turn the quota held back for over a tenth of its run needed more than
     // it got, so its peak counts half again, which is how a quota grows (the CPU twin of an out-of-memory kill raising
     // the memory estimate). Pressure pausing covers bursts that land together.

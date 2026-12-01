@@ -31,7 +31,7 @@ States: `queued → running → idle → done`, with side exits `failed`, `lost`
 ## Placement
 The scheduler ticks every `tickMs` (default 5 s). It considers queued threads with priority threads first, then oldest first. A host qualifies when all of these hold:
 - its state is `ok`;
-- it has every label the thread `requires` (a host's own name counts as a label, so `requires: ["bazzite"]` pins a thread to bazzite);
+- it has every label the thread `requires` (a host's own name counts as a label, so `requires: ["gpu-box"]` pins a thread to gpu-box);
 - the repo's `doctor` command passed on it. The coordinator asks the agent to run the doctor when the host first appears, again after 24 h, and after 10 min if it failed. The doctor runs with the same PATH as the turns (see Running a turn);
 - if it sets `maxThreads` (an optional cap; there is none by default), its running turns are fewer;
 - its free disk is at least `floors.diskFreePct` (default 15%);
@@ -152,7 +152,7 @@ All routes take `authorization: Bearer <token>`.
   - `GET /queue`: across all callers, the queued threads in placement order (with the start of each prompt) and pending follow-ups (with their text), each with why it waits; idle threads with their last message; and every host with its running threads, each one's latest step (`activity`), and for every repo why a new thread of it could not start there (`repos`, `null` when it could) (`QueueView` in `types.ts`);
   - `GET /threads/:id/steps?n=&turn=&after=`: a turn's recent steps, summarised from its stored events (`Steps`); pass the returned `next` as `after` for only newer ones (`wd tail`);
   - `GET /repos`, `PUT /repos/:id`, `DELETE /repos/:id`: repos registered at runtime (see below). The id may contain `/`; the CLI URL-encodes it (`acme%2Fshop`);
-  - `PUT /hosts/:name`, `DELETE /hosts/:name`: hosts registered at runtime (see below);
+  - `PUT /hosts/:name`, `DELETE /hosts/:name` (`wd host rm <host>`): hosts registered at runtime (see below);
   - `PUT /hosts/:name/drain`, `DELETE /hosts/:name/drain` (`wd host drain <host> [--undo]`): a drained host starts no new turn, follow-ups included, and keeps its running ones, so it can be rebooted once `wd hosts` shows `run=0`. The flag is kept in the database until undone.
 - **Agent routes** use the host's token:
   - `POST /agent/heartbeat`, `POST /agent/events`, `POST /agent/turn-end`;
