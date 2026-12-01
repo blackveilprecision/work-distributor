@@ -103,7 +103,10 @@ export async function pushWork(cfg: AgentConfig, thread: string, branch: string,
   const onBranch = (await git(cfg, wt, ["symbolic-ref", "-q", "HEAD"])).out === `refs/heads/${branch}`;
   const local = await ref(`refs/heads/${branch}`), last = await ref(`refs/remotes/origin/${branch}`);
   if ((await within(last, head)) && (onBranch || (await within(local, head)))) {
-    const p = await git(cfg, wt, ["push", "origin", `HEAD:refs/heads/${branch}`], true);
+    // A push can land and still fail on the way back (a TLS error as the connection closes), or fail on a blip; two
+    // more tries cover both, and one that already landed comes back up to date.
+    let p = await git(cfg, wt, ["push", "origin", `HEAD:refs/heads/${branch}`], true);
+    for (let i = 0; i < 2 && !p.ok; i++) { await Bun.sleep(5000); p = await git(cfg, wt, ["push", "origin", `HEAD:refs/heads/${branch}`], true); }
     return { head, pushed: p.ok, pushError: p.ok ? null : p.err.slice(-1000) };
   }
   if (last && (await within(head, last))) return { head, pushed: false, pushError: `origin's ${branch} is ahead of HEAD; nothing pushed` };

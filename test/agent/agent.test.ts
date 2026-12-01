@@ -106,6 +106,16 @@ describe("a turn", () => {
     expect(h.originHead("wd/t1-head")).toBe(second.head!);
   });
 
+  test("a push that fails once is tried again", async () => {
+    // The first push is refused by a hook that then removes itself, like a connection that dropped once.
+    const hook = join(h.origin, "hooks", "pre-receive");
+    writeFileSync(hook, `#!/bin/sh\nrm -f "${hook}"\nexit 1\n`, { mode: 0o755 });
+    await h.call("/start", h.turn({ prompt: "COMMIT first" }));
+    const end = await endOf();
+    expect(end).toMatchObject({ pushed: true, pushError: null });
+    expect(h.originHead("wd/t1")).toBe(end.head!);
+  }, 30000);
+
   test("a push never rewinds the branch: origin ahead of HEAD (a commit pushed from elsewhere) is left alone", async () => {
     const sessionId = crypto.randomUUID();
     await h.call("/start", h.turn({ sessionId, prompt: "COMMIT first" }));
