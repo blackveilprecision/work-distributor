@@ -301,7 +301,7 @@ describe("placement", () => {
     await h.sched.tick();
     expect([state(h, t1), state(h, t2)]).toEqual(["running", "queued"]);
     const unit = (memPeakMb: number) => [{ thread: t1, epoch: 1, turn: 1, running: true, cpuMs: memPeakMb, memPeakMb }];
-    h.advance(30 * 60_000); h.sched.onHeartbeat(hb("a", { memAvailMb: 5000, units: unit(500) }));
+    h.advance(10 * 60_000); h.sched.onHeartbeat(hb("a", { memAvailMb: 5000, units: unit(500) }));
     await h.sched.tick();
     expect(state(h, t2)).toBe("queued");             // 5000 - (2048-500) - 2048 < 2048: t1 may still grow into its estimate
     h.sched.onHeartbeat(hb("a", { memAvailMb: 5000, units: unit(2048) }));
@@ -609,7 +609,7 @@ describe("loss, sleep, stall", () => {
     expect(state(h, id)).toBe("lost");
   });
 
-  test("stall: no events and no cpu growth for stallMin; cpu growth or events keep it alive", async () => {
+  test("stall: no events and no real cpu use for stallMin; work keeps it alive", async () => {
     const h = harness();
     await ready(h, ["a"]);
     const busy = submit(h), dead = submit(h);
@@ -617,7 +617,7 @@ describe("loss, sleep, stall", () => {
     const unit = (t: string, cpu: number) => ({ thread: t, epoch: 1, turn: 1, running: true, cpuMs: cpu, memPeakMb: 10 });
     for (let i = 1; i <= 5; i++) {
       h.advance(5 * 60_000);
-      h.sched.onHeartbeat(hb("a", { units: [unit(busy, i * 1000), unit(dead, 0)] }));
+      h.sched.onHeartbeat(hb("a", { units: [unit(busy, i * 60_000), unit(dead, 0)] }));   // 0.2 cores
       await h.sched.tick();
     }
     expect(state(h, busy)).toBe("running");
@@ -895,19 +895,24 @@ describe("review fixes", () => {
     expect(h.agent.started).toHaveLength(2);
   });
 
-  test("stall: any change in cpu counts as activity, not only growth above the peak", async () => {
+  test("stall: a session idling on a hung command is stalled; its CPU trickle and tool_progress events don't count", async () => {
     const h = harness();
     await ready(h, ["a"]);
-    const id = submit(h);
+    const hung = submit(h), talking = submit(h);
     await h.sched.tick();
-    const unit = (cpu: number) => ({ thread: id, epoch: 1, turn: 1, running: true, cpuMs: cpu, memPeakMb: 10 });
-    h.sched.onHeartbeat(hb("a", { units: [unit(50_000)] }));   // an early peak
-    for (let i = 0; i < 5; i++) {
+    const unit = (t: string, cpu: number) => ({ thread: t, epoch: 1, turn: 1, running: true, cpuMs: cpu, memPeakMb: 10 });
+    const progress = '{"type":"tool_progress","tool_use_id":"x","tool_name":"Bash","elapsed_time_seconds":30}';
+    const said = '{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}';
+    const off = { [hung]: 0, [talking]: 0 };
+    const send = (t: string, line: string) => { h.sched.onEvents({ host: "a", thread: t, epoch: 1, turn: 1, offset: off[t], lines: [line], nextOffset: off[t] + line.length + 1 }); off[t] += line.length + 1; };
+    for (let i = 1; i <= 5; i++) {
       h.advance(5 * 60_000);
-      h.sched.onHeartbeat(hb("a", { units: [unit(1000 + i * 500)] }));   // lower, but moving
+      send(hung, progress); send(talking, said);
+      h.sched.onHeartbeat(hb("a", { units: [unit(hung, i * 3000), unit(talking, i * 3000)] }));   // 0.01 cores each
       await h.sched.tick();
     }
-    expect(state(h, id)).toBe("running");
+    expect(state(h, hung)).toBe("stalled");
+    expect(state(h, talking)).toBe("running");
   });
 });
 
