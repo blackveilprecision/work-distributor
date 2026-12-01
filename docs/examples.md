@@ -189,6 +189,10 @@ Releasing writes no report.
 A session that runs many threads at once (an "orchestrator") worked best with these habits:
 - **Never poll.** Submit, then end the turn or do other work. Reports wake the session (with the channel) or show up on
   the next prompt. A loop over `wd status` or `wd reports --wait` inside a session only burns context.
+- **Check in on long turns, rarely.** wd reports dead, lost and stalled threads itself; it cannot tell busy from
+  busy on the wrong thing. About every 20 min while a turn runs longer than expected, look once at `wd queue` (each
+  running thread's latest step) and steer with `wd send` (`--now` if it is wasting time) only when that contradicts
+  the task. Space check-ins out when they find nothing.
 - **Keep a status file**: for each thread, its id, tag, host, branch and what it waits on, rewritten after every
   report. The session's context fills up; the file doesn't.
 - **Split work into independent units**, each with its own base ref, the files it owns, a done-when and a check
