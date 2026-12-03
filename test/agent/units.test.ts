@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { accountNames, cgroupMemMb, cgroupThrottledMs, classify, claudeArgs, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, weightArgs } from "../../src/agent/launch";
@@ -175,6 +175,19 @@ describe("run script and environment", () => {
     expect(outside({ key: "t1-1-1", wt, unit: "wd-t1-1-1" }, proc)).toEqual({ cpuMs: 0, memMb: 3 });   // (256+512) pages x 4 KiB
     writeFileSync(join(proc, "21/stat"), stat(21, 20, 700, 512));
     expect(outside({ key: "t1-1-1", wt, unit: "wd-t1-1-1" }, proc)).toEqual({ cpuMs: 4000, memMb: 3 });   // 400 more ticks x 10 ms
+  });
+
+  test("linux: work outside the unit is also found under the worktree's real path (/home linked to /var/home)", () => {
+    const proc = tmp(), base = realpathSync(tmp()), real = join(base, "var-home/wt/t1"), wt = join(base, "home-wt-t1");
+    mkdirSync(real, { recursive: true }); symlinkSync(real, wt);
+    const stat = (pid: number, ticks: number) => `${pid} (x) S 1 ${pid} ${Array(8).fill(0).join(" ")} ${ticks} 0 ${Array(8).fill(0).join(" ")} 256 0`;
+    mkdirSync(join(proc, "50"));
+    writeFileSync(join(proc, "50/stat"), stat(50, 100));
+    writeFileSync(join(proc, "50/cgroup"), "0::/user.slice/container\n");
+    symlinkSync(join(real, "app"), join(proc, "50/cwd"));
+    expect(outside({ key: "t9-1-1", wt, unit: "wd-t9-1-1" }, proc)).toEqual({ cpuMs: 0, memMb: 1 });
+    writeFileSync(join(proc, "50/stat"), stat(50, 300));
+    expect(outside({ key: "t9-1-1", wt, unit: "wd-t9-1-1" }, proc)).toEqual({ cpuMs: 2000, memMb: 1 });
   });
 
   test("a turn's processes are its group and every descendant, also in process groups of their own", () => {

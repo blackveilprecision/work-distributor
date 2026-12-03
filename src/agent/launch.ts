@@ -1,7 +1,7 @@
 // One turn: the run file, the start, how it is doing, how it ended, how it is stopped.
 // Linux: a transient systemd user unit (ported from builder/lib/launch.mjs, which is proven). darwin: a detached
 // process group, because macOS has no cgroups and a process started over ssh cannot reach the keychain anyway.
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { userInfo } from "node:os";
 import type { StartTurn, TurnEnd } from "../shared/types";
@@ -199,6 +199,10 @@ export function cpuCounter(key: string, rows: { pid: number; cpuMs: number }[], 
 // Only measured, never moved into the unit: the unit's end would kill work the thread left running on purpose.
 export function outside(meta: Pick<TurnMeta, "key" | "wt" | "unit">, proc = "/proc"): { cpuMs: number; memMb: number } {
   const rows: Proc[] = [], roots = new Set<number>(), unit = `/${meta.unit}.service`;
+  // A container's processes show the path they entered: on Fedora Atomic /home is a link to /var/home, so a distrobox
+  // command run from /var/home/... is under the worktree only by its real path.
+  const wts = [meta.wt];
+  try { const real = realpathSync(meta.wt); if (real !== meta.wt) wts.push(real); } catch {}
   for (const d of readdirSync(proc)) {
     if (!/^\d+$/.test(d)) continue;
     try {
@@ -208,7 +212,7 @@ export function outside(meta: Pick<TurnMeta, "key" | "wt" | "unit">, proc = "/pr
       // utime and stime are in clock ticks, 100 a second on Linux; rss is in 4 KiB pages.
       rows.push({ pid: +d, ppid: +f[1], pgid: +f[2], rssKb: +f[21] * 4, stat: f[0], cpuMs: (+f[11] + +f[12]) * 10, cmd: "" });
       const cwd = readlinkSync(`${proc}/${d}/cwd`);
-      if (cwd === meta.wt || cwd.startsWith(meta.wt + "/")) roots.add(+d);
+      if (wts.some((w) => cwd === w || cwd.startsWith(w + "/"))) roots.add(+d);
     } catch {}   // gone meanwhile, or not ours to read
   }
   const tree = treeOf(rows, (p) => roots.has(p.pid));
