@@ -27,7 +27,8 @@ export interface SubmitRequest {
   tag?: string;              // caller's own label, echoed in every report
   branch?: string;           // default "wd/<thread id>"
 }
-export interface SubmitResponse { id: string; position: number }
+// listening: a report stream or webhook is there for the caller; false means reports wait until someone asks for them.
+export interface SubmitResponse { id: string; position: number; listening?: boolean }
 
 export interface ThreadView {
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;

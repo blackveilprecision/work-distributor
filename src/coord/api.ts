@@ -76,7 +76,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       const v = await res.json();
       return json(r.shape ? r.shape(v) : v);
     }
-    if (method === "POST" && path === "/threads") return json(s.submit(body as SubmitRequest), 201);
+    if (method === "POST" && path === "/threads") return json({ ...s.submit(body as SubmitRequest), listening: reports.listening(body.caller) }, 201);
     if (method === "GET" && path === "/threads") return json(s.views(caller));
     if ((m = path.match(/^\/threads\/([\w-]+)(?:\/(send|cancel|release|steps|priority|billing))?$/))) {
       const [, id, act] = m;

@@ -1,8 +1,9 @@
 // `wd <command>`: the CLI (a thin client of the coordinator's caller API), the installers and the daemons, as citty commands
 // so that `wd <command> --help` explains each one.
+import { appendFileSync } from "node:fs";
 import { defineCommand, renderUsage, runCommand, type ArgsDef, type CommandDef, type ParsedArgs } from "citty";
 import { ack, call, loadCfg, qs, reportText, type Cfg } from "./client.ts";
-import { type Effort, EFFORTS, type HostView, type QueueView, type Report, type Steps, type ThreadView } from "../shared/types.ts";
+import { type Effort, EFFORTS, type HostView, type QueueView, type Report, type Steps, type SubmitResponse, type ThreadView } from "../shared/types.ts";
 import { VERSION } from "../shared/version.ts";
 
 const json = (v: unknown) => console.log(JSON.stringify(v));
@@ -17,7 +18,7 @@ const many = (raw: string[], flag: string) =>
 const num = (s: unknown) => (typeof s === "string" && s !== "" ? Number(s) : undefined);
 
 const caller = {
-  caller: { type: "string", valueHint: "name", description: "Inbox to use; default WD_CALLER, then client.json's caller, then <hostname>:<directory name>" },
+  caller: { type: "string", valueHint: "name", description: "Inbox to use; default WD_CALLER, then client.json's caller, then <hostname>:<Claude Code project dir name, else cwd name>" },
 } as const satisfies ArgsDef;
 const cfgOf = (a: { caller?: string }): Cfg => { const c = loadCfg(); if (a.caller) c.caller = a.caller; return c; };
 const thread = { id: { type: "positional", required: true, valueHint: "thread", description: "Thread id, as printed by submit or ls" } } as const satisfies ArgsDef;
@@ -73,7 +74,13 @@ const cpu = (h: HostView) => `requested=${h.cpuRequested}/${h.cores}${h.cpuBusyP
 const mem = (h: HostView) => `mem=${h.memTotalMb - h.memAvailMb}/${h.memTotalMb}MB`;
 
 // The hook must never block the user's prompt: any failure prints nothing and exits 0.
+// At SessionStart it pins WD_CALLER for the session's Bash commands (CLAUDE_ENV_FILE), so a `wd submit` run after a
+// `cd` files the thread under the same inbox the session's report stream listens to, not under the new directory's name.
 async function hook(cfg: Cfg, event: string, after?: string): Promise<void> {
+  try {
+    const envFile = process.env.CLAUDE_ENV_FILE;
+    if (event === "SessionStart" && envFile) appendFileSync(envFile, `export WD_CALLER='${cfg.caller.replace(/'/g, `'\\''`)}'\n`);
+  } catch {}
   try {
     const reports: Report[] = await call(cfg, "GET", `/reports${qs({ caller: cfg.caller, after })}`, undefined, 3000, 0);
     if (!reports?.length) return;
@@ -124,10 +131,12 @@ const submit = defineCommand({
     const prompt = await words(args._);
     if (!prompt.trim()) throw new Error("submit needs a prompt");
     const cfg = cfgOf(args), requires = many(rawArgs, "require");
-    json(await call(cfg, "POST", "/threads", {
+    const r: SubmitResponse = await call(cfg, "POST", "/threads", {
       caller: cfg.caller, repo: args.repo, prompt, ref: args.ref, model: args.model, effort: args.effort as Effort | undefined, runner: args.runner, billing: args.billing, requires: requires.length ? requires : undefined, size: args.size,
       priority: args.priority || undefined, ttlHours: num(args.ttl), tag: args.tag, branch: args.branch,
-    }));
+    });
+    json(r);
+    if (r.listening === false) console.error(`wd: warning: nothing is listening for caller ${cfg.caller} (no wd session's report stream, no webhook); thread ${r.id}'s reports will wait unread in that inbox. Pass --caller <your session's caller> or set WD_CALLER; \`wd reports --caller ${cfg.caller}\` reads them.`);
   },
 });
 
