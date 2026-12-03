@@ -46,6 +46,10 @@ export class Reports {
 
   ack(id: number) { return this.db.run("UPDATE reports SET acked=? WHERE id=? AND acked IS NULL", this.now(), id).changes > 0; }
 
+  listening(caller: string) {
+    return !!this.subs.get(caller)?.size || !!this.db.get<{ webhook: string | null }>("SELECT webhook FROM callers WHERE name=?", caller)?.webhook;
+  }
+
   subscribe(caller: string, fn: (r: Report) => void) {
     const set = this.subs.get(caller) ?? new Set();
     set.add(fn); this.subs.set(caller, set);

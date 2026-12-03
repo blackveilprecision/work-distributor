@@ -97,6 +97,18 @@ describe("reports delivery", () => {
     await reader.cancel();
   });
 
+  test("submit says whether anything listens for the caller: a report stream or a webhook", async () => {
+    const { h, handle, call } = api();
+    await ready(h, ["a"]);
+    expect((await call("POST", "/threads", { caller: "host:briefs", repo: "o/app", prompt: "p" })).body.listening).toBe(false);
+    const res = await handle(new Request("http://x/reports/stream?caller=host:proj", { headers: { authorization: "Bearer ct" } }));
+    expect((await call("POST", "/threads", { caller: "host:proj", repo: "o/app", prompt: "p" })).body.listening).toBe(true);
+    await res.body!.cancel();
+    expect((await call("POST", "/threads", { caller: "host:proj", repo: "o/app", prompt: "p" })).body.listening).toBe(false);
+    await call("PUT", "/callers/svc", { webhook: "http://svc/hook" });
+    expect((await call("POST", "/threads", { caller: "svc", repo: "o/app", prompt: "p" })).body.listening).toBe(true);
+  });
+
   test("webhook: 2xx acks; a failure is retried with backoff and never dropped", async () => {
     const { h, call } = api();
     await ready(h, ["a"]);
