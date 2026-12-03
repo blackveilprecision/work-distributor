@@ -11,13 +11,14 @@ export const clientConfigPath = (env: Record<string, string | undefined> = proce
   env.WD_CLIENT_CONFIG || join(env.HOME || homedir(), ".config/wd/client.json");
 
 // Empty env values count as unset: the plugin's .mcp.json passes WD_* through as "" when they are not set.
+// The default names the Claude Code session's project (CLAUDE_PROJECT_DIR, set for hooks), not wherever the shell is.
 export function loadCfg(env: Record<string, string | undefined> = process.env): Cfg {
   let f: any = {};
   try { f = JSON.parse(readFileSync(clientConfigPath(env), "utf8")); } catch {}
   return {
     url: (env.WD_URL || f.url || "http://127.0.0.1:7780").replace(/\/$/, ""),
     token: env.WD_TOKEN || f.token || "",
-    caller: env.WD_CALLER || f.caller || `${hostname().split(".")[0]}:${basename(process.cwd())}`,
+    caller: env.WD_CALLER || f.caller || `${hostname().split(".")[0]}:${basename(env.CLAUDE_PROJECT_DIR || process.cwd())}`,
   };
 }
 

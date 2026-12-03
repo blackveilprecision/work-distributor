@@ -1,20 +1,23 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { loadCfg } from "../../src/cli/client.ts";
 import { cliMain } from "../../src/cli/main.ts";
 import { fakeCoord, rep } from "./fake-coord.ts";
 
 let coord: ReturnType<typeof fakeCoord>;
 let out: string[];
+let errs: string[];
 const saved = { ...process.env };
 beforeEach(() => {
   coord = fakeCoord();
   Object.assign(process.env, { WD_URL: coord.url, WD_TOKEN: "tok", WD_CALLER: "t:x", HOME: "/nonexistent" });
+  delete process.env.CLAUDE_ENV_FILE; delete process.env.CLAUDE_PROJECT_DIR;   // never write to a real session's env file
   out = [];
   spyOn(console, "log").mockImplementation((...a: unknown[]) => { out.push(a.join(" ")); });
-  spyOn(console, "error").mockImplementation(() => {});
+  errs = [];
+  spyOn(console, "error").mockImplementation((...a: unknown[]) => { errs.push(a.join(" ")); });
 });
 afterEach(() => { coord.stop(); process.env = { ...saved }; });
 
@@ -50,6 +53,33 @@ test("reports --pending --hook prints hook JSON and acks", async () => {
   expect(o.hookSpecificOutput.additionalContext).toContain("thread th1");
   expect(o.hookSpecificOutput.additionalContext).toContain("reason: host lost");
   expect(coord.acked.sort()).toEqual([1, 2]);
+});
+
+test("the SessionStart hook pins the session's caller for its Bash commands; a later submit after a cd keeps it", async () => {
+  const env = join(mkdtempSync(join(tmpdir(), "wd-env-")), "env");
+  Object.assign(process.env, { CLAUDE_ENV_FILE: env, WD_CALLER: "", CLAUDE_PROJECT_DIR: "/w/rust-cam-workbench" });
+  expect(await cliMain(["reports", "--pending", "--hook", "--event", "SessionStart"])).toBe(0);
+  expect(await cliMain(["reports", "--pending", "--hook"])).toBe(0);   // only SessionStart writes it
+  const caller = readFileSync(env, "utf8").match(/^export WD_CALLER='([^']+)'\n$/)![1];
+  expect(caller).toEndWith(":rust-cam-workbench");
+  // What the Bash tool does next: sources the file, from another directory, with no CLAUDE_PROJECT_DIR.
+  Object.assign(process.env, { WD_CALLER: caller, CLAUDE_PROJECT_DIR: "" });
+  expect(await cliMain(["submit", "o/r", "go"])).toBe(0);
+  expect(coord.reqs.at(-1)!.body.caller).toBe(caller);
+});
+
+test("loadCfg's default caller names the Claude Code project, not the shell's cwd", () => {
+  const c = (env: Record<string, string>) => loadCfg({ HOME: "/nonexistent", ...env }).caller.split(":")[1];
+  expect(c({ CLAUDE_PROJECT_DIR: "/w/rust-cam-workbench" })).toBe("rust-cam-workbench");
+  expect(c({})).toBe(basename(process.cwd()));
+});
+
+test("submit warns on stderr when nothing listens for the caller", async () => {
+  expect(await cliMain(["submit", "o/r", "go"])).toBe(0);
+  expect(errs.join("\n")).not.toContain("warning");
+  expect(await cliMain(["submit", "o/r", "go", "--caller", "nobody:here"])).toBe(0);
+  expect(JSON.parse(out.at(-1)!)).toMatchObject({ id: "th1", listening: false });
+  expect(errs.at(-1)).toMatch(/^wd: warning: nothing is listening for caller nobody:here .*thread th1/);
 });
 
 test("hook prints nothing when there are no reports", async () => {
