@@ -4,6 +4,7 @@
 //   FAIL        result is_error=true, exit 1                COMMIT     create and commit a file in cwd
 //   DIRTY       leave an uncommitted file in cwd            BIGLINE    one 10 MB assistant line
 //   BRANCH:<n>  check out a new local branch at HEAD~n first (n defaults to 0), as a worker may
+//   HANG        stay up after the result line, as real claude sometimes does   TASKOPEN  start a background task first
 // Cost is cumulative per session across --resume, like the real total_cost_usd. A file named .fake-claude-nologin in
 // $HOME makes every call answer "Not logged in".
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -28,7 +29,9 @@ const done = (isError: boolean, text: string, cost: number, code = 0): never => 
   // Key order copies real claude 2.1.32x, which puts "type" late: parsers must not rely on it being first.
   const r = { duration_ms: Date.now() - started, subtype: isError ? "error" : "success", type: "result", is_error: isError, duration_api_ms: 1, num_turns: 1, result: text, session_id: sessionId, total_cost_usd: cost, credential_expires_at: Date.now() + 30 * 86400_000 };
   if (format === "stream-json") emit(r); else console.log(JSON.stringify(r));
-  process.exit(code);
+  if (!/HANG/.test(prompt)) process.exit(code);
+  setInterval(() => {}, 1e9);
+  return undefined as never;   // only the last call hangs in the tests
 };
 
 if (existsSync(join(process.env.HOME ?? "/nonexistent", ".fake-claude-nologin"))) done(true, "Not logged in · Please run /login", 0, 1);
@@ -56,6 +59,7 @@ if (kw("GROUPCHILD")) {
   const c = Bun.spawn(["/bin/sh", "-c", "exec sleep 300"], { detached: true, stdio: ["ignore", "ignore", "ignore"] });
   await Bun.write("group-child.pid", String(c.pid));
 }
+if (kw("TASKOPEN")) emit({ type: "system", subtype: "task_started", task_id: "b1", description: "sleep 600", session_id: sessionId });
 if (kw("BIGLINE")) say("x".repeat(10 * 1024 * 1024));
 const tick = kw("TICK");
 if (tick) for (let i = 0; i < Number(tick[1]); i++) { say(`tick ${i}`); await Bun.sleep(100); }

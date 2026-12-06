@@ -259,7 +259,7 @@ describe("tailer reader", () => {
 });
 
 describe("workspace pieces", () => {
-  const cfg = (dataDir: string, extra = {}) => ({ name: "h", listen: "x", coordUrl: "x", token: "x", dataDir, claude: "c", labels: [], maxThreads: 1, heartbeatSec: 1, tailMs: 1, pushEverySec: 1, ...extra });
+  const cfg = (dataDir: string, extra = {}) => ({ name: "h", listen: "x", coordUrl: "x", token: "x", dataDir, claude: "c", labels: [], maxThreads: 1, heartbeatSec: 1, tailMs: 1, pushEverySec: 1, doneQuietSec: 1, ...extra });
 
   test("the git credential helper reads the token file at run time and clears other helpers", () => {
     expect(authArgs(cfg("/d"))).toEqual([]);

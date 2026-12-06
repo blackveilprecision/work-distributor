@@ -269,7 +269,7 @@ export async function status(meta: TurnMeta): Promise<Status> {
 }
 
 // The reason file is written before any kill, so the ending is classified as ours and not as a crash.
-export async function stopTurn(meta: TurnMeta, reason: "killed" | "timeout" | "stale"): Promise<void> {
+export async function stopTurn(meta: TurnMeta, reason: "killed" | "timeout" | "stale" | "finished"): Promise<void> {
   const file = join(meta.dir, "reason");
   if (!existsSync(file)) writeFileSync(file, reason);
   if (meta.mode === "systemd") {
@@ -315,6 +315,7 @@ export async function sweep(meta: TurnMeta): Promise<void> {
 // How a turn that is no longer running ended. For a unit the Result wins over the exit file, because a memory kill can
 // leave an exit file of 137 or none at all.
 export function classify(u: { load: string; active: string; result: string } | null, exit: number | null, reason: string | null, mode: "systemd" | "pgroup"): { kind: TurnEnd["kind"]; exitCode: number | null } {
+  if (reason === "finished") return { kind: "exited", exitCode: exit };
   if (reason) return { kind: reason === "timeout" ? "timeout" : "killed", exitCode: exit };
   // Result "timeout" is also a stop timeout: the turn ended, and a daemon it left (kache-engine) outlived the stop
   // SIGTERM. An exit file says run.sh finished on its own, which a RuntimeMaxSec kill never lets it do.
