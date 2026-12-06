@@ -111,11 +111,16 @@ export async function deliverTurnEnd(ctx: Ctx, te: TurnEnd, tries = Infinity): P
   return false;
 }
 
+const parse = (t: string) => { try { return JSON.parse(t); } catch { return null; } };   // a line cut to 8000 chars is not JSON
+
 export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
   const { cfg } = ctx, { meta } = a, { dir, s } = meta;
   const out = join(dir, "out.jsonl"), offset = { v: num(join(dir, "offset")) };
   const sentFile = join(dir, "turnend.json");
   let backoff = cfg.tailMs, lastPush = Date.now(), pushing: Promise<unknown> | null = null;
+  // claude sometimes stays up silently after its final result; resultAt is set while nothing has followed one.
+  let resultAt: number | null = null;
+  const open = new Set<string>();
 
   if (!existsSync(sentFile)) for (;;) {
     if (ctx.closed) return;
@@ -123,13 +128,22 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     const st = await status(meta);
     a.running = st.running; a.cpuMs = st.cpuMs; a.paused = st.paused; a.throttledMs = Math.max(a.throttledMs ?? 0, st.throttledMs); a.memPeakMb = Math.max(a.memPeakMb, st.memMb);
     if (st.running && Date.now() - meta.startedAt > s.runtimeMaxSec * 1000) await stopTurn(meta, "timeout");
+    // A session waiting on a background task is silent too, so only one with none open is stopped, as a normal exit.
+    if (st.running && resultAt !== null && !open.size && Date.now() - resultAt > cfg.doneQuietSec * 1000) { resultAt = null; await stopTurn(meta, "finished"); }
     if (st.running && !pushing && Date.now() - lastPush > cfg.pushEverySec * 1000) {
       lastPush = Date.now();
       pushing = pushWork(cfg, s.thread, s.branch, false).finally(() => { pushing = null; });
     }
     // Read after the liveness check: once the process is gone nothing more can be appended.
     const { lines, next } = readLines(out, offset.v, !st.running);
-    for (const l of lines) if (l.result) writeFileSync(join(dir, "result.json"), l.result);
+    for (const l of lines) {
+      if (l.result) { writeFileSync(join(dir, "result.json"), l.result); resultAt = Date.now(); continue; }
+      const j = parse(l.text);
+      if (j?.type === "tool_progress") continue;
+      resultAt = null;
+      if (j?.type === "system" && j.subtype === "task_started") open.add(j.task_id);
+      if (j?.type === "system" && j.subtype === "task_notification") open.delete(j.task_id);
+    }
     const before = offset.v;
     const r = lines.length ? await sendLines(ctx, a, lines, next, offset) : "ok";
     if (r === "stale") { a.stale = true; await stopTurn(meta, "stale"); break; }

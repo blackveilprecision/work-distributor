@@ -228,6 +228,22 @@ describe("limits and stopping", () => {
     expect(end.stderrTail).toContain("clone");
   });
 
+  test("a session still up after its final result is stopped once quiet and ends as a normal exit, unless a background task is open", async () => {
+    await h.cleanup();
+    h = await harness({ doneQuietSec: 1 });
+    await h.call("/start", h.turn({ prompt: "TASKOPEN HANG" }));
+    const out = join(h.turnDir(h.turn({})), "out.jsonl");
+    await until(() => existsSync(out) && readFileSync(out, "utf8").includes('"result"'), 10_000, "result written");
+    await Bun.sleep(3000);
+    expect(h.coord.of("/agent/turn-end").length).toBe(0);   // waiting on its task: left alone
+    await h.call("/stop", { thread: "t1", epoch: 1 });
+    await until(() => h.agent.ctx.active.size === 0, 15_000, "turn dropped");
+    await h.call("/start", h.turn({ thread: "t2", branch: "wd/t2", prompt: "HANG" }));
+    const end = await endOf("t2");
+    expect(end.kind).toBe("exited");
+    expect(end.result?.text).toContain("fake done");
+  });
+
   test("runtimeMaxSec ends a turn as timeout", async () => {
     await h.call("/start", h.turn({ prompt: "SLEEP:60", runtimeMaxSec: 1 }));
     const end = await endOf();

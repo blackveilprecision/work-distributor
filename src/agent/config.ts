@@ -11,7 +11,7 @@ export interface AgentConfig {
   pi?: string;        // the pi coding agent for threads submitted with --runner pi
   piProbe?: { model?: string };
   accountsDir?: string;   // <name>.token files, one per Claude account (`claude setup-token`); default "accounts" beside agent.json   // model for the pi readiness check, e.g. "deepseek/deepseek-flash"; without it pi's default model is used
-  heartbeatSec: number; tailMs: number; pushEverySec: number;   // tuning knobs, tests shorten them
+  heartbeatSec: number; tailMs: number; pushEverySec: number; doneQuietSec: number;   // tuning knobs, tests shorten them
 }
 
 export const expand = (p: string) => (p === "~" || p.startsWith("~/") ? join(homedir(), p.slice(1)) : p);
@@ -22,7 +22,7 @@ export function loadConfig(path?: string): AgentConfig {
   const c = { ...JSON.parse(readFileSync(file, "utf8")) };
   const cfg: AgentConfig = {
     listen: "0.0.0.0:7781", dataDir: "~/.wd", claude: "claude", labels: [],
-    heartbeatSec: 15, tailMs: 1000, pushEverySec: 600, accountsDir: join(dirname(file), "accounts"), ...c,
+    heartbeatSec: 15, tailMs: 1000, pushEverySec: 600, doneQuietSec: 300, accountsDir: join(dirname(file), "accounts"), ...c,
   };
   for (const k of ["name", "coordUrl", "token"] as const) if (!cfg[k]) throw new Error(`agent config: "${k}" is required`);
   cfg.dataDir = expand(cfg.dataDir);
