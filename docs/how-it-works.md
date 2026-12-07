@@ -109,7 +109,7 @@ A report holds:
 - the turn's cost and wall time;
 - for failures, the reason.
 
-A thread still queued 15 min after it was submitted gets one `turn` report (state `queued`) whose reason is `queued <n> min: ` and what `wd queue` says about it, such as each host's failing floor.
+A queued thread is wd working: it starts when a host has room. A thread still queued 15 min after it was submitted gets one `turn` report (state `queued`) only when no host can clear its wait by itself: the reason is `queued <n> min: ` and what `wd queue` says about it, such as a host under the disk floor (a deploy once sat 6 h behind it unseen), no host with the required label, a usage-limit hold, a host lost, draining or failing its doctor. While some host it could run on is only busy (thread slots full, memory, CPU requests, pressure or load, a paused turn, a hold for an earlier thread, a doctor not run yet), there is no report, even when other hosts are out for good: the busy host takes it when its turns end. A wait that later stops being one of those is reported then. On a host under the disk floor that is also full, `wd queue` names the disk, since that will not clear.
 
 Reports stay until acknowledged. `GET /queue` lists in `silentCallers` (`wd queue`: "callers not reading reports") each caller whose oldest unacknowledged report is over 30 min old, with the count, `oldestUnackedReportSec` and whether a report stream or webhook is there for it now. `wd submit`'s warning only covers the moment of submitting. There are four ways to get them:
 - **Webhook:** `PUT /callers/<name> {"webhook": url}`. Reports are POSTed with retries and backoff, and acknowledged on a 2xx.

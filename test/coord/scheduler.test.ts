@@ -102,6 +102,40 @@ describe("placement", () => {
     expect(r[0].reason).toMatch(/^queued 16 min: a: disk/);
   });
 
+  test("a thread queued over 15 min only because hosts are busy gets no report, also when another host lacks its label", async () => {
+    const h = harness();
+    await ready(h, ["a"], { maxThreads: 1 });
+    h.sched.onHeartbeat(hb("b"));
+    const first = submit(h, { requires: ["a"] }), id = submit(h, { requires: ["a"] });
+    await h.sched.tick(); await h.sched.idle(); await h.sched.tick();
+    expect([state(h, first), state(h, id)]).toEqual(["running", "queued"]);
+    h.advance(16 * 60_000);
+    h.sched.onHeartbeat(hb("a", { maxThreads: 1 })); h.sched.onHeartbeat(hb("b"));
+    await h.sched.tick(); await h.sched.tick();
+    expect(h.sched.queue(hostViews(h.sched)).queued[0].waiting).toBe("a: full 1/1; b: lacks label a");
+    expect(h.reports.pending(null).filter((r) => r.thread === id)).toHaveLength(0);
+    // Once nothing can clear by itself (a now under the disk floor too), the report comes.
+    h.sched.onHeartbeat(hb("a", { maxThreads: 1, diskFreePct: 10 }));
+    await h.sched.tick();
+    const r = h.reports.pending(null).filter((x) => x.thread === id);
+    expect(r).toHaveLength(1);
+    expect(r[0].reason).toMatch(/^queued 16 min: a: disk 10% free, floor 15%; b: lacks label a/);
+  });
+
+  test("a thread no host has the label for gets the queue-wait report", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const id = submit(h, { requires: ["gpu"] });
+    await h.sched.tick();
+    h.advance(16 * 60_000);
+    h.sched.onHeartbeat(hb("a"));
+    await h.sched.tick();
+    const r = h.reports.pending(null);
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ thread: id, state: "queued" });
+    expect(r[0].reason).toMatch(/^queued 16 min: a: lacks label gpu/);
+  });
+
   test("busy cores up to the load limit do not stop a start: the host takes what fits in its memory and its cores", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 100_000, cores: 24, load1: 36 });   // 36 is the 1.5x limit
