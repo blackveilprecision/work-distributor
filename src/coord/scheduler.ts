@@ -57,12 +57,12 @@ const BUSY = /^(full \d|memory |cpu |\d+ paused turns? resume|waiting for a hear
 // The host-login hold keeps its pre-account key, so a hold armed before an upgrade still holds after it.
 export const holdKey = (account: string) => (account ? `hold:${account}` : "hold_until");
 const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
-// CPU request in cores until HEAVY_SEEN turns of the repo and size are measured; such a turn gets no quota.
+// CPU request in cores until HEAVY_SEEN turns of the repo and size are measured.
 const DEFAULT_CPU = { small: 1, heavy: 4 };
 const STALL_CPU = 0.05;   // cores; below this a turn is idle, not working
 const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.9 * v.length) - 1] : 0);
 const median = (v: number[]) => (v.sort((a, b) => a - b), v.length ? (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2 : 0);
-export type Est = { mb: number; cpu: number; quota: number };   // quota 0: none
+export type Est = { mb: number; cpu: number };
 type Fit = { score: number; freeMb: number };
 type Hold = { host: string; thread: string; spare: number };   // spare: MB the holder can lend and still fit
 type Slot = { row: HostRow; hb: Heartbeat; max: number | null; drain: boolean; run: number; last: number;
@@ -216,8 +216,8 @@ export class Scheduler {
       // cpu_rate: cores used since the last heartbeat. A turn that resumes restarts the stall clock: it was paused, not stuck.
       // Only real work counts as activity: a session idling on a hung command still uses about 0.01 cores.
       const rate = cur.cpu_at ? Math.max(0, u.cpuMs - cur.cpu_ms) / Math.max(1, now - cur.cpu_at) : 0;
-      this.db.run("UPDATE turns SET mem_peak=MAX(mem_peak,?), cpu_ms=?, cpu_rate=?, cpu_peak=MAX(cpu_peak,?), cpu_at=?, frozen=?, thr_ms=MAX(thr_ms,?), last_activity=? WHERE thread=? AND n=?",
-        u.memPeakMb, u.cpuMs, rate, rate, now, u.paused ? 1 : 0, u.throttledMs ?? 0, rate >= STALL_CPU || (cur.frozen && !u.paused) ? now : cur.last_activity, u.thread, u.turn);
+      this.db.run("UPDATE turns SET mem_peak=MAX(mem_peak,?), cpu_ms=?, cpu_rate=?, cpu_at=?, frozen=?, last_activity=? WHERE thread=? AND n=?",
+        u.memPeakMb, u.cpuMs, rate, now, u.paused ? 1 : 0, rate >= STALL_CPU || (cur.frozen && !u.paused) ? now : cur.last_activity, u.thread, u.turn);
     }
     return { stop, version: VERSION, ...(state === "ok" ? this.pace(hb.host, p) : {}) };
   }
@@ -434,17 +434,12 @@ export class Scheduler {
     // CPU as Kubernetes requests and limits, in half cores. The request (what a host reserves) is the median of each turn's
     // average use: an agent turn mostly waits on the model, so its builds' bursts are short, and a request sized for
     // them would leave hosts idle. The p90 did that: heavy rust-cam-workbench turns reserved 8.5 cores for a median use
-    // of 5.5, and follow-ups waited on half-idle hosts. Turns above the median are what the quota is for. The quota is the p90
-    // of each turn's busiest heartbeat interval; a turn the quota held back for over a tenth of its run needed more than
-    // it got, so its peak counts half again, which is how a quota grows (the CPU twin of an out-of-memory kill raising
-    // the memory estimate). Pressure pausing covers bursts that land together.
-    const cpu = this.db.all<{ avg: number; peak: number }>(
-      `SELECT u.cpu_ms*1.0/MAX(u.ended-u.started,1) avg, u.cpu_peak * CASE WHEN u.thr_ms > (u.ended-u.started)/10 THEN 1.5 ELSE 1 END peak
-       FROM turns u JOIN threads x ON x.id=u.thread
-       WHERE x.repo=? AND COALESCE(x.size,'small')=? AND u.ended IS NOT NULL AND u.cpu_peak>0 ORDER BY u.started DESC LIMIT 20`, t.repo, size);
-    const half = (n: number) => Math.max(0.5, Math.ceil(n * 2) / 2), known = cpu.length >= HEAVY_SEEN;
-    const req = known ? half(median(cpu.map((r) => r.avg))) : DEFAULT_CPU[size];
-    return { mb: Math.max(p90(rows.map((r) => r.mem_peak)), floor), cpu: req, quota: known ? Math.max(req, half(p90(cpu.map((r) => r.peak)))) : 0 };
+    // of 5.5, and follow-ups waited on half-idle hosts. launch() turns the request into the turn's limit and share.
+    const cpu = this.db.all<{ avg: number }>(
+      `SELECT u.cpu_ms*1.0/MAX(u.ended-u.started,1) avg FROM turns u JOIN threads x ON x.id=u.thread
+       WHERE x.repo=? AND COALESCE(x.size,'small')=? AND u.ended IS NOT NULL AND u.cpu_ms>0 ORDER BY u.started DESC LIMIT 20`, t.repo, size);
+    const half = (n: number) => Math.max(0.5, Math.ceil(n * 2) / 2);
+    return { mb: Math.max(p90(rows.map((r) => r.mem_peak)), floor), cpu: cpu.length >= HEAVY_SEEN ? half(median(cpu.map((r) => r.avg))) : DEFAULT_CPU[size] };
   }
 
 
@@ -459,7 +454,11 @@ export class Scheduler {
     // mixes light turns with big builds, and 2x a p90 of 4 GB killed the builds that peak past 8 GB.
     const cap = 2 * Math.max(est.mb, t.size === "heavy" ? DEFAULT_MB.heavy : 0);
     const memMax = Math.round(memTotal ? Math.min(cap, memTotal * 0.9) : cap);
-    const cap1 = (n: number) => probe.cores ? Math.min(n, probe.cores) : n, quota = cap1(est.quota);
+    // CPU: a hard cap of twice the request (never more than the host's cores), so one turn's build cannot take the host; and a
+    // share by request (CPUWeight, request x 100), so under contention turns split the CPU by what they asked for while idle
+    // cores stay usable. The weight stays above 1, the pause weight. Unmeasured turns are capped at twice the default request.
+    const quota = probe.cores ? Math.min(2 * est.cpu, probe.cores) : 2 * est.cpu;
+    const weight = Math.min(10_000, Math.max(2, Math.round(est.cpu * 100)));
     const account = this.account(t, s.hb.accounts) || "";
     const claimed = this.db.tx(() => {
       const r = this.db.run("UPDATE threads SET state='running',host=?,epoch=?,turns=?,account=?,reason=NULL,updated=? WHERE id=? AND state=? AND epoch=?", host, epoch, n, account || null, now, t.id, back, t.epoch);
@@ -475,7 +474,7 @@ export class Scheduler {
       sessionId: t.session_id, resume: t.turns > 0, prompt, model: t.model ?? undefined, effort: (t.effort as Effort | null) ?? undefined,
       runner: t.runner === "pi" ? "pi" : undefined,
       billing: t.billing === "api" ? "api" : "session", account: account || undefined,
-      memoryMaxMb: memMax, runtimeMaxSec: this.cfg.runtimeMaxSec, cpuQuota: quota || undefined,
+      memoryMaxMb: memMax, runtimeMaxSec: this.cfg.runtimeMaxSec, cpuQuota: quota, cpuWeight: weight,
     };
     const mine = () => { const c = this.db.thread(t.id); return !!c && c.state === "running" && c.epoch === epoch; };
     try {

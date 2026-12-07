@@ -100,7 +100,7 @@ async function beat(ctx: Ctx) {
     os: process.platform === "linux" ? "linux" : "darwin", cores: 0, memTotalMb: 0, memAvailMb: 0, diskFreePct: 0,
     claudeVersion: null, loginOk: false, loginError: null, loginExpiresAt: null, problems: [`probe failed: ${(e as Error).message}`],
   } as const));
-  const units: UnitStatus[] = [...ctx.active.values()].map((a) => ({ thread: a.meta.s.thread, epoch: a.meta.s.epoch, turn: a.meta.s.turn, running: a.running, cpuMs: Math.round(a.cpuMs), memPeakMb: Math.round(a.memPeakMb), paused: !!a.paused, throttledMs: Math.round(a.throttledMs ?? 0), pushed: a.pushed }));
+  const units: UnitStatus[] = [...ctx.active.values()].map((a) => ({ thread: a.meta.s.thread, epoch: a.meta.s.epoch, turn: a.meta.s.turn, running: a.running, cpuMs: Math.round(a.cpuMs), memPeakMb: Math.round(a.memPeakMb), paused: !!a.paused, pushed: a.pushed }));
   const hb: Heartbeat = { host: cfg.name, agentVersion: VERSION, probe: p as Heartbeat["probe"], units, labels: cfg.labels, maxThreads: cfg.maxThreads, accounts: accountNames(cfg) };
   const r = await post(cfg, "/agent/heartbeat", hb);
   // The coordinator names turns whose epoch is stale or whose thread was cancelled; they die here.
@@ -111,7 +111,7 @@ async function beat(ctx: Ctx) {
   for (const [paused, list] of [[true, reply?.pause], [false, reply?.resume]] as const)
     for (const st of list ?? []) for (const a of ctx.active.values())
       if (a.meta.s.thread === st.thread && a.meta.s.epoch === st.epoch && a.meta.mode === "systemd" && a.running && !a.stale)
-        void run(weightArgs(a.meta.unit!, paused), { timeout: 20_000 }).then((r) => { if (!r.ok) console.error(`wd agent: CPU weight of ${a.meta.unit}: ${r.err}`); });
+        void run(weightArgs(a.meta.unit!, paused, a.meta.s.cpuWeight), { timeout: 20_000 }).then((r) => { if (!r.ok) console.error(`wd agent: CPU weight of ${a.meta.unit}: ${r.err}`); });
   // In the background: heartbeats go on while the binary downloads, or a slow download gets the host marked lost.
   if (!updating && !ctx.preparing.size && wantUpdate(reply?.version, cfg.autoUpdate)) {   // not while a worktree is being set up for a start
     const v = reply!.version!;

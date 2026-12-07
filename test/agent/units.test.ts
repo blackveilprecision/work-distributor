@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountNames, cgroupMemMb, cgroupThrottledMs, classify, claudeArgs, closeInput, userLine, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, weightArgs } from "../../src/agent/launch";
+import { accountNames, cgroupMemMb, classify, claudeArgs, closeInput, userLine, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, weightArgs } from "../../src/agent/launch";
 import { readLines } from "../../src/agent/tail";
 import { until } from "./harness";
 import { authArgs } from "../../src/agent/workspace";
@@ -21,9 +21,12 @@ describe("systemd launch (argument building only)", () => {
     expect(a).not.toContain("--collect");
     expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0 })).toContain("RuntimeMaxSec=infinity");
     expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0, cpuQuota: 2.5 })).toContain("CPUQuota=250%");
-    expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0 }).join(" ")).not.toContain("CPUQuota");
-    // A pause lowers the turn's CPU weight; it never freezes the unit.
-    expect(weightArgs("wd-t1-1-1", true)).toEqual(["systemctl", "--user", "set-property", "--runtime", "wd-t1-1-1", "CPUWeight=1"]);
+    expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0 }).join(" ")).not.toMatch(/CPUQuota|CPUWeight/);
+    const w = systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0, cpuQuota: 11, cpuWeight: 550 });
+    expect(w.slice(w.indexOf("CPUQuota=1100%") - 1, w.indexOf("CPUQuota=1100%") + 3)).toEqual(["-p", "CPUQuota=1100%", "-p", "CPUWeight=550"]);
+    // A pause lowers the turn's CPU weight; it never freezes the unit. Resuming restores the turn's own weight, 100 when it has none.
+    expect(weightArgs("wd-t1-1-1", true, 550)).toEqual(["systemctl", "--user", "set-property", "--runtime", "wd-t1-1-1", "CPUWeight=1"]);
+    expect(weightArgs("wd-t1-1-1", false, 550).at(-1)).toBe("CPUWeight=550");
     expect(weightArgs("wd-t1-1-1", false).at(-1)).toBe("CPUWeight=100");
   });
 
@@ -373,7 +376,4 @@ test("a unit's memory leaves out its file cache, and an ended unit's cgroup read
   writeFileSync(join(root, "u/memory.stat"), `anon ${300 * 1048576}\nfile ${5600 * 1048576}\nactive_file ${2000 * 1048576}\ninactive_file ${3200 * 1048576}\n`);
   expect(cgroupMemMb("/u", root)).toBe(800);
   expect(cgroupMemMb("/gone", root)).toBe(0);
-  writeFileSync(join(root, "u/cpu.stat"), "usage_usec 9000000\nnr_periods 100\nnr_throttled 40\nthrottled_usec 2500000\n");
-  expect(cgroupThrottledMs("/u", root)).toBe(2500);
-  expect(cgroupThrottledMs("/gone", root)).toBe(0);
 });

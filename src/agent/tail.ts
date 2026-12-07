@@ -10,7 +10,7 @@ import { pushWork, type Pushed } from "./workspace";
 import { parseResult } from "../shared/result";
 
 export interface Active {
-  meta: TurnMeta; cpuMs: number; memPeakMb: number; running: boolean; stale: boolean; done: Promise<void>; paused?: boolean; throttledMs?: number;
+  meta: TurnMeta; cpuMs: number; memPeakMb: number; running: boolean; stale: boolean; done: Promise<void>; paused?: boolean;
   pushed?: string;   // the HEAD the last periodic push put on the thread's branch
 }
 export interface Ctx { cfg: AgentConfig; active: Map<string, Active>; preparing: Map<string, StartTurn>; closed: boolean }
@@ -127,7 +127,7 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     if (ctx.closed) return;
     if (a.stale) break;   // stopped for a dead epoch: nothing more is sent
     const st = await status(meta);
-    a.running = st.running; a.cpuMs = st.cpuMs; a.paused = st.paused; a.throttledMs = Math.max(a.throttledMs ?? 0, st.throttledMs); a.memPeakMb = Math.max(a.memPeakMb, st.memMb);
+    a.running = st.running; a.cpuMs = st.cpuMs; a.paused = st.paused; a.memPeakMb = Math.max(a.memPeakMb, st.memMb);
     if (st.running && Date.now() - meta.startedAt > s.runtimeMaxSec * 1000) await stopTurn(meta, "timeout");
     // A stream-json run waits for input after each result. Its input is closed once a result is 2 tail periods old, no
     // background task is open and every message written to it was listed in a result (when results list them at all: a
