@@ -7,6 +7,8 @@
 //   HANG        stay up after the result line, as real claude sometimes does   TASKOPEN  start a background task first
 //   BG:<s>      start a background task that ends s seconds after the result, with a task_notification and a new turn
 //   DEAF        results carry no user_message_uuids, as an older CLI's do
+//   BASHHANG    a foreground Bash call without a timeout that never returns: tool_progress heartbeats only, and a message
+//               written meanwhile is queued (command_lifecycle), never read, as real claude does while a command runs
 // Cost is cumulative per session across --resume, like the real total_cost_usd. A file named .fake-claude-nologin in
 // $HOME makes every call answer "Not logged in".
 // With --input-format stream-json, as measured on claude 2.1.337: messages are stdin lines; one written during a turn is
@@ -109,6 +111,14 @@ if (bg) {
   setTimeout(() => { emit({ type: "system", subtype: "task_notification", task_id: "bg1", status: "completed", session_id: sessionId }); say("background task done"); result(false, "background task done", cost); }, Number(bg[1]) * 1000);
 }
 if (kw("TASKOPEN")) emit({ type: "system", subtype: "task_started", task_id: "b1", description: "sleep 600", session_id: sessionId });
+if (kw("BASHHANG")) {
+  const id = "toolu_hang";
+  emit({ type: "assistant", message: { id: crypto.randomUUID(), role: "assistant", model: "fake", content: [{ type: "tool_use", id, name: "Bash", input: { command: "until [ -e lock ]; do sleep 0.5; done" } }] }, session_id: sessionId });
+  let n = 0;
+  setInterval(() => emit({ type: "tool_progress", tool_use_id: `${id}-heartbeat-0`, tool_name: "Bash", parent_tool_use_id: id, elapsed_time_seconds: 30 * ++n, heartbeat: true, session_id: sessionId, uuid: crypto.randomUUID() }), 100);
+  for (let m; (m = await next()); ) emit({ type: "command_lifecycle", command_uuid: m.uuid, state: "queued", uuid: crypto.randomUUID(), session_id: sessionId });
+  await new Promise(() => {});
+}
 if (kw("BIGLINE")) say("x".repeat(10 * 1024 * 1024));
 const tick = kw("TICK");
 if (tick) for (let i = 0; i < Number(tick[1]); i++) { say(`tick ${i}`); await Bun.sleep(100); }

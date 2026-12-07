@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { hostViews } from "../../src/coord/api";
+import { join } from "node:path";
+import { userLine } from "../../src/agent/launch";
 import { agrees, harness, hb, ready, submit, turnEnd, type H } from "./helpers";
 
 const state = (h: ReturnType<typeof harness>, id: string) => h.db.thread(id)!.state;
@@ -706,7 +708,7 @@ describe("sends and cleanup", () => {
     expect(await h.sched.send(id, "also Y")).toEqual({ queued: 1, state: "delivered" });
     const uuid = "00000000-0000-4000-8000-000000000001";
     expect(h.agent.delivered).toEqual([{ host: "a", b: { thread: id, epoch: 1, turn: 1, uuid, text: expect.stringContaining("also Y") } }]);
-    expect(h.sched.queue([]).followUps[0]).toMatchObject({ id, waiting: "delivered to the running turn" });
+    expect(h.sched.queue([]).followUps[0]).toMatchObject({ id, waiting: "delivered, not read yet: claude reads it after its current tool call" });
     await h.sched.tick();
     expect(h.agent.delivered).toHaveLength(1);   // offered once per turn
     const line = JSON.stringify({ subtype: "success", type: "result", is_error: false, result: "done", user_message_uuids: ["11111111-2222-4333-8444-555555555555", uuid] });
@@ -988,6 +990,39 @@ describe("review fixes", () => {
     expect(state(h, waiting)).toBe("running");
     await step(2);
     expect(state(h, waiting)).toBe("stalled");
+  });
+
+  test("stall: a hung Bash call without a timeout does not hold it off, and the report names the message it never read", async () => {
+    const h = harness();
+    h.agent.takes = true;
+    await ready(h, ["a"]);
+    const id = submit(h);
+    await h.sched.tick();
+    // The turn's output is fake-claude's, in the shape real claude gave on two such turns: a Bash tool_use with no
+    // timeout, then only tool_progress, and the delivered message queued behind the call, never read.
+    const p = Bun.spawn([process.execPath, join(import.meta.dir, "../fake-claude.ts"), "-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"],
+      { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+    p.stdin.write(userLine(crypto.randomUUID(), "BASHHANG wait for the lock"));
+    p.stdin.flush();
+    expect((await h.sched.send(id, "also this")).state).toBe("delivered");
+    const d = h.agent.delivered[0]!.b;
+    p.stdin.write(userLine(d.uuid, d.text));
+    p.stdin.flush();
+    let out = "";
+    const reader = p.stdout.getReader();
+    while (!(out.includes(`"command_uuid":"${d.uuid}","state":"queued"`) && out.includes('"tool_progress"'))) out += new TextDecoder().decode((await reader.read()).value);
+    p.kill();
+    const lines = out.split("\n").filter(Boolean);
+    expect(lines.some((l) => l.includes(`"result"`) || l.includes("read mid-turn"))).toBe(false);
+    h.sched.onEvents({ host: "a", thread: id, epoch: 1, turn: 1, offset: 0, lines, nextOffset: out.length });
+    const unit = { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 10 };
+    const step = async (min: number) => { h.advance(min * 60_000); h.sched.onHeartbeat(hb("a", { units: [unit] })); await h.sched.tick(); };
+    for (let i = 0; i < 19; i++) await step(1);
+    expect(state(h, id)).toBe("running");
+    expect(h.sched.queue([]).followUps[0]).toMatchObject({ id, waiting: "delivered, not read yet: claude reads it after its current tool call" });
+    await step(2);
+    expect(state(h, id)).toBe("stalled");
+    expect(h.db.thread(id)!.reason).toBe("stalled: no events and no CPU for 20 min; 1 message(s) sent to it never read");
   });
 
   test("stall after a result: the report carries the result's cost and text and the commit the last periodic push sent", async () => {
