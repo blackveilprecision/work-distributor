@@ -15,9 +15,9 @@ export interface TurnRow {
   thread: string; n: number; epoch: number; host: string; started: number; ended: number | null; kind: string | null;
   cost: number; mem_peak: number; result: string | null; est_mb: number; mem_max: number;
   last_activity: number; cpu_ms: number; committed: number;
-  // CPU in cores: the rate between the last two heartbeats and the highest such rate; cpu_at: the
-  // last heartbeat's time. cpu_max: the quota (0: none); thr_ms: time the quota held the turn back.
-  cpu_rate: number; cpu_peak: number; cpu_at: number | null; cpu_max: number; thr_ms: number;
+  // cpu_rate: cores used between the last two heartbeats; cpu_at: the
+  // last heartbeat's time. cpu_max: the quota (0: none).
+  cpu_rate: number; cpu_at: number | null; cpu_max: number;
   paused_at: number | null; frozen: number;   // paused by the coordinator (overload) since; frozen: the agent reports the unit paused (lowest CPU weight)
   calls: string | null;   // JSON {tool_use id: deadline ms}: the turn's open Bash calls (Scheduler.openCalls)
   est_cpu: number | null;  // the CPU request (cores) the turn started with; null for turns started before 0.4.59
@@ -32,8 +32,8 @@ CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, caller TEXT NOT NULL, re
 CREATE INDEX IF NOT EXISTS threads_state ON threads(state);
 CREATE TABLE IF NOT EXISTS turns(thread TEXT, n INTEGER, epoch INTEGER, host TEXT, started INTEGER, ended INTEGER, kind TEXT,
   cost REAL DEFAULT 0, mem_peak INTEGER DEFAULT 0, result TEXT, est_mb INTEGER, mem_max INTEGER, last_activity INTEGER,
-  cpu_ms INTEGER DEFAULT 0, committed INTEGER DEFAULT 0, cpu_rate REAL DEFAULT 0, cpu_peak REAL DEFAULT 0, cpu_at INTEGER,
-  paused_at INTEGER, frozen INTEGER DEFAULT 0, cpu_max REAL DEFAULT 0, thr_ms INTEGER DEFAULT 0, calls TEXT, est_cpu REAL, PRIMARY KEY(thread, n));
+  cpu_ms INTEGER DEFAULT 0, committed INTEGER DEFAULT 0, cpu_rate REAL DEFAULT 0, cpu_at INTEGER,
+  paused_at INTEGER, frozen INTEGER DEFAULT 0, cpu_max REAL DEFAULT 0, calls TEXT, est_cpu REAL, PRIMARY KEY(thread, n));
 CREATE TABLE IF NOT EXISTS events(thread TEXT, turn INTEGER, "offset" INTEGER, next_offset INTEGER, line TEXT, at INTEGER,
   PRIMARY KEY(thread, turn, "offset"));
 CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, caller TEXT, thread TEXT, body TEXT, created INTEGER,
@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 -- Covering indexes for estimate(), which place() runs for every queued thread each tick: read from the tables, its
 -- columns sit behind each thread's prompt and each turn's result, and it read megabytes a call.
 CREATE INDEX IF NOT EXISTS threads_repo ON threads(repo, size, id);
-CREATE INDEX IF NOT EXISTS turns_done ON turns(thread, ended, started, mem_peak, cpu_ms, cpu_peak, thr_ms);
+CREATE INDEX IF NOT EXISTS turns_done ON turns(thread, ended, started, mem_peak, cpu_ms);
 `;
 
 // The coordinator process is the only writer; every other part goes through the API.

@@ -155,7 +155,7 @@ describe("placement", () => {
     const q = h.sched.queue(hostViews(h.sched));
     expect(q.hosts[0].cpuRequested).toBe(8);
     expect(q.queued[0].waiting).toBe("a: cpu 8 of 8 cores requested, needs 4");
-    expect(h.agent.started[0].b.cpuQuota).toBeUndefined();   // no history: no quota
+    expect(h.agent.started[0].b).toMatchObject({ cpuQuota: 8, cpuWeight: 400 });   // no history: twice the default request of 4
   });
 
   test("a running turn counts the CPU request it started with, after history raises the estimate; one started before est_cpu counts it as it is now", async () => {
@@ -167,7 +167,7 @@ describe("placement", () => {
     // Five heavy turns of the repo end that averaged 6 cores: the request is 6 now.
     h.db.run("INSERT INTO threads(id, caller, repo, size, state) VALUES('old', 'c', 'o/app', 'heavy', 'done')");
     for (let n = 1; n <= 5; n++)
-      h.db.run("INSERT INTO turns(thread, n, epoch, host, started, ended, cpu_ms, cpu_peak) VALUES('old', ?, 1, 'a', 0, 1000, 6000, 6)", n);
+      h.db.run("INSERT INTO turns(thread, n, epoch, host, started, ended, cpu_ms) VALUES('old', ?, 1, 'a', 0, 1000, 6000)", n);
     expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).cpu).toBe(6);
     const requested = () => hostViews(h.sched)[0].cpuRequested;
     expect(requested()).toBe(8);
@@ -175,27 +175,36 @@ describe("placement", () => {
     expect(requested()).toBe(10);
   });
 
-  test("a CPU request is the median of the repo's turns' average use; the quota the p90 of their busiest, half again when throttled", async () => {
+  test("a CPU request is the median of the repo's turns' average use; a turn's quota is twice it and its weight 100 per core", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 60000 });
     const est = () => h.sched.estimate({ repo: "o/app", size: null });
-    for (const [avg, peak] of [[0.5, 1.2], [0.7, 1.4], [1.1, 2.1], [0.4, 1.0], [0.6, 1.3]]) {
-      expect(est()).toMatchObject({ cpu: 1, quota: 0 });   // the default, with no quota, until five turns are measured
+    for (const avg of [0.5, 0.7, 0.2, 0.4, 1.9]) {
+      expect(est()).toEqual({ mb: 2048, cpu: 1 });   // the default until five turns are measured
       const id = submit(h);
       await h.sched.tick();
+      expect(h.agent.started.at(-1)!.b).toMatchObject({ cpuQuota: 2, cpuWeight: 100 });
       h.advance(10_000);
       h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
-      // 2.1 cores at its busiest, but held back for half of its 10 s: it needed more than its quota
-      h.db.run("UPDATE turns SET cpu_ms=?, cpu_peak=?, thr_ms=? WHERE thread=?", avg * 10_000, peak, peak === 2.1 ? 5_000 : 500, id);
+      h.db.run("UPDATE turns SET cpu_ms=? WHERE thread=?", avg * 10_000, id);
     }
-    expect(est()).toMatchObject({ cpu: 1, quota: 3.5 });   // median 0.6 (the p90 would be 1.1) and 2.1 x 1.5, rounded up to half cores
-    h.db.run("UPDATE turns SET thr_ms=0");
-    expect(est()).toMatchObject({ cpu: 1, quota: 2.5 });
+    expect(est().cpu).toBe(0.5);   // the median, 0.5 (the p90 would be 1.9)
     submit(h);
     await h.sched.tick();
-    expect(h.agent.started.at(-1)!.b.cpuQuota).toBe(2.5);
-    expect(h.sched.queue(hostViews(h.sched)).hosts[0].cpuRequested).toBe(1);   // a running turn counts the request as it is now
-    expect(h.sched.estimate({ repo: "o/app", size: "heavy" })).toMatchObject({ cpu: 4, quota: 0 });   // each size its own
+    expect(h.agent.started.at(-1)!.b).toMatchObject({ cpuQuota: 1, cpuWeight: 50 });
+    expect(h.sched.queue(hostViews(h.sched)).hosts[0].cpuRequested).toBe(0.5);
+    expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).cpu).toBe(4);   // each size its own
+  });
+
+  test("a turn's quota is at most the host's cores", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 100_000, cores: 8 });
+    h.db.run("INSERT INTO threads(id, caller, repo, size, state) VALUES('old', 'c', 'o/app', 'heavy', 'done')");
+    for (let n = 1; n <= 5; n++)
+      h.db.run("INSERT INTO turns(thread, n, epoch, host, started, ended, cpu_ms) VALUES('old', ?, 1, 'a', 0, 1000, 5500)", n);
+    submit(h, { size: "heavy" });
+    await h.sched.tick();
+    expect(h.agent.started.at(-1)!.b).toMatchObject({ cpuQuota: 8, cpuWeight: 550 });   // 2 x 5.5 is 11, over the 8 cores
   });
 
   test("an even count of turns takes the mean of the middle two as the median request", async () => {
@@ -206,7 +215,7 @@ describe("placement", () => {
       await h.sched.tick();
       h.advance(10_000);
       h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
-      h.db.run("UPDATE turns SET cpu_ms=?, cpu_peak=? WHERE thread=?", avg * 10_000, avg, id);
+      h.db.run("UPDATE turns SET cpu_ms=? WHERE thread=?", avg * 10_000, id);
     }
     expect(h.sched.estimate({ repo: "o/app", size: null }).cpu).toBe(6);   // (5.5 + 5.9) / 2 = 5.7, up to the half core; the p90 gave 11
   });
