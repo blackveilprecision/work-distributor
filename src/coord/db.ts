@@ -6,7 +6,7 @@ import type { ThreadState, ThreadView } from "../shared/types";
 
 export interface ThreadRow {
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;
-  prompt: string; model: string | null; runner: "claude" | "pi" | null; billing: "api" | "session" | null; effort: string | null; account: string | null; requires: string; size: string | null; priority: number; ttl_hours: number;
+  prompt: string; model: string | null; runner: "claude" | "pi" | null; billing: "api" | "session" | null; effort: string | null; account: string | null; requires: string; size: string | null; priority: number; ttl_hours: number | null;
   state: ThreadState; host: string | null; epoch: number; turns: number; head: string | null; cost: number;
   last_message: string | null; reason: string | null; session_id: string; released: number;
   created: number; updated: number; idle_at: number | null; final_at: number | null;
@@ -26,7 +26,7 @@ export interface HostRow { name: string; hb: string; seen: number; state: string
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, caller TEXT NOT NULL, repo TEXT, ref TEXT, branch TEXT, tag TEXT,
-  prompt TEXT, model TEXT, runner TEXT, billing TEXT, effort TEXT, requires TEXT, size TEXT, priority INTEGER DEFAULT 0, ttl_hours REAL DEFAULT 24, state TEXT,
+  prompt TEXT, model TEXT, runner TEXT, billing TEXT, effort TEXT, requires TEXT, size TEXT, priority INTEGER DEFAULT 0, ttl_hours REAL, state TEXT,
   host TEXT, epoch INTEGER DEFAULT 0, turns INTEGER DEFAULT 0, head TEXT, cost REAL DEFAULT 0, last_message TEXT, reason TEXT,
   session_id TEXT, released INTEGER DEFAULT 0, created INTEGER, updated INTEGER, idle_at INTEGER, final_at INTEGER, account TEXT);
 CREATE INDEX IF NOT EXISTS threads_state ON threads(state);
@@ -65,6 +65,11 @@ export class Db {
     this.raw.exec(SCHEMA);
     try { this.raw.exec("ALTER TABLE turns ADD COLUMN calls TEXT"); } catch {}   // a database from before 0.4.57
     try { this.raw.exec("ALTER TABLE turns ADD COLUMN est_cpu REAL"); } catch {}   // a database from before 0.4.59
+    // Before 0.4.65 every thread stored its TTL, 24 by default; NULL now means the default, which is 6 hours. SQLite cannot change a column's
+    // default, and a stored 24 cannot be told from an explicit one, so those rows (explicit ones too) take the new default once.
+    if ((this.raw.query("PRAGMA user_version").get() as { user_version: number }).user_version === 0) {
+      this.raw.exec("UPDATE threads SET ttl_hours=NULL WHERE ttl_hours=24; PRAGMA user_version=1");
+    }
   }
   all<T>(sql: string, ...p: any[]): T[] { return this.raw.query(sql).all(...p) as T[]; }
   get<T>(sql: string, ...p: any[]): T | null { return (this.raw.query(sql).get(...p) as T) ?? null; }

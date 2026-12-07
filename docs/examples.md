@@ -181,7 +181,7 @@ wd_release {"thread": "a60b3ef6"}
 wd release a60b3ef6
 ```
 
-This removes the worktree; the pushed branch stays. Idle threads also close by themselves after `ttl` hours (default 24).
+This removes the worktree; the pushed branch stays. Idle threads also close by themselves after `ttl` hours (default 6).
 Releasing writes no report.
 
 ## Running many threads from one session

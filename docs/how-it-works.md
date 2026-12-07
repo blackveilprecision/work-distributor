@@ -25,7 +25,7 @@ Everything is one binary (`src/main.ts`), compiled with `bun build --compile`.
 
 States: `queued → running → idle → done`, with side exits `failed`, `lost`, `stalled` and `cancelled`.
 - `idle`: the last turn finished, a report was sent, and the worktree, build output (`target/`) included, is kept for `send`, so a follow-up builds warm. Each thread has its own worktree; the disk floor stops new turns on a full host.
-- `done`: the caller released the thread, or its TTL (default 24 h) passed after the last turn.
+- `done`: the caller released the thread, or its TTL (default 6 h) passed after the last turn.
 - Final threads have their worktree removed 24 h after they end.
 
 ## Placement

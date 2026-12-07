@@ -47,6 +47,7 @@ export function httpAgent(hostCfg: (name: string) => HostCfg | undefined): Agent
 }
 
 const DAY = 86_400_000;
+const TTL_HOURS = 6;   // an idle thread keeps its worktree (with its build output, often 8-28 GB) this long
 // Events (the step log behind `wd tail`) are kept this long after a thread ends; the report keeps the result.
 const EVENTS_KEEP = 3 * DAY;
 // A thread still queued after this long gets one report saying why, unless some host it could run on is only busy.
@@ -107,7 +108,7 @@ export class Scheduler {
       `INSERT INTO threads(id,caller,repo,ref,branch,tag,prompt,model,runner,billing,effort,requires,size,priority,ttl_hours,state,session_id,created,updated)
        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)`,
       id, r.caller, r.repo, r.ref ?? repo.defaultRef, r.branch ?? `wd/${id}`, r.tag ?? null, r.prompt, r.model ?? null,
-      r.runner ?? null, r.billing ?? "session", r.effort ?? null, JSON.stringify(r.requires ?? []), r.size ?? null, pr, r.ttlHours ?? 24, crypto.randomUUID(), t, t);
+      r.runner ?? null, r.billing ?? "session", r.effort ?? null, JSON.stringify(r.requires ?? []), r.size ?? null, pr, r.ttlHours ?? null, crypto.randomUUID(), t, t);
     const ahead = this.db.get<{ c: number }>(
       "SELECT COUNT(*) c FROM threads WHERE state='queued' AND (priority>? OR (priority=? AND created<=?))", pr, pr, t)!.c;
     return { id, position: ahead };
@@ -705,7 +706,7 @@ export class Scheduler {
   private async cleanup() {
     const now = this.now();
     for (const t of this.db.all<ThreadRow>(
-      "SELECT * FROM threads WHERE state='idle' AND idle_at+ttl_hours*3600000<? AND NOT EXISTS(SELECT 1 FROM sends WHERE thread=threads.id)", now))
+      "SELECT * FROM threads WHERE state='idle' AND idle_at+COALESCE(ttl_hours,?)*3600000<? AND NOT EXISTS(SELECT 1 FROM sends WHERE thread=threads.id)", TTL_HOURS, now))
       this.finish(t.id, "done", "ttl");
     for (const t of this.db.all<ThreadRow>(
       `SELECT * FROM threads WHERE released=0 AND host IS NOT NULL
