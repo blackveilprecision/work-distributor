@@ -113,4 +113,19 @@ describe("GET /queue", () => {
     expect(q.idle).toEqual([{ id: t3, caller: "orch:x", repo: "o/rs", tag: null, host: "b", since: h.clock.t, turns: 1, lastMessage: "r".repeat(600) }]);   // t1 has a follow-up waiting
     expect(queueText(q)).toContain(`idle (1)\n  ${t3}  b  -  1 turn  `);
   });
+
+  test("callers with a report unacknowledged for over 30 min are named, with whether anything listens", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const t = submit(h);
+    await h.sched.tick();
+    h.sched.onTurnEnd(turnEnd("a", t, 1, 1));
+    expect(queue(h).silentCallers).toEqual([]);
+    h.advance(31 * 60_000);
+    let q = queue(h);
+    expect(q.silentCallers).toEqual([{ caller: "orch:x", unacked: 1, oldestUnackedReportSec: 31 * 60, listening: false }]);
+    expect(queueText(q)).toContain("callers not reading reports (1)\n  orch:x  1 unacked, oldest ");
+    for (const r of h.reports.pending(null)) h.reports.ack(r.id);
+    expect(queue(h).silentCallers).toEqual([]);
+  });
 });

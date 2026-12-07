@@ -7,6 +7,9 @@
 #   <version>          first sets package.json's version, commits that ("wd <version>") and pushes it to main.
 #   --deploy <host>    then runs `wd coord install <host>` and waits until every host that is ok runs the new agent
 #                      (agents update themselves to the coordinator's version). Hosts not ok are listed, not waited for.
+#                      Then a one-line smoke thread pinned to each of those hosts must end without error within 10 min
+#                      (one still queued then, on a host busy with real work, is named, not failed).
+#   Release at most once a day unless a live incident needs the fix: batch changes into one release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -79,7 +82,40 @@ for _ in $(seq 60); do
     const old = hs.filter((h) => h.state === "ok" && h.agentVersion !== v).map((h) => `${h.name}=${h.agentVersion}`);
     const away = hs.filter((h) => h.state !== "ok").map((h) => `${h.name} (${h.state})`);
     console.log(old.length ? old.join(" ") : `done${away.length ? `; not waited for: ${away.join(", ")}` : ""}`);' "$v")
-  case "$left" in done*) echo "every host that is ok runs $v${left#done}"; exit 0 ;; esac
+  case "$left" in done*) echo "every host that is ok runs $v${left#done}"; break ;; esac
   sleep 10
 done
-echo "agents still not on $v after 10 minutes: $left"; exit 1
+case "$left" in done*) ;; *) echo "agents still not on $v after 10 minutes: $left"; exit 1 ;; esac
+
+# Smoke: a haiku turn pinned to each ok host (a host's name is a label) on wd's own repo, in an inbox of its own.
+smoke=(--caller release-smoke)
+"$wd" repo ls "${smoke[@]}" | grep -q '^blackveilprecision/work-distributor' || "$wd" repo add blackveilprecision/work-distributor --doctor "git --version" "${smoke[@]}"
+ids=()
+for h in $("$wd" hosts --json | bun -e 'for (const h of JSON.parse(await Bun.stdin.text())) if (h.state === "ok") console.log(h.name)'); do
+  ids+=("$h=$("$wd" submit blackveilprecision/work-distributor "Reply with exactly: ok" --require "$h" --model haiku --priority --ttl 0 --tag "smoke v$v" "${smoke[@]}" | bun -e 'console.log(JSON.parse(await Bun.stdin.text()).id)')")
+done
+echo "smoke threads: ${ids[*]}"
+# A thread that ends with an error, or starts and does not end, fails the release. One still queued at the deadline
+# (a host busy with real work) is named with the queue's reason, not failed: its agent already reported the new version.
+out=$(bun -e '
+  const [wd, ...want] = process.argv.slice(1), c = ["--caller", "release-smoke"];
+  const verdict = async (last) => {
+    const rs = await Bun.$`${wd} reports ${c}`.json(), res = [];
+    for (const [h, id] of want.map((x) => x.split("="))) {
+      const r = rs.findLast((r) => r.thread === id && (r.kind === "final" || r.state === "idle"));
+      if (r) { res.push(r.isError || !["idle", "done"].includes(r.state) ? `${h} FAILED (${r.state}: ${r.reason ?? r.message ?? ""})` : `${h} ok`); continue; }
+      if (!last) return null;
+      const t = await Bun.$`${wd} status ${id} ${c}`.json(), q = await Bun.$`${wd} queue --json ${c}`.json();
+      res.push(t.state === "queued" ? `${h} not run (${q.queued.find((e) => e.id === id)?.waiting ?? "queued"})` : `${h} FAILED (${t.state} after 10 min)`);
+    }
+    return res.join(", ");
+  };
+  for (let i = 0; i < 60; i++) { const v = await verdict(i === 59); if (v) { console.log(v); break; } await Bun.sleep(10_000); }' "$wd" "${ids[@]}")
+# Acknowledge and free the smoke threads whatever happened, so they leave no unread inbox and no worktree.
+for x in "${ids[@]}"; do "$wd" release "${x#*=}" "${smoke[@]}" >/dev/null 2>&1 || "$wd" cancel "${x#*=}" "${smoke[@]}" >/dev/null 2>&1 || true; done
+"$wd" reports "${smoke[@]}" | bun -e 'console.log(JSON.parse(await Bun.stdin.text()).map((r) => r.id).join(" "))' | xargs "$wd" ack "${smoke[@]}" 2>/dev/null || true
+case "$out" in
+  "") echo "smoke: no verdict"; exit 1 ;;
+  *FAILED*) echo "smoke: $out"; exit 1 ;;
+  *) echo "smoke: $out" ;;
+esac

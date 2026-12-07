@@ -47,6 +47,8 @@ export function httpAgent(hostCfg: (name: string) => HostCfg | undefined): Agent
 const DAY = 86_400_000;
 // Events (the step log behind `wd tail`) are kept this long after a thread ends; the report keeps the result.
 const EVENTS_KEEP = 3 * DAY;
+// A thread still queued after this long gets one report saying why, so its caller does not wait blind.
+const QUEUE_WAIT_MS = 15 * 60_000, SILENT_MS = 30 * 60_000;
 // The host-login hold keeps its pre-account key, so a hold armed before an upgrade still holds after it.
 export const holdKey = (account: string) => (account ? `hold:${account}` : "hold_until");
 const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
@@ -429,7 +431,7 @@ export class Scheduler {
     if (this.busy) return;
     this.busy = true;
     try {
-      for (const step of [this.hosts, this.stalls, this.sends, this.doctors, this.place, this.cleanup, () => this.reports.retry()])
+      for (const step of [this.hosts, this.stalls, this.sends, this.doctors, this.place, this.waits, this.cleanup, () => this.reports.retry()])
         try { await step.call(this); } catch (e) { console.error("tick step failed:", e); }
     } finally { this.busy = false; }
   }
@@ -637,6 +639,17 @@ export class Scheduler {
       this.db.raw.exec("PRAGMA incremental_vacuum");
   }
 
+  private waits() {
+    const now = this.now(), late = this.db.all<ThreadRow>(
+      "SELECT * FROM threads WHERE state='queued' AND created<? AND NOT EXISTS(SELECT 1 FROM reports WHERE thread=threads.id)", now - QUEUE_WAIT_MS);
+    if (!late.length) return;
+    const q = this.queue([]);
+    for (const t of late) {
+      const waiting = q.queued.find((e) => e.id === t.id)?.waiting;
+      if (waiting) this.reports.add(t.id, "turn", { reason: `queued ${Math.round((now - t.created) / 60_000)} min: ${waiting}` });
+    }
+  }
+
   // Read-only: the same checks place() and sends() make, phrased as why each waiting entry has not started.
   queue(hosts: HostView[]): QueueView {
     const now = this.now(), until = this.holdOf(""), rows = this.db.all<HostRow>("SELECT * FROM hosts ORDER BY name");
@@ -662,11 +675,14 @@ export class Scheduler {
     });
     const idle = this.db.all<ThreadRow>("SELECT * FROM threads WHERE state='idle' AND NOT EXISTS(SELECT 1 FROM sends WHERE thread=threads.id) ORDER BY idle_at DESC")
       .map((t) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, host: t.host, since: t.idle_at ?? t.updated, turns: t.turns, lastMessage: t.last_message?.slice(0, 600) ?? null }));
+    const silentCallers = this.db.all<{ caller: string; n: number; oldest: number }>(
+      "SELECT caller, COUNT(*) n, MIN(created) oldest FROM reports WHERE acked IS NULL GROUP BY caller HAVING MIN(created)<? ORDER BY oldest", now - SILENT_MS)
+      .map((r) => ({ caller: r.caller, unacked: r.n, oldestUnackedReportSec: Math.round((now - r.oldest) / 1000), listening: this.reports.listening(r.caller) }));
     const repoIds = Object.keys(this.repos()).sort();
     const running = this.db.all<ThreadRow & { started: number; cpu_rate: number; mem_peak: number; paused_at: number | null }>(
       "SELECT t.*, u.started, u.cpu_rate, u.mem_peak, u.paused_at FROM threads t JOIN turns u ON u.thread=t.id AND u.n=t.turns WHERE t.state='running' ORDER BY u.started");
     return {
-      holdUntil: now < until ? until : null, accountHolds, queued, followUps, idle,
+      holdUntil: now < until ? until : null, accountHolds, queued, followUps, idle, silentCallers,
       hosts: hosts.map((h) => ({ ...h, threads: running.filter((t) => t.host === h.name)
         .map((t) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, turn: t.turns, startedAt: t.started,
           activity: steps(this.db, t.id, t.turns, { n: 1, results: false }).steps[0] ?? null,

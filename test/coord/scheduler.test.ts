@@ -109,6 +109,22 @@ describe("placement", () => {
     expect(h.agent.started[0].host).toBe("b");
   });
 
+  test("a thread queued over 15 min gets one report saying why", async () => {
+    const h = harness();
+    await ready(h, ["a"], { diskFreePct: 10 });
+    const id = submit(h);
+    await h.sched.tick();
+    expect(h.reports.pending(null)).toHaveLength(0);
+    h.advance(16 * 60_000);
+    h.sched.onHeartbeat(hb("a", { diskFreePct: 10 }));
+    await h.sched.tick();
+    await h.sched.tick();
+    const r = h.reports.pending(null);
+    expect(r).toHaveLength(1);
+    expect(r[0]).toMatchObject({ thread: id, kind: "turn", state: "queued" });
+    expect(r[0].reason).toMatch(/^queued 16 min: a: disk/);
+  });
+
   test("heavy hint uses 8192 MB while there is no history", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 8000 });
