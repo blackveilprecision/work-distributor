@@ -41,8 +41,6 @@ On a Mac, with the change committed on `main`: `scripts/release.sh <version> --d
 3. Publishing starts `.github/workflows/release.yml` on Linux: it adds `wd-linux-{x64,arm64}` and `SHA256SUMS` to the release and commits `Formula/wd.rb` (from `scripts/formula.ts`) to `main`. The script waits for it.
 4. With `--deploy`, it runs `wd coord install <host>` and waits until every host that is ok reports the new version in `wd hosts` (agents update themselves). Hosts not ok are named, not waited for. Then it submits a haiku smoke thread on this repo pinned to each of those hosts (caller `release-smoke`) and fails if one ends with an error or starts and does not end within 10 min; one still queued on a busy host is named, not failed.
 
-Release at most once a day unless a live incident needs the fix: batch changes into one release.
-
 CI (`.github/workflows/ci.yml`) runs tsc, the build and the coordinator and client tests on Linux; the full suite is yours to run on macOS.
 
 ## Deploying a change
