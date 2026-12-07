@@ -93,10 +93,11 @@ wd hosts --repo acme/shop   # per host: eligible, or why its threads would not g
 
 # 4. Install the plugin for the Claude Code sessions that will submit work. It runs `wd mcp`, so `wd` must be on PATH in
 #    those sessions (brew's, or ~/.local/bin, where the `local` installs above put it).
-#    See "From a Claude Code session" for what the flag does.
+#    See "From a Claude Code session" for which channel flag to use.
 claude plugin marketplace add blackveilprecision/work-distributor   # or the path of a checkout
 claude plugin install wd@wd
-claude --dangerously-load-development-channels plugin:wd@wd
+claude --channels plugin:wd@wd                               # with the managed settings below
+claude --dangerously-load-development-channels plugin:wd@wd  # without them
 ```
 
 What the commands do:
@@ -200,7 +201,7 @@ It also brings a short skill. Reports reach the session in two ways:
 - **Hook backup:** on the next prompt, any report that wasn't acknowledged is added to the context.
 
 Step 4 of Setup installs it and starts a session with it.
-- Channels are a Claude Code research preview. A plugin outside the allowlist needs this flag, and a confirmation prompt appears on start.
+- Channels are a Claude Code research preview. With managed settings (`/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `/etc/claude-code/managed-settings.json` on Linux) that set `"channelsEnabled": true` and list wd in `"allowedChannelPlugins": [{"plugin": "wd", "marketplace": "wd"}]`, start sessions with `claude --channels plugin:wd@wd`. Otherwise `--dangerously-load-development-channels plugin:wd@wd` still works, but asks for confirmation on every start.
 - Without the flag, the tools and the hook still work; reports just arrive on your next prompt instead of waking the session.
 - Headless `claude -p` sessions can't receive channel events.
 - The plugin runs `wd mcp`, so `wd` must be on PATH. Otherwise, set the plugin's `WD_BIN` option with `claude plugin configure wd@wd`.
