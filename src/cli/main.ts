@@ -58,7 +58,7 @@ export function queueText(q: QueueView): string {
   for (const t of q.idle ?? []) out.push(`  ${[t.id, t.host ?? "-", t.tag ?? "-", `${t.turns} turn${t.turns === 1 ? "" : "s"}`, ago(t.since)].join("  ")}`);
   out.push("hosts");
   for (const h of q.hosts) {
-    out.push(`  ${[h.name, h.state, runs(h), cpu(h), mem(h), `disk=${h.diskFreePct}%`, h.reason ?? ""].join("  ").trimEnd()}`);
+    out.push(`  ${[h.name, h.state, runs(h), cpu(h), mem(h), `disk=${h.diskFreePct}% free`, h.reason ?? ""].join("  ").trimEnd()}`);
     for (const t of h.threads) {
       out.push(`    ${[t.id, t.repo, t.tag ?? "-", t.caller, `turn ${t.turn}`, ago(t.startedAt), `cpu=${t.cpu}`, `mem=${t.memPeakMb}MB`, t.paused ? "paused" : ""].filter(Boolean).join("  ")}`);
       if (t.activity) out.push(`      ${t.activity.at ? `${ago(t.activity.at)} ago` : "earlier"}: ${t.activity.text}`);
@@ -218,7 +218,7 @@ const hosts = defineCommand({
     const all = (await call(cfgOf(args), "GET", `/hosts${args.repo ? qs({ repo: args.repo }) : ""}`)) as HostView[];
     if (args.json) return json(all);
     for (const h of all)
-      console.log([h.name, h.state, h.draining ? "draining" : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), `disk=${h.diskFreePct}%`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
+      console.log([h.name, h.state, h.draining ? "draining" : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), `disk=${h.diskFreePct}% free`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
         h.reason ?? "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
   },
