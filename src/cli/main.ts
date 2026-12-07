@@ -56,6 +56,8 @@ export function queueText(q: QueueView): string {
   for (const t of q.followUps) out.push(`  ${[t.id, t.host ?? "-", t.tag ?? "-", `${t.count} send${t.count > 1 ? "s" : ""}`, ago(t.since), t.waiting ?? "starting"].join("  ")}`);
   if (q.idle?.length) out.push(`idle (${q.idle.length})`);
   for (const t of q.idle ?? []) out.push(`  ${[t.id, t.host ?? "-", t.tag ?? "-", `${t.turns} turn${t.turns === 1 ? "" : "s"}`, ago(t.since)].join("  ")}`);
+  if (q.silentCallers?.length) out.push(`callers not reading reports (${q.silentCallers.length})`);
+  for (const c of q.silentCallers ?? []) out.push(`  ${c.caller}  ${c.unacked} unacked, oldest ${ago(Date.now() - c.oldestUnackedReportSec * 1000)}  ${c.listening ? "listening" : "nothing listening"}`);
   out.push("hosts");
   for (const h of q.hosts) {
     out.push(`  ${[h.name, h.state, runs(h), cpu(h), mem(h), `disk=${h.diskFreePct}% free`, h.reason ?? ""].join("  ").trimEnd()}`);
@@ -220,7 +222,7 @@ const hosts = defineCommand({
     for (const h of all)
       console.log([h.name, h.state, h.draining ? "draining" : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), `disk=${h.diskFreePct}% free`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
-        h.reason ?? "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
+        h.reason ?? "", h.loginError && !h.reason?.includes(h.loginError) ? `login: ${h.loginError}` : "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
   },
 });
 

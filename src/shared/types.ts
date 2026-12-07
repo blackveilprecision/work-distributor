@@ -63,6 +63,7 @@ export interface HostView {
   running: number; maxThreads: number | null;   // null: no cap, memory and CPU decide
   draining: boolean;           // starts nothing new until undrained (wd host drain)
   agentVersion: string | null; claudeVersion: string | null; loginExpiresAt: number | null; lastSeenAt: number | null;
+  loginError: string | null;   // the host's own claude login check fails; threads on account tokens still run there
   piVersion: string | null; piOk: boolean; piError: string | null;   // the pi runner's readiness (nulls before 0.4.8)
   accounts: string[];          // the Claude accounts whose tokens the host has (see Heartbeat.accounts)
   doctorFailed: string[];      // repos whose doctor fails here: none of their threads go to this host
@@ -80,6 +81,8 @@ export interface QueueView {
   followUps: (QueueEntry & { count: number; texts: string[] })[];   // sends waiting to start a turn on their thread's host, each cut at 500
   // Finished a turn, worktree kept for a follow-up or a release; not using a slot. lastMessage cut at 600 chars.
   idle: { id: string; caller: string; repo: string; tag: string | null; host: string | null; since: number; turns: number; lastMessage: string | null }[];
+  // Callers whose oldest unacknowledged report is over 30 min old; listening: a report stream or webhook is there for it now.
+  silentCallers: { caller: string; unacked: number; oldestUnackedReportSec: number; listening: boolean }[];
   hosts: (HostView & {
     threads: { id: string; caller: string; repo: string; tag: string | null; turn: number; startedAt: number; activity: Step | null;
       cpu: number; memPeakMb: number; paused: boolean }[];      // cpu: cores the turn used between its last two heartbeats

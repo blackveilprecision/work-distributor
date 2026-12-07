@@ -105,7 +105,9 @@ A report holds:
 - the turn's cost and wall time;
 - for failures, the reason.
 
-Reports stay until acknowledged. There are four ways to get them:
+A thread still queued 15 min after it was submitted gets one `turn` report (state `queued`) whose reason is `queued <n> min: ` and what `wd queue` says about it, such as each host's failing floor.
+
+Reports stay until acknowledged. `GET /queue` lists in `silentCallers` (`wd queue`: "callers not reading reports") each caller whose oldest unacknowledged report is over 30 min old, with the count, `oldestUnackedReportSec` and whether a report stream or webhook is there for it now. `wd submit`'s warning only covers the moment of submitting. There are four ways to get them:
 - **Webhook:** `PUT /callers/<name> {"webhook": url}`. Reports are POSTed with retries and backoff, and acknowledged on a 2xx.
 - **SSE:** `GET /reports/stream?caller=` sends the unacknowledged backlog, then new reports as they come.
 - **Polling or the CLI:** `GET /reports?caller=` or `wd reports --pending`. The caller acknowledges with `POST /reports/<id>/ack` or `wd ack`.
@@ -135,7 +137,7 @@ Reports stay until acknowledged. There are four ways to get them:
 Every heartbeat (15 s) carries the agent's probe:
 - OS, cores, total and available memory, free disk;
 - `claude --version`;
-- a headless login check (and pi's, when configured), cached for an hour and rechecked after two minutes when it fails. A usage-limit answer counts as a working login (the usage-limit hold covers it), so a limited subscription is neither probed every two minutes nor refused for api-billed turns. Each is a real model call of up to 120 s, so a heartbeat waits for one at most 5 s and otherwise carries the last result while the check finishes in the background: a slow check under load must not silence the host, or the coordinator declares it lost. `GET /probe` (doctor, install) waits for the real result;
+- a headless login check (and pi's, when configured), cached for an hour; a failing one is rechecked after 2, 4, 8 … minutes, at most hourly. On a host with account tokens it runs with the first account's token, the credential its session-billed claude turns use, so such a host needs no login of its own; its error then starts `account <name>:`. A failing check refuses only a host without accounts; `wd hosts` shows it as `login: …` either way. A usage-limit answer counts as a working login (the usage-limit hold covers it), so a limited subscription is neither probed again soon nor refused for api-billed turns. Each is a real model call of up to 120 s, so a heartbeat waits for one at most 5 s and otherwise carries the last result while the check finishes in the background: a slow check under load must not silence the host, or the coordinator declares it lost. `GET /probe` (doctor, install) waits for the real result;
 - on Linux, lingering and cgroup v2.
 
 A host with any problem is `refused`, and the reason is shown in `wd hosts`.

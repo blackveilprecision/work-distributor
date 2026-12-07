@@ -4,8 +4,12 @@ import { cpus, freemem, loadavg, totalmem, userInfo } from "node:os";
 import { join } from "node:path";
 import type { Probe } from "../shared/types";
 import { type AgentConfig, envFromFile, run } from "./config";
+import { accountNames } from "./launch";
 
-interface Login { at: number; ok: boolean; error: string | null; expires: number | null; claude: string }
+interface Login { at: number; ok: boolean; error: string | null; expires: number | null; claude: string; account: string; fails: number }
+// A good check is kept for an hour. A failing one is retried after 2, 4, 8 ... minutes, at most hourly: a host whose
+// own login stays broken (its threads run on account tokens) would otherwise start a session every two minutes.
+const fresh = (c: { at: number; ok: boolean; fails?: number }) => Date.now() - c.at < (c.ok ? 3_600_000 : Math.min(60, 2 ** (c.fails ?? 1)) * 60_000);
 let login: Login | null = null, gen = 0;
 // A check still running when the cache is reset must not store its (now stale) result afterwards, and a result is
 // only reused for the claude it checked (several agents share this module in tests).
@@ -18,17 +22,17 @@ export function noteTurnResult(r: { isError: boolean; text: string | null } | nu
 
 const noKeys = (env: Record<string, string>) => Object.fromEntries(Object.entries(env).filter(([k]) => !k.endsWith("_API_KEY")));
 
-interface Pi { at: number; ok: boolean; error: string | null; version: string | null }
+interface Pi { at: number; ok: boolean; error: string | null; version: string | null; fails: number }
 let pi: Pi | null = null, piGen = 0;
 export const resetPiCache = () => { pi = null; piGen++; };
 
 // pi's readiness: the binary answers, and one tiny real call on the probe model succeeds, in the same fixed
 // environment a turn gets. Cached like the login check.
 export async function piCheck(cfg: AgentConfig): Promise<Pi> {
-  if (pi && Date.now() - pi.at < (pi.ok ? 3_600_000 : 120_000)) return pi;
+  if (pi && fresh(pi)) return pi;
   const user = process.env.USER ?? userInfo().username, mine = piGen;
   const env = { ...envFromFile(cfg.envFile), HOME: process.env.HOME ?? userInfo().homedir, USER: user, LOGNAME: user, PATH: process.env.PATH };
-  const fail = (error: string, version: string | null = null): Pi => { const r = { at: Date.now(), ok: false, error, version }; if (mine === piGen) pi = r; return r; };
+  const fail = (error: string, version: string | null = null): Pi => { const r = { at: Date.now(), ok: false, error, version, fails: (pi?.fails ?? 0) + 1 }; if (mine === piGen) pi = r; return r; };
   const v = await run([cfg.pi!, "--version"], { timeout: 20_000 });
   if (!v.ok) return fail(`pi not runnable (${cfg.pi}): ${v.err.slice(0, 200)}`);
   const version = v.out.split(/\s+/)[0] || null;
@@ -36,32 +40,39 @@ export async function piCheck(cfg: AgentConfig): Promise<Pi> {
     cwd: cfg.dataDir, timeout: 120_000, env,
   });
   if (!r.ok || !r.out.trim()) return fail(r.ok ? "pi -p produced no output" : `pi -p failed (exit ${r.code}): ${(r.err || r.out).slice(0, 300)}`, version);
-  const out: Pi = { at: Date.now(), ok: true, error: null, version };
+  const out: Pi = { at: Date.now(), ok: true, error: null, version, fails: 0 };
   if (mine === piGen) pi = out;
   return out;
 }
 
-// The login check costs a real (tiny) model call, so a good result is kept for an hour. A bad one is rechecked
-// after two minutes, so a fixed login is noticed without hammering.
+// The login check costs a real (tiny) model call; see `fresh` for how long a result is kept. On a host with account
+// tokens every session-billed claude turn bills an account, so the check uses the first account's token, not the
+// host's own login, which such a host does not need.
+const same = (l: Login | null, cfg: AgentConfig, account: string): l is Login => !!l && l.claude === cfg.claude && l.account === account;
 export async function loginCheck(cfg: AgentConfig): Promise<Login> {
-  if (login && login.claude === cfg.claude && Date.now() - login.at < (login.ok ? 3_600_000 : 120_000)) return login;
+  const account = accountNames(cfg)[0] ?? "";
+  if (same(login, cfg, account) && fresh(login)) return login;
   const user = process.env.USER ?? userInfo().username, mine = gen;
+  const token = account ? readFileSync(join(cfg.accountsDir!, `${account}.token`), "utf8").trim() : "";
   // The same fixed environment a turn gets (env -i): a login that only works from the agent's own env is no login.
   // Without the envFile's API keys, as a session-billed (default) turn runs: this checks the subscription login itself.
   const r = await run([cfg.claude, "-p", "ok", "--model", "haiku", "--output-format", "json", "--max-turns", "1"], {
     cwd: cfg.dataDir, timeout: 120_000,
-    env: { ...noKeys(envFromFile(cfg.envFile)), HOME: process.env.HOME ?? userInfo().homedir, USER: user, LOGNAME: user, PATH: process.env.PATH },
+    env: { ...noKeys(envFromFile(cfg.envFile)), HOME: process.env.HOME ?? userInfo().homedir, USER: user, LOGNAME: user, PATH: process.env.PATH,
+      ...(token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : {}) },
   });
   let res: any = null;
   try { const j = JSON.parse(r.out); res = Array.isArray(j) ? j.findLast((e) => e?.type === "result") : j; } catch {}
   let error: string | null = null;
   // A usage limit is no broken login: the login works, and holding starts is the coordinator's usage-limit hold.
-  // Counted good, it is rechecked hourly, not every two minutes, and the host is not refused for api-billed turns.
+  // Counted good, it is rechecked hourly, and the host is not refused for api-billed turns.
   const limited = !!res?.is_error && /usage limit|limit reached|hit your .*limit/i.test(String(res.result));
   if (!res) error = `claude -p gave no result (exit ${r.code}): ${(r.err || r.out).slice(0, 300)}`;
   else if ((res.is_error && !limited) || /not logged in/i.test(String(res.result))) error = String(res.result ?? "is_error").slice(0, 300);
+  if (error && account) error = `account ${account}: ${error}`;
   const exp = Number(res?.credential_expires_at) || null;
-  const l = { at: Date.now(), ok: !error, error, expires: exp && exp < 1e12 ? exp * 1000 : exp, claude: cfg.claude };
+  const fails = error ? (same(login, cfg, account) ? login.fails : 0) + 1 : 0;
+  const l = { at: Date.now(), ok: !error, error, expires: exp && exp < 1e12 ? exp * 1000 : exp, claude: cfg.claude, account, fails };
   if (mine === gen) login = l;
   return l;
 }
@@ -102,8 +113,9 @@ export async function probe(cfg: AgentConfig, waitMs = CHECK_WAIT_MS): Promise<P
   const problems: string[] = [];
   const v = await run([cfg.claude, "--version"], { timeout: 20_000 });
   const claudeVersion = v.ok ? v.out.split(/\s+/)[0] || null : null;
-  const lastLogin: Login = login?.claude === cfg.claude ? login : { at: 0, ok: false, error: "claude login check still running", expires: null, claude: cfg.claude };
-  const lg = claudeVersion ? await bounded(`login ${gen} ${cfg.claude}`, () => loginCheck(cfg), lastLogin, waitMs) : null;
+  const account = accountNames(cfg)[0] ?? "";
+  const lastLogin: Login = same(login, cfg, account) ? login : { at: 0, ok: false, error: "claude login check still running", expires: null, claude: cfg.claude, account, fails: 0 };
+  const lg = claudeVersion ? await bounded(`login ${gen} ${cfg.claude} ${account}`, () => loginCheck(cfg), lastLogin, waitMs) : null;
   // Runner readiness is not a host problem: a host that lost its claude login still serves pi threads, and vice versa.
   // The scheduler refuses the host only when no runner works, and fit() checks the thread's own runner.
   let loginError: string | null = null;
