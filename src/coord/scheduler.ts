@@ -393,6 +393,9 @@ export class Scheduler {
     return { message: r?.text ?? null, head, pushed: !!pushed, turnCostUsd: cost, turnSeconds: (this.now() - u.started) / 1000 };
   }
   private finish(id: string, state: ThreadState, reason: string | null, o: Partial<Report> = {}, report = true) {
+    // A message delivered to a turn that never read it is lost with the thread: say so, so the caller can send it again.
+    const unread = this.db.all<{ id: number }>("SELECT id FROM sends WHERE thread=?", id).filter((x) => this.offered.get(x.id)?.ok).length;
+    if (unread && state !== "cancelled") reason = `${reason ?? state}; ${unread} message(s) sent to it never read`;
     this.db.setThread(id, { state, reason, final_at: this.now() });
     this.db.run("DELETE FROM sends WHERE thread=?", id);
     if (report) this.reports.add(id, "final", { isError: state !== "done" && state !== "cancelled", reason, ...o });
@@ -522,9 +525,10 @@ export class Scheduler {
     }
   }
 
-  // A foreground Bash call may run until its timeout (up to the turn's runtime, see turnEnv), and one waiting on work
-  // outside the turn's cgroup (a docker container) shows neither events nor CPU, so the turn is not stalled before that
-  // deadline. Returns the open calls as JSON {tool_use id: deadline ms}, or null when none is open.
+  // A foreground Bash call waiting on work outside the turn's cgroup (a docker container) shows neither events nor CPU,
+  // so a call that sets a timeout holds the stall off until that deadline (at most the turn's runtime). One without a
+  // timeout does not: its default is the whole runtime, and a hung wait (on a lock file nobody makes) then held the
+  // turn and its unread messages for hours. Returns the open calls as JSON {tool_use id: deadline ms}, or null.
   // shortcut: a tool_use line cut at 8000 characters (a long heredoc) does not parse, so that call is not counted and
   // the turn can stall during it as before; have the agent send such lines uncut if that turns out to matter.
   private openCalls(calls: string | null, lines: string[]): string | null {
@@ -537,8 +541,8 @@ export class Scheduler {
       let content: unknown;
       try { content = JSON.parse(l).message?.content; } catch { continue; }
       for (const c of Array.isArray(content) ? content : [])
-        if (c?.type === "tool_use" && c.name === "Bash" && !c.input?.run_in_background)
-          open[c.id] = this.now() + Math.min(Number(c.input?.timeout) || Infinity, this.cfg.runtimeMaxSec * 1000);
+        if (c?.type === "tool_use" && c.name === "Bash" && !c.input?.run_in_background && Number(c.input?.timeout) > 0)
+          open[c.id] = this.now() + Math.min(Number(c.input.timeout), this.cfg.runtimeMaxSec * 1000);
     }
     return Object.keys(open).length ? JSON.stringify(open) : null;
   }
@@ -726,7 +730,7 @@ export class Scheduler {
     const followUps = this.db.all<ThreadRow & { count: number; first: number }>(
       "SELECT t.*, COUNT(*) count, MIN(s.created) first FROM sends s JOIN threads t ON t.id=s.thread GROUP BY s.thread ORDER BY MIN(s.id)").map((t) => {
       const f = p.followUps.find((x) => x.t.id === t.id), waiting = t.state === "queued" ? "joins the first turn" : t.state === "running"
-        ? (this.db.all<{ id: number }>("SELECT id FROM sends WHERE thread=?", t.id).some((x) => this.offered.get(x.id)?.ok) ? "delivered to the running turn" : "current turn still running")
+        ? (this.db.all<{ id: number }>("SELECT id FROM sends WHERE thread=?", t.id).some((x) => this.offered.get(x.id)?.ok) ? "delivered, not read yet: claude reads it after its current tool call" : "current turn still running")
         : f?.host ? null : `host ${t.host}: ${f?.why[t.host ?? ""] ?? "unknown"}`;
       const texts = this.db.all<{ text: string }>("SELECT text FROM sends WHERE thread=? ORDER BY id", t.id).map((x) => x.text.slice(0, 500));
       return { ...entry(t, t.first, waiting), count: t.count, texts };
