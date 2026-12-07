@@ -222,9 +222,10 @@ export class Scheduler {
     return this.db.all<TurnRow & { priority: number; size: string | null; repo: string }>(
       "SELECT u.*, t.priority, t.size, t.repo FROM turns u JOIN threads t ON t.id=u.thread AND t.turns=u.n AND t.epoch=u.epoch WHERE t.state='running' AND t.host=? AND u.ended IS NULL", host);
   }
-  // A running turn counts its repo's request as it is now, not as it was at its start, so a request that history
-  // corrects frees (or takes) cores at once, and turns from before requests existed count too.
-  private req = (u: { repo: string; size: string | null }) => this.estimate(u).cpu;
+  // A running turn counts the request it started with: a later rise in its repo's estimate must not make a full host of
+  // turns that use less. Turns started before est_cpu was stored count the request as it is now.
+  // snapshot() sums the same way.
+  private req = (u: { repo: string; size: string | null; est_cpu: number | null }) => u.est_cpu ?? this.estimate(u).cpu;
   private estimates(m = new Map<string, Est>()) {
     return (t: Pick<ThreadRow, "repo" | "size">) => m.get(`${t.repo} ${t.size}`) ?? m.set(`${t.repo} ${t.size}`, this.estimate(t)).get(`${t.repo} ${t.size}`)!;
   }
@@ -232,8 +233,8 @@ export class Scheduler {
   // Every configured host as placement sees it now: a heartbeat row left by a host no longer configured is ignored. reserved and peaks count every unended turn; cpu and paused only the current
   // turns of running threads, as pace() does.
   snapshot(est = this.estimates()): Map<string, Slot> {
-    const turns = this.db.all<{ host: string; est_mb: number; mem_peak: number; paused_at: number | null; repo: string | null; size: string | null }>(
-      `SELECT u.host, u.est_mb, u.mem_peak, u.paused_at, t.repo, t.size FROM turns u
+    const turns = this.db.all<{ host: string; est_mb: number; est_cpu: number | null; mem_peak: number; paused_at: number | null; repo: string | null; size: string | null }>(
+      `SELECT u.host, u.est_mb, u.est_cpu, u.mem_peak, u.paused_at, t.repo, t.size FROM turns u
        LEFT JOIN threads t ON t.id=u.thread AND t.turns=u.n AND t.epoch=u.epoch AND t.state='running' AND t.host=u.host WHERE u.ended IS NULL`);
     const per = (sql: string) => new Map(this.db.all<{ host: string; c: number }>(sql).map((r) => [r.host, r.c]));
     const run = per("SELECT host, COUNT(*) c FROM threads WHERE state='running' GROUP BY host"), last = per("SELECT host, MAX(started) c FROM turns GROUP BY host");
@@ -245,7 +246,7 @@ export class Scheduler {
       return [row.name, { row, hb, max: hb.maxThreads ?? cfgs[row.name].maxThreads ?? null, drain: !!this.db.meta(`drain:${row.name}`),
         run: run.get(row.name) ?? 0, last: last.get(row.name) ?? 0, doctors: new Map(docs.filter((d) => d.host === row.name).map((d) => [d.repo, d])),
         reserved: sum(mine, (u) => Math.max(u.est_mb - u.mem_peak, 0)), peaks: sum(mine, (u) => u.mem_peak),
-        cpu: sum(live, (u) => est(u as { repo: string; size: string | null }).cpu), paused: live.filter((u) => u.paused_at).length }];
+        cpu: sum(live, (u) => u.est_cpu ?? est(u as { repo: string; size: string | null }).cpu), paused: live.filter((u) => u.paused_at).length }];
     }));
   }
 
@@ -458,8 +459,8 @@ export class Scheduler {
     const claimed = this.db.tx(() => {
       const r = this.db.run("UPDATE threads SET state='running',host=?,epoch=?,turns=?,account=?,reason=NULL,updated=? WHERE id=? AND state=? AND epoch=?", host, epoch, n, account || null, now, t.id, back, t.epoch);
       if (r.changes === 0) return false;
-      this.db.run("INSERT INTO turns(thread,n,epoch,host,started,est_mb,mem_max,cpu_max,last_activity) VALUES(?,?,?,?,?,?,?,?,?)",
-        t.id, n, epoch, host, now, est.mb, memMax, quota, now);
+      this.db.run("INSERT INTO turns(thread,n,epoch,host,started,est_mb,est_cpu,mem_max,cpu_max,last_activity) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        t.id, n, epoch, host, now, est.mb, est.cpu, memMax, quota, now);
       if (account) this.db.setMeta(`used:${account}`, String(now));
       return true;
     });
