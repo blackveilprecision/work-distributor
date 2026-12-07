@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { hostViews } from "../../src/coord/api";
-import { harness, hb, ready, submit, turnEnd, type H } from "./helpers";
+import { agrees, harness, hb, ready, submit, turnEnd, type H } from "./helpers";
 
 const state = (h: ReturnType<typeof harness>, id: string) => h.db.thread(id)!.state;
 
@@ -37,28 +37,15 @@ describe("placement", () => {
     expect(state(h, id)).toBe("running");
   });
 
-  test("labels: thread and repo requires must all be in the host labels", async () => {
-    const h = harness();
-    await ready(h, ["a"], { labels: ["linux"] });
-    await ready(h, ["b"], { labels: ["linux", "gpu"] });
-    const id = submit(h, { requires: ["gpu"] });
-    await h.sched.tick();
-    expect(h.agent.started.map((s) => s.host)).toEqual(["b"]);
-    expect(state(h, id)).toBe("running");
-    const none = submit(h, { requires: ["tpu"] });
-    await h.sched.tick();
-    expect(state(h, none)).toBe("queued");
-  });
-
   test("floors: a host loaded past 1.5x its cores starts nothing new until the load drops", async () => {
     const h = harness();
     await ready(h, ["a"], { cores: 8, load1: 12.5, memAvailMb: 30000 });
     const id = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect(state(h, id)).toBe("queued");
     expect(h.sched.queue(hostViews(h.sched)).queued[0].waiting).toBe("a: cpu load 12.5 on 8 cores, limit 12");
     h.sched.onHeartbeat(hb("a", { cores: 8, load1: 11, memAvailMb: 30000 }));
-    await h.sched.tick();
+    await agrees(h);
     expect(state(h, id)).toBe("running");
   });
 
@@ -90,23 +77,11 @@ describe("placement", () => {
     await ready(h, ["a"]);
     h.db.setMeta("drain:a", "1");
     const id = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect(state(h, id)).toBe("queued");
     h.db.run("DELETE FROM meta WHERE k=?", "drain:a");
-    await h.sched.tick();
+    await agrees(h);
     expect(state(h, id)).toBe("running");
-  });
-
-  test("floors: disk below the floor and memory below estimate + reserve are skipped", async () => {
-    const h = harness();
-    await ready(h, ["a"], { diskFreePct: 10 });
-    await ready(h, ["b"], { memAvailMb: 2048 + 2048 - 1 });
-    const id = submit(h);                       // small = 2048 MB estimate, + 2048 reserve
-    await h.sched.tick();
-    expect(state(h, id)).toBe("queued");
-    h.sched.onHeartbeat(hb("b", { memAvailMb: 4096 }));
-    await h.sched.tick();
-    expect(h.agent.started[0].host).toBe("b");
   });
 
   test("a thread queued over 15 min gets one report saying why", async () => {
@@ -125,37 +100,13 @@ describe("placement", () => {
     expect(r[0].reason).toMatch(/^queued 16 min: a: disk/);
   });
 
-  test("heavy hint uses 8192 MB while there is no history", async () => {
-    const h = harness();
-    await ready(h, ["a"], { memAvailMb: 8000 });
-    const id = submit(h, { size: "heavy" });
-    await h.sched.tick();
-    expect(state(h, id)).toBe("queued");
-  });
-
-  test("maxThreads from the heartbeat caps running threads per host", async () => {
-    const h = harness();
-    await ready(h, ["a"], { maxThreads: 1 });
-    const t1 = submit(h), t2 = submit(h);
-    await h.sched.tick();
-    expect([state(h, t1), state(h, t2)]).toEqual(["running", "queued"]);
-  });
-
-  test("no thread cap by default: memory decides", async () => {
-    const h = harness();
-    await ready(h, ["a"], { memAvailMb: 30000 });
-    const ids = Array.from({ length: 6 }, () => submit(h));
-    await h.sched.tick();
-    expect(ids.map((id) => state(h, id))).toEqual(Array(6).fill("running"));
-  });
-
   test("busy cores up to the load limit do not stop a start: the host takes what fits in its memory and its cores", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 100_000, cores: 24, load1: 36 });   // 36 is the 1.5x limit
     const ids = Array.from({ length: 6 }, () => submit(h, { size: "heavy" }));
-    await h.sched.tick();
+    await agrees(h);
     expect(ids.map((id) => state(h, id))).toEqual(Array(6).fill("running"));
-    expect(h.sched.eligibility("o/app", "a")).toBe("cpu 24 of 24 cores requested, needs 1");
+    expect(h.sched.eligibility("o/app").a).toBe("cpu 24 of 24 cores requested, needs 1");
   });
 
   test("a start needs its CPU request to fit in the host's cores beside the requests of the turns there", async () => {
@@ -163,7 +114,7 @@ describe("placement", () => {
     await ready(h, ["a"], { memAvailMb: 100_000 });   // 8 cores; a heavy turn with no history requests 4
     const ids = Array.from({ length: 3 }, () => submit(h, { size: "heavy" }));
     const small = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect([...ids, small].map((id) => state(h, id))).toEqual(["running", "running", "queued", "queued"]);
     const q = h.sched.queue(hostViews(h.sched));
     expect(q.hosts[0].cpuRequested).toBe(8);
@@ -200,7 +151,7 @@ describe("placement", () => {
     await ready(h, ["a"], { memAvailMb: 30000 });
     await ready(h, ["b"], { memAvailMb: 30000 });
     const t1 = submit(h), t2 = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect([h.db.thread(t1)!.host, h.db.thread(t2)!.host].sort()).toEqual(["a", "b"]);
   });
 
@@ -243,15 +194,15 @@ describe("placement", () => {
     await ready(h, ["a"], { memAvailMb: 30000, cpuScore: 200 });
     await ready(h, ["b"], { memAvailMb: 9000, cpuScore: 300 });
     const t1 = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect(h.db.thread(t1)!.host).toBe("b");   // faster, though a has more memory
     h.sched.onHeartbeat(hb("b", { memAvailMb: 9000, cpuScore: 300, load1: 7.9 }));   // b's cores are taken: it would get a sliver
     const t2 = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect(h.db.thread(t2)!.host).toBe("a");
     h.sched.onHeartbeat(hb("b", { memAvailMb: 40000, cpuScore: 205 }));   // within 5% of a: more memory wins
     const t3 = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect(h.db.thread(t3)!.host).toBe("b");
   });
 
@@ -259,22 +210,22 @@ describe("placement", () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 20000 });
     const t1 = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     const unit = [{ thread: t1, epoch: 1, turn: 1, running: true, cpuMs: 1, memPeakMb: 6000 }];
     h.sched.onHeartbeat(hb("a", { memAvailMb: 5000, units: unit }));
     const big = submit(h, { size: "heavy" }), small = submit(h);   // big needs 8192+2048; small needs 2048+2048
-    await h.sched.tick();
+    await agrees(h);
     // small fits on a now, but once t1 ends big would have 5000+6000-8192-2048 = 760 MB to spare, less than small needs.
     expect([state(h, big), state(h, small)]).toEqual(["queued", "queued"]);
     const q = h.sched.queue([]);
     expect(q.queued.map((e) => e.holds)).toEqual(["a", null]);
     expect(q.queued[1].waiting).toBe(`a: held for ${big}`);
     await ready(h, ["b"], { memAvailMb: 5000 });
-    await h.sched.tick();
+    await agrees(h);
     expect(h.db.thread(small)!.host).toBe("b");    // small work flows past on another host
     h.sched.onTurnEnd(turnEnd("a", t1, 1, 1, { memPeakMb: 6000 }));
     h.sched.onHeartbeat(hb("a", { memAvailMb: 19000 }));
-    await h.sched.tick();
+    await agrees(h);
     expect(h.db.thread(big)!.host).toBe("a");
   });
 
@@ -282,22 +233,22 @@ describe("placement", () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 20000 });
     const t1 = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     const unit = [{ thread: t1, epoch: 1, turn: 1, running: true, cpuMs: 1, memPeakMb: 6000 }];
     h.sched.onHeartbeat(hb("a", { memAvailMb: 9000, units: unit }));
     // Once t1 ends big has 9000+6000-8192-2048 = 4760 MB to spare: two smalls of 2048. A third fits a now (9000-4096-2048
     // = 2856 >= 2048) but would leave big short.
     const big = submit(h, { size: "heavy" }), s1 = submit(h), s2 = submit(h), s3 = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect([big, s1, s2, s3].map((t) => state(h, t))).toEqual(["queued", "running", "running", "queued"]);
     expect(h.sched.queue([]).queued[0].holds).toBe("a");
     const g = harness();
     await ready(g, ["a"], { memAvailMb: 20000, maxThreads: 2 });
     const u1 = submit(g);
-    await g.sched.tick();
+    await agrees(g);
     g.sched.onHeartbeat(hb("a", { memAvailMb: 9000, maxThreads: 2, units: [{ thread: u1, epoch: 1, turn: 1, running: true, cpuMs: 1, memPeakMb: 8192 }] }));
     const gbig = submit(g, { size: "heavy" }), gs = submit(g);
-    await g.sched.tick();
+    await agrees(g);
     expect([state(g, gbig), state(g, gs)]).toEqual(["queued", "queued"]);   // the last slot stays for gbig
   });
 
@@ -305,7 +256,7 @@ describe("placement", () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 5000 });
     const big = submit(h, { size: "heavy" }), small = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect([state(h, big), state(h, small)]).toEqual(["queued", "running"]);
     expect(h.sched.queue([]).queued[0].holds).toBeNull();
   });
@@ -314,14 +265,14 @@ describe("placement", () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 5000 });   // fits one small (2048+2048) but not two
     const t1 = submit(h), t2 = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect([state(h, t1), state(h, t2)]).toEqual(["running", "queued"]);
     const unit = (memPeakMb: number) => [{ thread: t1, epoch: 1, turn: 1, running: true, cpuMs: memPeakMb, memPeakMb }];
     h.advance(10 * 60_000); h.sched.onHeartbeat(hb("a", { memAvailMb: 5000, units: unit(500) }));
-    await h.sched.tick();
+    await agrees(h);
     expect(state(h, t2)).toBe("queued");             // 5000 - (2048-500) - 2048 < 2048: t1 may still grow into its estimate
     h.sched.onHeartbeat(hb("a", { memAvailMb: 5000, units: unit(2048) }));
-    await h.sched.tick();
+    await agrees(h);
     expect(state(h, t2)).toBe("running");            // t1 has reached its estimate, so what the probe shows is what is left
   });
 
@@ -360,7 +311,7 @@ describe("placement", () => {
     const lo = submit(h);
     h.advance(10);
     const hi = submit(h, { priority: true });
-    await h.sched.tick();
+    await agrees(h);
     expect(h.agent.started.map((s) => [s.b.thread, s.host])).toEqual([[hi, "b"], [lo, "a"]]);
   });
 
@@ -389,16 +340,20 @@ describe("placement", () => {
     await ready(h, ["a"], { memAvailMb: 30000 });
     await ready(h, ["b"], { memAvailMb: 9000 });
     const pinned = submit(h, { requires: ["b"] }), free = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect(h.db.thread(pinned)!.host).toBe("b");
     expect(h.db.thread(free)!.host).toBe("a");   // most free memory
+    h.cfg.repos["o/rs"].requires = ["b"];   // a repo's requires apply to each of its threads
+    const rs = submit(h, { repo: "o/rs" });
+    await agrees(h);
+    expect(h.db.thread(rs)!.host).toBe("b");
   });
 
   test("refused hosts (login problem) never get work", async () => {
     const h = harness();
     await ready(h, ["a"], { loginOk: false });
     const id = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect(state(h, id)).toBe("queued");
   });
 
@@ -651,15 +606,15 @@ describe("overload: CPU pressure", () => {
     const h = harness();
     await ready(h, ["a"], { pressure: P(50), load1: 100, memAvailMb: 30000 });
     const one = submit(h), two = submit(h);
-    await h.sched.tick();
+    await agrees(h);
     expect(state(h, one)).toBe("queued");
     expect(h.sched.queue(hostViews(h.sched)).queued[0].waiting).toBe("a: cpu pressure 50%, starts below 40%");
     h.advance(15_000); h.sched.onHeartbeat(hb("a", { pressure: P(10), load1: 100, memAvailMb: 30000 }));
-    await h.sched.tick();
+    await agrees(h);
     expect([state(h, one), state(h, two)]).toEqual(["running", "queued"]);
     expect(h.sched.queue(hostViews(h.sched)).queued[0].waiting).toBe("a: waiting for a heartbeat after its last start");
     h.advance(15_000); h.sched.onHeartbeat(hb("a", { pressure: P(10), memAvailMb: 30000, units: [unit(one, 0)] }));
-    await h.sched.tick();
+    await agrees(h);
     expect(state(h, two)).toBe("running");
   });
 

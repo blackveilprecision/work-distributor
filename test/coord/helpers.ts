@@ -1,3 +1,4 @@
+import { expect } from "bun:test";
 import type { DoctorRequest, DoctorResult, Heartbeat, Release, StartTurn, StopTurn, TurnEnd } from "../../src/shared/types";
 import { parseConfig, type Config } from "../../src/coord/config";
 import { Db } from "../../src/coord/db";
@@ -67,6 +68,16 @@ export function hb(host: string, o: { os?: "linux" | "darwin"; memAvailMb?: numb
 export async function ready(h: H, names: string[], o: Parameters<typeof hb>[1] = {}) {
   for (const n of names) h.sched.onHeartbeat(hb(n, o));
   await h.sched.tick(); await h.sched.idle();
+}
+
+// Run a tick and check it starts exactly what plan() picked, in order, and what queue() shows as not waiting.
+export async function agrees(h: H) {
+  const p = h.sched.plan(), q = h.sched.queue([]);
+  const picks = [...p.followUps, ...p.queued].filter((s) => s.host).map((s) => [s.t.id, s.host!.row.name]);
+  expect([...q.followUps, ...q.queued].filter((e) => e.waiting === null).map((e) => e.id)).toEqual(picks.map(([id]) => id));
+  const n = h.agent.started.length;
+  await h.sched.tick();
+  expect(h.agent.started.slice(n).map((s) => [s.b.thread, s.host])).toEqual(picks);
 }
 
 export const submit = (h: H, o: Record<string, unknown> = {}) =>

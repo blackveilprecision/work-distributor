@@ -81,7 +81,6 @@ export class Db {
   // Hosts and repos registered through the API; the scheduler merges them with the ones in coord.json (see Scheduler.hostCfg / repo).
   regHosts() { return Object.fromEntries(this.all<{ name: string; url: string; token: string }>("SELECT * FROM reg_hosts").map((h) => [h.name, { url: h.url, token: h.token }])); }
   regRepos() { return Object.fromEntries(this.all<{ id: string; spec: string }>("SELECT * FROM reg_repos").map((r) => [r.id, JSON.parse(r.spec) as RepoCfg])); }
-  runningOn(host: string) { return this.get<{ c: number }>("SELECT COUNT(*) c FROM threads WHERE state='running' AND host=?", host)!.c; }
 }
 
 export function threadView(t: ThreadRow): ThreadView {
