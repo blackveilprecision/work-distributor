@@ -935,5 +935,23 @@ describe("review fixes", () => {
     expect(state(h, hung)).toBe("stalled");
     expect(state(h, talking)).toBe("running");
   });
+
+  test("stall after a result: the report carries the result's cost and text and the commit the last periodic push sent", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const id = submit(h);
+    await h.sched.tick();
+    const result = '{"subtype":"success","is_error":false,"result":"answered; waiting on the build","total_cost_usd":1.25,"type":"result"}';
+    const lines = ['{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}', result, '{"type":"system","subtype":"task_started","task_id":"b1"}'];
+    h.sched.onEvents({ host: "a", thread: id, epoch: 1, turn: 1, offset: 0, lines, nextOffset: 400 });
+    for (let i = 1; i <= 5; i++) {
+      h.advance(5 * 60_000);
+      h.sched.onHeartbeat(hb("a", { units: [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 10, pushed: "abc123" }] }));
+      await h.sched.tick();
+    }
+    expect(state(h, id)).toBe("stalled");
+    expect(h.reports.pending("orch:x")[0]).toMatchObject({ state: "stalled", turnCostUsd: 1.25, message: "answered; waiting on the build", head: "abc123", pushed: true });
+    expect(h.db.thread(id)).toMatchObject({ cost: 1.25, head: "abc123", last_message: "answered; waiting on the build" });
+  });
 });
 

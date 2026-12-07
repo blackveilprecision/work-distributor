@@ -248,12 +248,12 @@ describe("tailer reader", () => {
     expect(l.text).toBe("日".repeat(8000));
   });
 
-  test("a huge result line is kept whole for parsing", () => {
+  test("a huge result line is kept whole, for parsing here and on the coordinator", () => {
     const f = file();
     const body = JSON.stringify({ type: "result", is_error: false, result: "y".repeat(50000) });
     writeFileSync(f, body + "\n");
     const l = readLines(f, 0, false).lines[0];
-    expect(l.text.length).toBe(8000);
+    expect(l.text).toBe(body);
     expect(JSON.parse(l.result!).result.length).toBe(50000);
   });
 });
