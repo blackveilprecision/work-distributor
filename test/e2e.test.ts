@@ -77,7 +77,7 @@ beforeAll(async () => {
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(agentCfg, JSON.stringify({
     name: "h1", listen: `127.0.0.1:${agentPort}`, coordUrl, token: HOST_TOKEN, dataDir, claude,
-    heartbeatSec: 1, tailMs: 100, labels: ["e2e-label"], maxThreads: 8, path: process.env.PATH,
+    heartbeatSec: 1, tailMs: 100, labels: ["e2e-label"], maxThreads: 8, path: process.env.PATH, diskMinPct: 0,
   }));
   procs.push(Bun.spawn([process.execPath, MAIN, "coord"], { env: { ...process.env, WD_CONFIG: coordCfg }, stdout: "ignore", stderr: "ignore", stdin: "ignore" }));
   await until(async () => (await fetch(coordUrl + "/healthz").catch(() => null))?.ok, 15_000, "coordinator up");

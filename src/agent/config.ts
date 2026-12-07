@@ -6,6 +6,7 @@ export interface AgentConfig {
   name: string; listen: string; coordUrl: string; token: string; dataDir: string; claude: string;
   labels: string[]; gitTokenFile?: string; maxThreads?: number;   // maxThreads: an optional cap; memory and CPU decide without it
   autoUpdate?: boolean;   // false: keep this binary even when the coordinator runs a newer release
+  diskMinPct?: number;    // below this % free disk the host is refused; default 5
   path?: string;   // PATH for doctors and turns; without it, the host's interactive login shell's PATH (see loginPath)
   envFile?: string;   // KEY=value lines added to the login check and every turn's environment (e.g. ANTHROPIC_API_KEY); keep it mode 600
   pi?: string;        // the pi coding agent for threads submitted with --runner pi

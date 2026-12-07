@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSyn
 import { join } from "node:path";
 import { harness, sh, until } from "./harness";
 import { sweepOrphans } from "../../src/agent/sweep";
+import { claudeArgs, runScript, turnEnv } from "../../src/agent/launch";
 
 setDefaultTimeout(45_000);
 type H = Awaited<ReturnType<typeof harness>>;
@@ -287,6 +288,29 @@ describe("limits and stopping", () => {
     expect((await endOf()).kind).toBe("exited");
   });
 
+  test("a turn an older agent started (prompt.txt on stdin, no in.jsonl) is adopted after an update, refuses messages and ends once", async () => {
+    await h.call("/start", h.turn());
+    await endOf();
+    const wt = JSON.parse(readFileSync(join(h.turnDir(h.turn()), "meta.json"), "utf8")).wt;
+    // what the agent before stream input wrote: run.sh feeds prompt.txt to claude without --input-format
+    const s = h.turn({ turn: 2, prompt: "SLEEP:2 COMMIT" }), dir = h.turnDir(s);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "prompt.txt"), s.prompt);
+    const args = claudeArgs(s).filter((x, i, all) => x !== "--input-format" && all[i - 1] !== "--input-format");
+    writeFileSync(join(dir, "run.sh"), runScript(dir, h.cfg.claude, args, turnEnv(s, wt, { path: h.cfg.path })));
+    const p = Bun.spawn(["/bin/bash", join(dir, "run.sh")], { cwd: wt, detached: true, stdio: ["ignore", "ignore", "ignore"] });
+    p.unref();
+    writeFileSync(join(dir, "meta.json"), JSON.stringify({ s, key: key(s), dir, wt, mode: "pgroup", pid: p.pid, unit: null, startedAt: Date.now() }));
+    await h.restartAgent();
+    await until(() => h.agent.ctx.active.get(key(s))?.running, 5000, "adopted");
+    expect((await h.call("/deliver", { thread: "t1", epoch: 1, turn: 2, uuid: "00000000-0000-4000-8000-000000000009", text: "hi" })).status).toBe(409);
+    const end = await endOf("t1", 2);
+    expect(end).toMatchObject({ kind: "exited", exitCode: 0, pushed: true });
+    expect(end.result?.text).toContain("fake done");
+    expect(existsSync(join(dir, "in.jsonl"))).toBe(false);
+    expect(h.coord.ends("t1").filter((e) => e.turn === 2)).toHaveLength(1);
+  });
+
   test("runtimeMaxSec ends a turn as timeout", async () => {
     await h.call("/start", h.turn({ prompt: "SLEEP:60", runtimeMaxSec: 1 }));
     const end = await endOf();
@@ -499,6 +523,9 @@ describe("release, doctor, probe", () => {
     expect(p.memAvailMb).toBeGreaterThan(0);
     expect(p.diskFreePct).toBeGreaterThan(0);
     expect(p.problems).toEqual([]);
+    h.cfg.diskMinPct = 101;   // forced: no disk has more than 100% free
+    try { expect((await h.call("/probe")).body.problems).toEqual([expect.stringMatching(/^disk almost full \([\d.]+% free\)$/)]); }
+    finally { h.cfg.diskMinPct = 0; }
 
     const home = process.env.HOME;
     process.env.HOME = join(h.root, "nohome");

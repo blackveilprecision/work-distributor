@@ -123,7 +123,7 @@ export async function probe(cfg: AgentConfig, waitMs = CHECK_WAIT_MS): Promise<P
   else if (lg && !lg.ok) loginError = lg.error;
   const pg = cfg.pi ? await bounded(`pi ${piGen}`, () => piCheck(cfg), pi ?? { at: 0, ok: false, error: "pi check still running", version: null }, waitMs) : null;   // no pi in agent.json: the host simply has no pi runner
   const diskFreePct = Math.round((fs.bavail / fs.blocks) * 1000) / 10;
-  if (diskFreePct < 5) problems.push(`disk almost full (${diskFreePct}% free)`);
+  if (diskFreePct < (cfg.diskMinPct ?? 5)) problems.push(`disk almost full (${diskFreePct}% free)`);
   if (fs.files > 0 && fs.ffree / fs.files < 0.05) problems.push("inodes almost exhausted");
   if (os === "linux") {
     const user = process.env.USER ?? userInfo().username;
