@@ -13,19 +13,20 @@ const json = (v: unknown, status = 200) => Response.json(v, { status });
 const NAME = /^\w[\w.-]*$/, REPO_ID = /^\w[\w.-]*(\/\w[\w.-]*)*$/;
 
 export function hostViews(s: Scheduler, repo?: string): HostView[] {
+  const base = s.snapshot(), elig = repo ? s.eligibility(repo, base) : null;
   return Object.entries(s.hostCfgs()).map(([name, c]) => {
-    const row = s.db.host(name), why = repo ? { why: s.eligibility(repo, name) } : {};
+    const slot = base.get(name), why = elig ? { why: slot ? elig[name] : "never seen" } : {};
     const doctorFailed = s.db.all<{ repo: string }>("SELECT repo FROM doctor WHERE host=? AND ok=0 ORDER BY repo", name).map((d) => d.repo).filter((r) => s.repo(r));
     const doctorPending = Object.entries(s.repos()).filter(([id, r]) => r.doctor && !s.db.get("SELECT 1 FROM doctor WHERE host=? AND repo=?", name, id)).map(([id]) => id).sort();
-    if (!row) {
+    if (!slot) {
       return { name, os: "linux", state: "lost" as HostState, reason: "never seen", labels: c.labels ?? [], cores: 0, memTotalMb: 0, memAvailMb: 0,
         diskFreePct: 0, load1: 0, loadLimit: 0, cpuBusyPct: null, cpuPressure: null, paused: 0, cpuRequested: 0, cpuScore: null, running: 0, maxThreads: c.maxThreads ?? null, draining: !!s.db.meta(`drain:${name}`), agentVersion: null, claudeVersion: null, loginExpiresAt: null, loginError: null,
         piVersion: null, piOk: false, piError: null, accounts: [], lastSeenAt: null, doctorFailed, doctorPending, ...why };
     }
-    const hb = JSON.parse(row.hb) as Heartbeat, p = hb.probe;
+    const { row, hb } = slot, p = hb.probe;
     return { name, os: p.os, state: row.state as HostState, reason: row.reason, labels: hb.labels ?? c.labels ?? [], cores: p.cores,
-      memTotalMb: p.memTotalMb, memAvailMb: p.memAvailMb, diskFreePct: p.diskFreePct, load1: p.load1 ?? 0, loadLimit: +(p.cores * s.cfg.floors.loadPerCore).toFixed(1), cpuBusyPct: p.cpuBusyPct ?? null, cpuPressure: p.cpuPressure ?? null, paused: s.paused(name), cpuRequested: s.requested(name), cpuScore: p.cpuScore ?? null,
-      running: s.db.runningOn(name), maxThreads: s.maxThreads(row), draining: !!s.db.meta(`drain:${name}`),
+      memTotalMb: p.memTotalMb, memAvailMb: p.memAvailMb, diskFreePct: p.diskFreePct, load1: p.load1 ?? 0, loadLimit: +(p.cores * s.cfg.floors.loadPerCore).toFixed(1), cpuBusyPct: p.cpuBusyPct ?? null, cpuPressure: p.cpuPressure ?? null, paused: slot.paused, cpuRequested: slot.cpu, cpuScore: p.cpuScore ?? null,
+      running: slot.run, maxThreads: slot.max, draining: slot.drain,
       agentVersion: hb.agentVersion ?? null, claudeVersion: p.claudeVersion, loginExpiresAt: p.loginExpiresAt, loginError: p.loginOk ? null : p.loginError,
       piVersion: p.piVersion ?? null, piOk: p.piOk ?? false, piError: p.piError ?? null, accounts: hb.accounts ?? [], lastSeenAt: row.seen, doctorFailed, doctorPending, ...why };
   });
@@ -149,7 +150,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       const name = decodeURIComponent(m[1]);
       if (cfg.hosts[name]) throw new HttpError(409, "host is defined in coord.json");
       if (!s.hostCfg(name)) throw new HttpError(404, "no such host");
-      if (s.db.runningOn(name)) throw new HttpError(409, "host has running threads");
+      if (s.db.get("SELECT 1 FROM threads WHERE state='running' AND host=?", name)) throw new HttpError(409, "host has running threads");
       s.db.tx(() => { for (const t of ["reg_hosts", "hosts"]) s.db.run(`DELETE FROM ${t} WHERE name=?`, name); s.db.run("DELETE FROM doctor WHERE host=?", name); });
       return json({ ok: true });
     }
