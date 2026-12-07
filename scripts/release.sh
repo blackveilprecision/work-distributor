@@ -9,7 +9,6 @@
 #                      (agents update themselves to the coordinator's version). Hosts not ok are listed, not waited for.
 #                      Then a one-line smoke thread pinned to each of those hosts must end without error within 10 min
 #                      (one still queued then, on a host busy with real work, is named, not failed).
-#   Release at most once a day unless a live incident needs the fix: batch changes into one release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
