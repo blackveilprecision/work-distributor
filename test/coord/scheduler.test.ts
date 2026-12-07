@@ -124,6 +124,23 @@ describe("placement", () => {
     expect(h.agent.started[0].b.cpuQuota).toBeUndefined();   // no history: no quota
   });
 
+  test("a running turn counts the CPU request it started with, after history raises the estimate; one started before est_cpu counts it as it is now", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 100_000, cores: 16 });
+    const ids = [submit(h, { size: "heavy" }), submit(h, { size: "heavy" })];
+    await agrees(h);
+    expect(h.db.turn(ids[0], 1)!.est_cpu).toBe(4);   // no history: heavy requests 4
+    // Five heavy turns of the repo end that averaged 6 cores: the request is 6 now.
+    h.db.run("INSERT INTO threads(id, caller, repo, size, state) VALUES('old', 'c', 'o/app', 'heavy', 'done')");
+    for (let n = 1; n <= 5; n++)
+      h.db.run("INSERT INTO turns(thread, n, epoch, host, started, ended, cpu_ms, cpu_peak) VALUES('old', ?, 1, 'a', 0, 1000, 6000, 6)", n);
+    expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).cpu).toBe(6);
+    const requested = () => hostViews(h.sched)[0].cpuRequested;
+    expect(requested()).toBe(8);
+    h.db.run("UPDATE turns SET est_cpu=NULL WHERE thread=?", ids[0]);   // a turn started before 0.4.59
+    expect(requested()).toBe(10);
+  });
+
   test("a CPU request is the p90 of the repo's turns' average use; the quota the p90 of their busiest, half again when throttled", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 60000 });
