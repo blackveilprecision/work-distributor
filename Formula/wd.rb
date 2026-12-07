@@ -6,23 +6,23 @@ class Wd < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/blackveilprecision/work-distributor/releases/download/v0.4.53/wd-darwin-arm64"
-      sha256 "a40606a6a98d20163723b0f3bec9447c52cdd382eeef3d6d71ce1239f0b58eea"
+      url "https://github.com/blackveilprecision/work-distributor/releases/download/v0.4.54/wd-darwin-arm64"
+      sha256 "298919791784a7d74b5e46701af7a497297953e24e4b95a984447f8a0c61e039"
     end
     on_intel do
-      url "https://github.com/blackveilprecision/work-distributor/releases/download/v0.4.53/wd-darwin-x64"
-      sha256 "a36da281f463f42df3c114ec5ff53a3ee34bbd079f683db6aab5a2b5700eef8d"
+      url "https://github.com/blackveilprecision/work-distributor/releases/download/v0.4.54/wd-darwin-x64"
+      sha256 "2018b35afa7dccfd1a080ee7b8cb9c713a364766d3daa90022f74bc10b6e6af1"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/blackveilprecision/work-distributor/releases/download/v0.4.53/wd-linux-arm64"
-      sha256 "0587bb57c2967d86dd6515a7f4fb8eda6779812b76dd72d00786b5062f130a24"
+      url "https://github.com/blackveilprecision/work-distributor/releases/download/v0.4.54/wd-linux-arm64"
+      sha256 "ffc75a91711fae8f2b68e960b400fdbff87bd655f5c42299b5e268f7d982384f"
     end
     on_intel do
-      url "https://github.com/blackveilprecision/work-distributor/releases/download/v0.4.53/wd-linux-x64"
-      sha256 "2c1d7663b0aa596aa226b418220384007cf169a3f449439c4f3dca884f0bb84b"
+      url "https://github.com/blackveilprecision/work-distributor/releases/download/v0.4.54/wd-linux-x64"
+      sha256 "9885e7aea6c8f1ec6b83f89266362ca2dd178fee3e38ee609afc5d7429630b8c"
     end
   end
 
