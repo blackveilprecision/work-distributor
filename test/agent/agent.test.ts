@@ -274,10 +274,12 @@ describe("limits and stopping", () => {
 
   test("a push every pushEverySec during a turn saves commits before the turn ends", async () => {
     await h.cleanup();
-    h = await harness({ pushEverySec: 1 });
+    h = await harness({ pushEverySec: 1, heartbeatSec: 1 });
     await h.call("/start", h.turn({ prompt: "COMMIT SLEEP:6" }));
-    await until(() => h.originHead("wd/t1"), 5000, "mid-turn push");
+    const head = await until(() => h.originHead("wd/t1"), 5000, "mid-turn push");
     expect(h.coord.ends("t1").length).toBe(0);
+    // Heartbeats name it, so a turn the coordinator stops as stalled still reports the commit.
+    await until(() => h.coord.of("/agent/heartbeat").find((b) => b.units[0]?.pushed === head), 5000, "pushed head in a heartbeat");
   });
 });
 

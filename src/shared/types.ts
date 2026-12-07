@@ -125,7 +125,8 @@ export interface Probe {
   problems: string[];          // anything that should refuse the host, human readable
 }
 // throttledMs: time the unit was held back by its CPU quota (cgroup cpu.stat throttled_usec), absent before 0.4.37
-export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; paused?: boolean; throttledMs?: number }
+// pushed: the HEAD the turn's last periodic push put on the thread's branch, which a stalled turn's report names
+export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; paused?: boolean; throttledMs?: number; pushed?: string }
 
 // labels and maxThreads come from the agent's own config (agent.json); the coordinator falls back to coord.json if absent.
 // accounts: names of the Claude subscription tokens in the agent's accountsDir (<name>.token, from `claude setup-token`).

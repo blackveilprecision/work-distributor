@@ -7,9 +7,11 @@ import { type AgentConfig, lastChars, post, sleep } from "./config";
 import { endOf, status, stopTurn, sweep, type TurnMeta } from "./launch";
 import { noteTurnResult } from "./probe";
 import { pushWork, type Pushed } from "./workspace";
+import { parseResult } from "../shared/result";
 
 export interface Active {
   meta: TurnMeta; cpuMs: number; memPeakMb: number; running: boolean; stale: boolean; done: Promise<void>; paused?: boolean; throttledMs?: number;
+  pushed?: string;   // the HEAD the last periodic push put on the thread's branch
 }
 export interface Ctx { cfg: AgentConfig; active: Map<string, Active>; preparing: Map<string, StartTurn>; closed: boolean }
 
@@ -25,6 +27,7 @@ export function readLines(file: string, offset: number, final: boolean): { lines
   try { fd = openSync(file, "r"); } catch { return { lines, next: offset }; }
   const make = (at: number, buf: Buffer): Line => {
     // Real claude does not put "type" first, so the line is parsed; result lines are small, giant lines are tool output.
+    // A result line goes to the coordinator whole too: a stalled turn's report takes its cost and text from it.
     // A pi run's outcome lives in its last "turn_end" event (final message, usage, stop reason).
     let isResult = false;
     if (buf.length < 1_000_000) {
@@ -32,7 +35,8 @@ export function readLines(file: string, offset: number, final: boolean): { lines
       if (t) try { isResult = JSON.parse(buf.toString()).type === t; } catch {}
     }
     // 4 bytes per char is the most a UTF-8 char takes, so decoding KEEP*4 bytes always covers KEEP chars.
-    return { at, text: buf.subarray(0, KEEP * 4).toString().slice(0, KEEP), ...(isResult ? { result: buf.toString() } : {}) };
+    if (isResult) return { at, text: buf.toString(), result: buf.toString() };
+    return { at, text: buf.subarray(0, KEEP * 4).toString().slice(0, KEEP) };
   };
   try {
     const size = fstatSync(fd).size;
@@ -83,21 +87,6 @@ async function sendLines(ctx: Ctx, a: Active, lines: Line[], next: number, offse
   return "ok";
 }
 
-function parseResult(raw: string): TurnEnd["result"] {
-  try {
-    const j = JSON.parse(raw);
-    if (j.type === "turn_end") {   // pi: the final message of a turn; failures usually exit non-zero instead
-      const m = j.message ?? {}, content = Array.isArray(m.content) ? m.content : [];
-      const text = content.map((c: any) => (typeof c?.text === "string" ? c.text : "")).join("\n").trim();
-      const stop = typeof m.stopReason === "string" ? m.stopReason : null;
-      return {
-        isError: stop !== null && !["stop", "toolUse", "endTurn"].includes(stop),
-        text: text || null, totalCostUsd: Number(m.usage?.cost?.total) || 0, durationMs: Number(m.durationMs) || 0,
-      };
-    }
-    return { isError: j.is_error === true, text: typeof j.result === "string" ? j.result : null, totalCostUsd: Number(j.total_cost_usd) || 0, durationMs: Number(j.duration_ms) || 0 };
-  } catch { return null; }
-}
 
 // Delivered until the coordinator answers; any 4xx (a 409 stale epoch included) means it will never take it. False when
 // the agent closed or the tries ran out first.
@@ -132,7 +121,7 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     if (st.running && resultAt !== null && !open.size && Date.now() - resultAt > cfg.doneQuietSec * 1000) { resultAt = null; await stopTurn(meta, "finished"); }
     if (st.running && !pushing && Date.now() - lastPush > cfg.pushEverySec * 1000) {
       lastPush = Date.now();
-      pushing = pushWork(cfg, s.thread, s.branch, false).finally(() => { pushing = null; });
+      pushing = pushWork(cfg, s.thread, s.branch, false).then((w) => { if (w.pushed && w.head) a.pushed = w.head; }).finally(() => { pushing = null; });
     }
     // Read after the liveness check: once the process is gone nothing more can be appended.
     const { lines, next } = readLines(out, offset.v, !st.running);

@@ -7,6 +7,7 @@ import type { Config, HostCfg, RepoCfg } from "./config";
 import { Db, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
 import { MESSAGE_MAX, type Reports } from "./reports";
 import { steps } from "./steps";
+import { parseResult } from "../shared/result";
 import { VERSION } from "../shared/version";
 
 export class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
@@ -312,6 +313,22 @@ export class Scheduler {
   }
 
   // ---- state helpers ----
+  // A stopped turn sends no turn end, so its report takes the cost and text of its last result event (a session that
+  // answered, then waited on a background task) and the commit its last periodic push sent, as the host's last
+  // heartbeat named it for this epoch.
+  private stoppedTurn(t: ThreadRow): Partial<Report> {
+    const u = this.db.turn(t.id, t.turns)!, like = (k: string) => `%\\"type\\":\\"${k}\\"%`;
+    const rows = this.db.all<{ line: string }>(`SELECT line FROM events WHERE thread=? AND turn=? AND (line LIKE ? OR line LIKE ?) ORDER BY "offset" DESC`,
+      t.id, t.turns, like("result"), like("turn_end"));
+    const line = rows.flatMap((e) => (JSON.parse(e.line) as string[]).reverse()).find((l) => /"type":"(result|turn_end)"/.test(l) && parseResult(l));
+    const r = line ? parseResult(line) : null;
+    const hb = t.host ? this.db.host(t.host)?.hb : null;
+    const pushed = hb ? (JSON.parse(hb) as Heartbeat).units.find((x) => x.thread === t.id && x.epoch === t.epoch)?.pushed : undefined;
+    const total = Math.max(t.cost, r?.totalCostUsd ?? 0), cost = total - t.cost, head = pushed ?? t.head;
+    this.db.run("UPDATE turns SET cost=?, result=? WHERE thread=? AND n=?", cost, r?.text ?? null, t.id, t.turns);
+    this.db.setThread(t.id, { head, cost: total, last_message: r?.text ? r.text.slice(0, MESSAGE_MAX) : t.last_message });
+    return { message: r?.text ?? null, head, pushed: !!pushed, turnCostUsd: cost, turnSeconds: (this.now() - u.started) / 1000 };
+  }
   private finish(id: string, state: ThreadState, reason: string | null, o: Partial<Report> = {}, report = true) {
     this.db.setThread(id, { state, reason, final_at: this.now() });
     this.db.run("DELETE FROM sends WHERE thread=?", id);
@@ -448,7 +465,7 @@ export class Scheduler {
       `SELECT t.* FROM threads t JOIN turns u ON u.thread=t.id AND u.n=t.turns
        WHERE t.state='running' AND u.ended IS NULL AND u.paused_at IS NULL AND u.frozen=0 AND u.last_activity<? AND t.host IN (SELECT name FROM hosts WHERE state='ok')`, cut)) {
       await this.kill(t, "stalled");
-      this.finish(t.id, "stalled", `stalled: no events and no CPU for ${this.cfg.stallMin} min`);
+      this.finish(t.id, "stalled", `stalled: no events and no CPU for ${this.cfg.stallMin} min`, this.stoppedTurn(t));
     }
   }
 
