@@ -56,6 +56,24 @@ function fakeTarget(o: { uname?: string; ip?: string; claude?: string; pi?: stri
   return { t, log, copied, built, stdinOf };
 }
 const tmp = () => mkdtempSync(join(tmpdir(), "wd-inst-"));
+process.env.HOME = tmp();   // host install copies ~/.config/wd/accounts: never the real one
+
+test("host install copies this machine's Claude account tokens to the host, never to itself", async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, "bvp.token"), "tok-a\n");
+  writeFileSync(join(dir, "empty.token"), "");
+  writeFileSync(join(dir, "notes.txt"), "x");
+  const deps = (out: string[]) => ({ client: { url: "http://c:7780", token: "ct", caller: "" }, call: async () => [], waitSec: 0, accountsDir: dir, log: (s: string) => out.push(s) });
+  const f = fakeTarget({ files: { "~/.config/wd/agent.json": "{}" } }), out: string[] = [];
+  await hostInstall({ host: "box" }, f.t, deps(out));
+  const w = f.log.filter((l) => l.cmd.includes("~/.config/wd/accounts/"));
+  expect(w.map((l) => [l.cmd, l.stdin])).toEqual([["umask 077; mkdir -p ~/.config/wd/accounts; cat > ~/.config/wd/accounts/bvp.token", "tok-a\n"]]);
+  expect(out).toContain("claude accounts: copied bvp to the host");
+  expect(out.join("\n")).not.toContain("tok-a");
+  const g = fakeTarget({ files: { "~/.config/wd/agent.json": "{}" }, local: true });
+  await hostInstall({ host: "local" }, g.t, deps([]));
+  expect(g.log.some((l) => l.cmd.includes("~/.config/wd/accounts/"))).toBe(false);
+});
 
 test("coord install on Linux: tailnet listen, random callerToken, wd-coord systemd unit, client.json written", async () => {
   const f = fakeTarget(), clientPath = join(tmp(), "c/client.json"), out: string[] = [];

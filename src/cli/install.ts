@@ -1,7 +1,7 @@
 // `wd coord install`, `wd host install` and `wd init-local`: build the binary, copy it, write config and a service definition,
 // start it. Everything that touches the target goes through a Target, so the steps are tested without ssh.
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { AGENT_PORT, COORD_PORT, type HostView } from "../shared/types.ts";
@@ -143,6 +143,7 @@ const fileExists = async (t: Target, p: string) => (await t.sh(`test -f ${p} && 
 export interface Deps {
   log?: (s: string) => void; client?: Cfg; call?: typeof call; waitSec?: number; doctorWaitSec?: number; clientPath?: string; caller?: string; env?: Record<string, string | undefined>;
   source?: string | null; self?: { os: string; arch: string; path: string };   // tests: where the binary comes from
+  accountsDir?: string;   // tests: where this machine keeps its Claude account tokens
 }
 
 // ---- wd coord install ----
@@ -229,6 +230,12 @@ export async function hostInstall(o: InstallOpts, t: Target = openTarget(o.host)
     }
     await t.sh("umask 077; cat > ~/.config/wd/agent.json", JSON.stringify(agentJson(o, tg.os), null, 2));
   }
+  // This machine's Claude account tokens go to the host (overwriting its copies), so every host bills the same accounts.
+  // shortcut: writes the default accounts dir; a host whose agent.json sets another accountsDir gets them there by hand.
+  const dir = d.accountsDir ?? join(homedir(), ".config/wd/accounts");
+  const names = t.local || !existsSync(dir) ? [] : readdirSync(dir).filter((n) => /^[\w.-]+\.token$/.test(n) && readFileSync(join(dir, n), "utf8").trim());
+  for (const n of names) await t.sh(`umask 077; mkdir -p ~/.config/wd/accounts; cat > ~/.config/wd/accounts/${n}`, readFileSync(join(dir, n), "utf8"));
+  if (names.length) log(`claude accounts: copied ${names.map((n) => n.slice(0, -6)).join(", ")} to the host`);
   await startService(t, "agent", tg.os, f.home, loginPathOf(f, o.claude));
   log(`installed wd agent "${o.name}" on ${t.name}`);
   // So that sessions on the host can submit and read reports too. No caller in it, as for coord install: one per project.
