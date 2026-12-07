@@ -125,7 +125,7 @@ const submit = defineCommand({
     require: { type: "string", valueHint: "label", description: "Host label the thread needs; repeat for several" },
     size: { type: "enum", options: ["small", "heavy"], description: "Memory hint: small (2 GB) or heavy (8 GB) until 5 turns of that size are measured; a heavy turn's memory cap stays at least 16 GB" },
     priority: { type: "boolean", description: "Place before threads without it" },
-    ttl: { type: "string", valueHint: "hours", description: "Keep the worktree this long after the last turn for follow-ups (default 24)" },
+    ttl: { type: "string", valueHint: "hours", description: "Keep the worktree this long after the last turn for follow-ups (default 6)" },
     tag: { type: "string", valueHint: "text", description: "Your own label, echoed in every report" },
     ...caller,
   },

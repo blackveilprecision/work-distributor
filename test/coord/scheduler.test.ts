@@ -907,6 +907,21 @@ describe("sends and cleanup", () => {
     await h.sched.tick();
     expect(h.agent.released.map((r) => r.b.thread)).toEqual([id, f]);
   });
+
+  test("ttl: without ttlHours an idle thread lives 6 h; an explicit ttlHours still holds", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const id = submit(h), keep = submit(h, { ttlHours: 24 });
+    await h.sched.tick();
+    for (const t of [id, keep]) h.sched.onTurnEnd(turnEnd("a", t, 1, 1));
+    expect(h.db.thread(id)!.ttl_hours).toBeNull();
+    h.advance(5 * 3600_000); h.sched.onHeartbeat(hb("a"));
+    await h.sched.tick();
+    expect([id, keep].map((t) => state(h, t))).toEqual(["idle", "idle"]);
+    h.advance(1.1 * 3600_000); h.sched.onHeartbeat(hb("a"));
+    await h.sched.tick();
+    expect([id, keep].map((t) => state(h, t))).toEqual(["done", "idle"]);
+  });
 });
 
 describe("review fixes", () => {

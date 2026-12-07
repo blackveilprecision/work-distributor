@@ -142,6 +142,21 @@ describe("reports delivery", () => {
     db.raw.close();
     expect(new Reports(new Db(path)).pending("c")[0].message).toBe("hi");
   });
+
+  test("a database from before 0.4.65 has its stored 24 h TTLs reset to the default once", async () => {
+    const { Db } = await import("../../src/coord/db");
+    const path = join(tmpdir(), `wd-coord-ttl-${Date.now()}.sqlite`);
+    const db = new Db(path);
+    const ins = (id: string, ttl: number) => db.run("INSERT INTO threads(id,caller,repo,ref,branch,state,ttl_hours,created,updated) VALUES(?,'c','r','m','b','idle',?,1,1)", id, ttl);
+    ins("a", 24); ins("b", 2);
+    db.raw.exec("PRAGMA user_version=0");
+    db.raw.close();
+    const re = new Db(path);
+    expect(re.all<{ id: string; ttl_hours: number | null }>("SELECT id, ttl_hours FROM threads ORDER BY id")).toEqual([{ id: "a", ttl_hours: null }, { id: "b", ttl_hours: 2 }]);
+    re.run("INSERT INTO threads(id,caller,repo,ref,branch,state,ttl_hours,created,updated) VALUES('c','c','r','m','b','idle',24,1,1)");
+    re.raw.close();
+    expect(new Db(path).get<{ ttl_hours: number }>("SELECT ttl_hours FROM threads WHERE id='c'")!.ttl_hours).toBe(24);
+  });
 });
 
 describe("config", () => {

@@ -23,7 +23,7 @@ export interface SubmitRequest {
   requires?: string[];       // host labels that must all be present; every host also has its own name as a label
   size?: "small" | "heavy";  // only a hint until p90 estimates exist (heavy: 8192 MB until 5 heavy turns of the repo are measured); a heavy cap stays >= 16384 MB
   priority?: boolean;        // starts first, and is paused last (and resumed first) on an overloaded host
-  ttlHours?: number;         // worktree kept this long after the last turn, default 24
+  ttlHours?: number;         // worktree kept this long after the last turn, default 6
   tag?: string;              // caller's own label, echoed in every report
   branch?: string;           // default "wd/<thread id>"
 }
