@@ -49,8 +49,10 @@ export function httpAgent(hostCfg: (name: string) => HostCfg | undefined): Agent
 const DAY = 86_400_000;
 // Events (the step log behind `wd tail`) are kept this long after a thread ends; the report keeps the result.
 const EVENTS_KEEP = 3 * DAY;
-// A thread still queued after this long gets one report saying why, so its caller does not wait blind.
+// A thread still queued after this long gets one report saying why, unless some host it could run on is only busy.
 const QUEUE_WAIT_MS = 15 * 60_000, SILENT_MS = 30 * 60_000;
+// fit() reasons that clear by themselves as turns end or a check runs; any other reason needs someone to act.
+const BUSY = /^(full \d|memory |cpu |\d+ paused turns? resume|waiting for a heartbeat|held for |doctor not run yet$)/;
 // The host-login hold keeps its pre-account key, so a hold armed before an upgrade still holds after it.
 export const holdKey = (account: string) => (account ? `hold:${account}` : "hold_until");
 const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
@@ -598,8 +600,8 @@ export class Scheduler {
     const doc = repo?.doctor ? s.doctors.get(t.repo) : undefined;
     if (repo?.doctor && !doc) return "doctor not run yet";
     if (doc && !doc.ok) return `doctor failed: ${doc.output.trim().split("\n").pop()!.slice(0, 160)}`;
+    if (p.diskFreePct < f.diskFreePct) return `disk ${p.diskFreePct}% free, floor ${f.diskFreePct}%`;   // before full: it won't clear
     if (s.max !== null && s.run >= s.max) return `full ${s.run}/${s.max}`;
-    if (p.diskFreePct < f.diskFreePct) return `disk ${p.diskFreePct}% free, floor ${f.diskFreePct}%`;
     // Memory promised to running turns and not used yet (their estimate less their peak so far) is not free, whatever
     // the last probe says: a build that peaks twenty minutes in must not find its memory handed to another thread.
     const freeMb = p.memAvailMb + back - s.reserved - est.mb;
@@ -718,8 +720,10 @@ export class Scheduler {
     const now = this.now(), late = this.db.all<ThreadRow>(
       "SELECT * FROM threads WHERE state='queued' AND created<? AND NOT EXISTS(SELECT 1 FROM reports WHERE thread=threads.id)", now - QUEUE_WAIT_MS);
     if (!late.length) return;
+    // A wait that ends as running turns end is wd working: only one no host can clear by itself is reported. While one
+    // host is just busy, others that lack a label or sit under the disk floor do not matter, since the busy one will take it.
     for (const { t, why } of this.plan().queued.filter((p) => !p.host && late.some((l) => l.id === p.t.id)))
-      this.reports.add(t.id, "turn", { reason: `queued ${Math.round((now - t.created) / 60_000)} min: ${whyText(why)}` });
+      if (!Object.values(why).some((w) => BUSY.test(w))) this.reports.add(t.id, "turn", { reason: `queued ${Math.round((now - t.created) / 60_000)} min: ${whyText(why)}` });
   }
 
   // Read-only: the plan the next tick follows, phrased as why each waiting entry has not started.
