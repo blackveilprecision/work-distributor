@@ -15,8 +15,10 @@ export interface Active {
 }
 export interface Ctx { cfg: AgentConfig; active: Map<string, Active>; preparing: Map<string, StartTurn>; closed: boolean }
 
+const parse = (t: string) => { try { return JSON.parse(t); } catch { return null; } };
 const CHUNK = 1 << 20, BUDGET = 8 << 20, KEEP = 8000, MAX_BATCH_LINES = 500, MAX_BATCH_BYTES = 1 << 20;
-export interface Line { at: number; text: string; result?: string }
+// head: type, subtype and task_id of a line longer than KEEP, which the tail loop needs and its cut text cannot give
+export interface Line { at: number; text: string; result?: string; head?: { type?: string; subtype?: string; task_id?: string } }
 
 // Complete lines after `offset`, of any length: a partial line is held until its newline arrives (or, with `final`,
 // until the file ends), and only then truncated to KEEP chars. `next` always sits at a line start, so a restart
@@ -36,7 +38,14 @@ export function readLines(file: string, offset: number, final: boolean): { lines
     }
     // 4 bytes per char is the most a UTF-8 char takes, so decoding KEEP*4 bytes always covers KEEP chars.
     if (isResult) return { at, text: buf.toString(), result: buf.toString() };
-    return { at, text: buf.subarray(0, KEEP * 4).toString().slice(0, KEEP) };
+    const line: Line = { at, text: buf.subarray(0, KEEP * 4).toString().slice(0, KEEP) };
+    // A Workflow's task_started carries its whole script, so it is often longer than KEEP.
+    // shortcut: a line of 1 MB or more gets no head (seen only for tool output), parse it in a streaming way if that changes.
+    if (buf.length > KEEP && buf.length < 1_000_000) {
+      const j = parse(buf.toString());
+      if (j && typeof j === "object") line.head = { type: j.type, subtype: j.subtype, task_id: j.task_id };
+    }
+    return line;
   };
   try {
     const size = fstatSync(fd).size;
@@ -100,7 +109,6 @@ export async function deliverTurnEnd(ctx: Ctx, te: TurnEnd, tries = Infinity): P
   return false;
 }
 
-const parse = (t: string) => { try { return JSON.parse(t); } catch { return null; } };   // a line cut to 8000 chars is not JSON
 
 export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
   const { cfg } = ctx, { meta } = a, { dir, s } = meta;
@@ -136,7 +144,7 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     // Read after the liveness check: once the process is gone nothing more can be appended.
     const { lines, next } = readLines(out, offset.v, !st.running);
     for (const l of lines) {
-      const j = parse(l.result ?? l.text);
+      const j = l.result ? parse(l.result) : l.head ?? parse(l.text);
       if (l.result) { writeFileSync(join(dir, "result.json"), l.result); resultAt = Date.now(); for (const u of j?.user_message_uuids ?? []) acked.add(u); continue; }
       // claude writes these after a result while it waits for input; they are not more work
       const neutral = j?.type === "tool_progress" || j?.type === "command_lifecycle" || (j?.type === "system" && !["init", "task_started", "task_notification"].includes(j.subtype));

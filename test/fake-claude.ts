@@ -108,10 +108,11 @@ const bg = kw("BG");
 if (bg) {
   // shaped as a Workflow run (measured with claude 2.1.339): task_started before the result, task_progress lines after it
   const task = { task_id: "bg1", tool_use_id: "toolu_wf1", session_id: sessionId };
-  emit({ type: "system", subtype: "task_started", ...task, description: "sleep", task_type: "local_workflow" });
+  // like the real one, task_started carries the whole workflow script in prompt, so it is longer than the agent keeps
+  emit({ type: "system", subtype: "task_started", ...task, description: "sleep", task_type: "local_workflow", prompt: "// workflow script\n".repeat(1200) });
   const progress = setInterval(() => emit({ type: "system", subtype: "task_progress", ...task, description: "phase 1", uuid: crypto.randomUUID() }), 300);
   // the notification comes after the result, as a background task's end does, and starts a turn of its own
-  setTimeout(() => { clearInterval(progress); emit({ type: "system", subtype: "task_notification", task_id: "bg1", status: "completed", session_id: sessionId }); say("background task done"); result(false, "background task done", cost); }, Number(bg[1]) * 1000);
+  setTimeout(() => { clearInterval(progress); emit({ type: "system", subtype: "task_notification", task_id: "bg1", status: "completed", summary: "found ".repeat(2000), session_id: sessionId }); say("background task done"); result(false, "background task done", cost); }, Number(bg[1]) * 1000);
 }
 if (kw("TASKOPEN")) emit({ type: "system", subtype: "task_started", task_id: "b1", description: "sleep 600", session_id: sessionId });
 if (kw("BASHHANG")) {
