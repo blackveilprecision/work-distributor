@@ -521,12 +521,12 @@ describe("loss, sleep, stall", () => {
     await h.sched.tick();
     h.advance(130_000);   // the coordinator was down this long
     const { Scheduler } = await import("../../src/coord/scheduler");
-    const fresh = new Scheduler(h.db, h.cfg, h.agent, h.reports, () => h.clock.t);
+    const fresh = new Scheduler(h.db, h.cfg, h.agent, h.reports, () => h.clock.t), restart = h.clock.t;
     await fresh.tick();
     expect([h.db.host("a")!.state, h.db.thread(id)!.state]).toEqual(["ok", "running"]);
     h.advance(121_000);   // and now really silent
     await fresh.tick();
-    expect(h.db.host("a")!.state).toBe("lost");
+    expect(h.db.host("a")).toMatchObject({ state: "lost", reason: `no heartbeat since ${new Date(restart).toISOString()}` });
   });
 
   test("a linux host silent past lostAfterSec: threads lost, epoch stale, reconnecting agent told to stop", async () => {
