@@ -47,14 +47,14 @@ export function turnEnv(s: StartTurn, wt: string, o: { path?: string; extra?: Re
 }
 
 // A turn is headless: the session may not know that background work outlives its reply (see turnEnv) and polls instead.
-export const HEADLESS_NOTE = "This session is headless. Background work (Workflow runs, background Bash, background agents) keeps running after you reply, and each result comes back to you as a new turn: no polling loops are needed. The session ends when nothing runs in the background any more, and your last reply is the report, so make it the summary of the whole task, not of the last result. The turn is stopped at $WD_DEADLINE (epoch seconds, `date +%s` is now): work you start must end before it, and if the task will not fit, push what is done and write your summary, saying what is left, while there is time. "
+export const HEADLESS_NOTE = "This session is headless. Background work (Workflow runs, background Bash, background agents) keeps running after you reply, and each result comes back to you as a new turn: no polling loops are needed. The session ends when nothing runs in the background any more, and your last reply is the report, so make it the summary of the whole task, not of the last result. The turn is stopped at $WD_DEADLINE (epoch seconds, `date +%s` is now): work you start must end before it, and if the task will not fit, push what is done and write your summary, saying what is left, while there is time. Messages from the orchestrator can arrive while you work, after a tool call: they belong to the same task, so take them into account and carry on. "
   + "Keep big output out of the conversation, where every later call carries it again: send long command output (builds, test runs, logs, JSON dumps) to a file and look at it with grep, head or tail; read big files in ranges (Read offset/limit, sed -n); never print a whole big file or gate log. Search a saved log for every error and failure, not only its last lines, because the first error is often far from the end. "
   + "The report is read by the orchestrator that sent the task, a program reading many reports, so keep it short and exact: the first line is the outcome (done, partly done, blocked or failed) and where it is (branch, commit, PR); then what changed and how it was verified (commands and their results); then, only if there are any, what is left, what blocked you and what you assumed. Use paths, ids and exact error lines, not prose. Leave out preamble, the task restated, the steps narrated, offers, questions and suggested next actions: what happens next is the orchestrator's call. These rules for the report outrank any other output-style instructions in this session.";
 
 
 export function claudeArgs(s: StartTurn): string[] {
   return [
-    "-p", "--output-format", "stream-json", "--verbose",
+    "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
     ...(s.resume ? ["--resume", s.sessionId] : ["--session-id", s.sessionId]),
     "--setting-sources", "user", "--strict-mcp-config",
     "--settings", JSON.stringify({ crossSessionInbound: "refuse", syncClaudeAiPlugins: false, syncClaudeAiSkills: false }),
@@ -89,15 +89,30 @@ export function accountNames(cfg: AgentConfig): string[] {
 // arguments. The lock dir makes a second start of the same turn leave at once. The exit file is the only record of
 // claude's own exit code, written last and atomically.
 // tokenFile: the account token is read when the turn starts, so it is never written into the run file.
-export function runScript(dir: string, claude: string, args: string[], env: Record<string, string>, tokenFile?: string): string {
+// stream: claude reads stream-json from `tail -f in.jsonl`, so messages can be added while it runs. After a result it
+// waits for more input; the agent ends the run by killing that tail (closeInput). A named pipe would not do: claude did
+// not exit when its writer closed. pi reads the prompt file.
+export function runScript(dir: string, claude: string, args: string[], env: Record<string, string>, tokenFile?: string, stream = false): string {
   const envWords = [...Object.entries(env).map(([k, v]) => quote(`${k}=${v}`)), ...(tokenFile ? [`"CLAUDE_CODE_OAUTH_TOKEN=$(cat ${quote(tokenFile)})"`] : [])].join(" ");
+  const cmd = `env -i ${envWords} ${[claude, ...args].map(quote).join(" ")}`;
   return [
     `JOB=${quote(dir)}`,
     `mkdir "$JOB/lock" 2>/dev/null || exit 0`,
     `echo $$ > "$JOB/pid"`,
-    `env -i ${envWords} ${[claude, ...args].map(quote).join(" ")} < "$JOB/prompt.txt" > "$JOB/out.jsonl" 2> "$JOB/err.log"`,
-    `echo $? > "$JOB/exit.tmp"; mv "$JOB/exit.tmp" "$JOB/exit"`,
+    // The tail never notices that claude has gone, and bash waits for the whole pipeline, so the claude side kills it.
+    stream ? `/bin/sh -c 'echo $$ > "$1/tail.pid"; exec tail -n +1 -f "$1/in.jsonl"' sh "$JOB" | { ${cmd} > "$JOB/out.jsonl" 2> "$JOB/err.log"; echo $? > "$JOB/exit.tmp"; until [ -s "$JOB/tail.pid" ]; do sleep 1; done; kill "$(cat "$JOB/tail.pid")" 2>/dev/null; }`
+      : `${cmd} < "$JOB/prompt.txt" > "$JOB/out.jsonl" 2> "$JOB/err.log"; echo $? > "$JOB/exit.tmp"`,
+    `mv "$JOB/exit.tmp" "$JOB/exit"`,
   ].join("\n") + "\n";
+}
+
+export const userLine = (uuid: string, text: string) =>
+  JSON.stringify({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: "", uuid }) + "\n";
+// Called only while the turn runs, so the tail is alive: run.sh kills it only after claude has exited.
+export function closeInput(dir: string) {
+  writeFileSync(join(dir, "closed"), String(Date.now()));   // from here on a delivery is refused
+  const pid = Number(read(join(dir, "tail.pid")));
+  if (pid > 0) try { process.kill(pid, "SIGTERM"); } catch {}
 }
 
 // Fixed words and paths only. Never --collect: the plain unit plus the exit file keeps every ending readable.
@@ -120,8 +135,10 @@ export async function launch(cfg: AgentConfig, s: StartTurn, wt: string): Promis
   const args = s.runner === "pi" ? piArgs(s, envFile.ANTHROPIC_API_KEY) : claudeArgs(s);
   const token = s.account && s.runner !== "pi" && s.billing !== "api" ? join(cfg.accountsDir ?? "", `${s.account}.token`) : undefined;
   if (token && !(ACCOUNT.test(s.account!) && accountNames(cfg).includes(s.account!))) throw new Error(`account ${s.account} has no token on this host`);
+  const stream = s.runner !== "pi";
   writeFileSync(join(dir, "prompt.txt"), s.prompt);
-  writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, turnEnv(s, wt, { path: cfg.path, extra }), token));
+  if (stream) writeFileSync(join(dir, "in.jsonl"), userLine(crypto.randomUUID(), s.prompt));
+  writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, turnEnv(s, wt, { path: cfg.path, extra }), token, stream));
   if (mode === "systemd") {
     if (/[$%]/.test(dir + wt)) throw new Error(`a path with "$" or "%" cannot go on a systemd-run line: ${dir} ${wt}`);
     const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: s.runtimeMaxSec, cpuQuota: s.cpuQuota })]);

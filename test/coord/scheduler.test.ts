@@ -692,15 +692,65 @@ describe("sends and cleanup", () => {
     await ready(h, ["a"]);
     const id = submit(h);
     await h.sched.tick();
-    expect(h.sched.send(id, "later")).toEqual({ queued: 1 });
+    expect(await h.sched.send(id, "later")).toEqual({ queued: 1, state: "queued" });
     await h.sched.cancel(id);
-    expect(() => h.sched.send(id, "x")).toThrow("cannot send");
+    await expect(h.sched.send(id, "x")).rejects.toThrow("cannot send");
+  });
+
+  test("a send to a running turn is delivered into it and stops being a follow-up once a result lists it", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const id = submit(h);
+    await h.sched.tick();
+    h.agent.takes = true;
+    expect(await h.sched.send(id, "also Y")).toEqual({ queued: 1, state: "delivered" });
+    const uuid = "00000000-0000-4000-8000-000000000001";
+    expect(h.agent.delivered).toEqual([{ host: "a", b: { thread: id, epoch: 1, turn: 1, uuid, text: expect.stringContaining("also Y") } }]);
+    expect(h.sched.queue([]).followUps[0]).toMatchObject({ id, waiting: "delivered to the running turn" });
+    await h.sched.tick();
+    expect(h.agent.delivered).toHaveLength(1);   // offered once per turn
+    const line = JSON.stringify({ subtype: "success", type: "result", is_error: false, result: "done", user_message_uuids: ["11111111-2222-4333-8444-555555555555", uuid] });
+    h.sched.onEvents({ host: "a", thread: id, epoch: 1, turn: 1, offset: 0, lines: [line], nextOffset: line.length + 1 });
+    expect(h.db.all("SELECT * FROM sends")).toHaveLength(0);
+    h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
+    await h.sched.tick();
+    expect(h.agent.started).toHaveLength(1);   // answered in turn 1: no follow-up
+  });
+
+  test("a send near a turn's end reaches claude exactly once: unread or refused, it is the follow-up", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const read = submit(h), unread = submit(h), refused = submit(h);
+    await h.sched.tick();
+    h.agent.takes = true;
+    await h.sched.send(read, "r"); await h.sched.send(unread, "u");
+    h.agent.takes = false;
+    expect(await h.sched.send(refused, "f")).toMatchObject({ state: "queued" });
+    const line = JSON.stringify({ type: "result", result: "done", user_message_uuids: ["00000000-0000-4000-8000-000000000001"] });
+    h.sched.onEvents({ host: "a", thread: read, epoch: 1, turn: 1, offset: 0, lines: [line], nextOffset: line.length + 1 });
+    for (const id of [read, unread, refused]) h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
+    await h.sched.tick();
+    const next = h.agent.started.slice(3).map((s) => [s.b.thread, s.b.prompt]);
+    expect(next).toEqual([[unread, "u"], [refused, "f"]]);
+    expect(h.db.all("SELECT * FROM sends")).toHaveLength(0);
+  });
+
+  test("a send the agent could not be reached for is offered again on the next tick", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const id = submit(h);
+    await h.sched.tick();
+    h.agent.takes = true; h.agent.down.add("a");
+    expect(await h.sched.send(id, "x")).toMatchObject({ state: "queued" });
+    h.agent.down.delete("a");
+    await h.sched.tick();
+    expect(h.agent.delivered.map((d) => d.b.uuid)).toEqual(["00000000-0000-4000-8000-000000000001"]);
   });
 
   test("messages sent while a thread is queued join its first turn, and the queue says so", async () => {
     const h = harness();
     const id = submit(h, { requires: ["b"] });
-    expect(h.sched.send(id, "one")).toEqual({ queued: 1 });
+    expect(await h.sched.send(id, "one")).toEqual({ queued: 1, state: "queued" });
     h.sched.send(id, "two");
     expect(h.sched.queue(hostViews(h.sched)).followUps[0]).toMatchObject({ id, count: 2, waiting: "joins the first turn" });
     await ready(h, ["b"]);
@@ -729,7 +779,7 @@ describe("sends and cleanup", () => {
     const id = submit(h), idle = submit(h);
     await h.sched.tick();
     h.sched.onTurnEnd(turnEnd("a", idle, 1, 1));
-    expect(h.sched.send(id, "stop, do this", true)).toEqual({ queued: 1 });
+    expect(await h.sched.send(id, "stop, do this", true)).toEqual({ queued: 1, state: "queued" });
     expect(h.agent.stopped).toEqual([{ host: "a", b: { thread: id, epoch: 1 } }]);
     expect(state(h, id)).toBe("idle");
     expect(h.sched.onTurnEnd(turnEnd("a", id, 1, 1))).toBe(true);   // the stopped turn's end is stale

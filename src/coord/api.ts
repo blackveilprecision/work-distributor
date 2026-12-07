@@ -96,7 +96,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
         }
         return json(v);
       }
-      if (method === "POST" && act === "send") return json(s.send(id, body?.text, body?.now === true), 202);
+      if (method === "POST" && act === "send") return json(await s.send(id, body?.text, body?.now === true), 202);
       if (method === "POST" && act === "cancel") return json(threadView(await s.cancel(id)));
       if (method === "POST" && act === "billing") {
         if (body?.billing !== "api" && body?.billing !== "session") return json({ error: "billing must be api or session" }, 400);

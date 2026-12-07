@@ -1,7 +1,7 @@
 import { type Effort, EFFORTS, FINAL } from "../shared/types";
 import type {
-  Probe, DoctorRequest, DoctorResult, EventsAck, EventsBatch, Heartbeat, HeartbeatReply, Release, Report, StartTurn,
-  StopTurn, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, HostView, QueueView,
+  Probe, Deliver, DoctorRequest, DoctorResult, EventsAck, EventsBatch, Heartbeat, HeartbeatReply, Release, Report, StartTurn,
+  StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, HostView, QueueView,
 } from "../shared/types";
 import type { Config, HostCfg, RepoCfg } from "./config";
 import { Db, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
@@ -18,6 +18,7 @@ export interface AgentClient {
   stop(host: string, b: StopTurn): Promise<void>;
   release(host: string, b: Release): Promise<void>;
   doctor(host: string, b: DoctorRequest): Promise<DoctorResult>;
+  deliver(host: string, b: Deliver): Promise<boolean>;   // false: refused; throws when unreachable
 }
 
 export function httpAgent(hostCfg: (name: string) => HostCfg | undefined): AgentClient {
@@ -41,6 +42,7 @@ export function httpAgent(hostCfg: (name: string) => HostCfg | undefined): Agent
     async stop(host, b) { await must(await call(host, "/stop", b, 10_000)); },
     async release(host, b) { await must(await call(host, "/release", b, 60_000)); },
     async doctor(host, b) { const r = await call(host, "/doctor", b, 180_000); await must(r.clone()); return r.json() as Promise<DoctorResult>; },
+    async deliver(host, b) { return (await call(host, "/deliver", b, 10_000)).ok; },   // an agent without the route answers 404
   };
 }
 
@@ -66,6 +68,9 @@ type Placed = { t: ThreadRow; est: Est; host: Slot | null; why: Record<string, s
 const whyText = (why: Record<string, string>) => Object.entries(why).map(([n, w]) => `${n}: ${w}`).join("; ") || "no host has reported";
 const RESUME_PROMPT = "You were interrupted by a host restart. Continue where you left off.";
 const ISFINAL = (s: string) => FINAL.includes(s as ThreadState);
+// A send's uuid in the turn's input, and back: results list the uuids claude has read.
+const UUID = "00000000-0000-4000-8000-";
+const sendUuid = (id: number) => UUID + id.toString(16).padStart(12, "0");
 
 // The scheduler and the state transitions the API triggers live together so every
 // change to a thread goes through the same few helpers (finish, launch).
@@ -74,6 +79,9 @@ export class Scheduler {
   private docWork = new Set<Promise<unknown>>();
   private docKeys = new Set<string>();
   private readonly started: number;
+  // Send id -> the turn ("epoch-turn") it was offered to, and whether that turn took it. Lost on a restart, which only
+  // offers each send again: the agent adds a uuid to a turn's input once.
+  private offered = new Map<number, { turn: string; ok: boolean }>();
   constructor(public db: Db, public cfg: Config, public agent: AgentClient, public reports: Reports, public now: () => number = Date.now) { this.started = now(); }
 
   // Hosts and repos: coord.json entries plus the ones registered through the API. Read on every use, so a registration takes effect at once; coord.json wins on a clash.
@@ -108,20 +116,40 @@ export class Scheduler {
     return t;
   }
 
-  // now: stop a running turn (background work included) so this follow-up starts at once, resuming the same session.
-  // The stopped turn pushes nothing; its commits go out when the follow-up's turn ends.
-  send(id: string, text: string, now = false) {
+  // A send to a running claude turn is written into it (delivered); it stays in sends until a result lists it, so one the
+  // turn never read becomes a follow-up. now: stop a running turn (background work included) so this follow-up starts
+  // at once, resuming the same session. The stopped turn pushes nothing; its commits go out when the follow-up's turn ends.
+  async send(id: string, text: string, now = false): Promise<SendResponse> {
     const t = this.get(id);
     if (!text) throw new HttpError(400, "text is required");
     if (!["queued", "running", "idle"].includes(t.state)) throw new HttpError(409, `cannot send to a ${t.state} thread`);
     const interrupt = now && t.state === "running";
     if (interrupt) text = `(The caller stopped your previous turn, and any background work it had running, to send this.)\n\n${text}`;
-    this.db.run("INSERT INTO sends(thread,text,created) VALUES(?,?,?)", id, text, this.now());
+    const sid = this.db.run("INSERT INTO sends(thread,text,created) VALUES(?,?,?)", id, text, this.now()).lastInsertRowid as number;
     if (interrupt) {
       void this.kill(t, "interrupted");   // the epoch moves on at once; the agent's stop is best effort, like cancel's
       this.db.setThread(id, { state: "idle", idle_at: this.now(), reason: "interrupted by caller" });
     }
-    return { queued: this.db.get<{ c: number }>("SELECT COUNT(*) c FROM sends WHERE thread=?", id)!.c };
+    const delivered = !interrupt && t.state === "running" && await this.offer(t, sid, text);
+    return { queued: this.db.get<{ c: number }>("SELECT COUNT(*) c FROM sends WHERE thread=?", id)!.c, state: delivered ? "delivered" : "queued" };
+  }
+
+  private async offer(t: ThreadRow, sid: number, text: string): Promise<boolean> {
+    const turn = `${t.epoch}-${t.turns}`;
+    if (t.runner === "pi" || !t.host || this.offered.get(sid)?.turn === turn) return false;
+    this.offered.set(sid, { turn, ok: false });
+    try {
+      const ok = await this.agent.deliver(t.host, { thread: t.id, epoch: t.epoch, turn: t.turns, uuid: sendUuid(sid),
+        text: `(A message from the caller, sent while you work on this task:)\n\n${text}` });
+      this.offered.set(sid, { turn, ok });
+      return ok;
+    } catch { this.offered.delete(sid); return false; }   // unreachable: the next tick offers it again
+  }
+
+  // Sends to running turns not offered yet: ones that came in while the agent was unreachable, or before a restart.
+  private async deliveries() {
+    for (const r of this.db.all<ThreadRow & { sid: number; text: string }>(
+      "SELECT t.*, s.id sid, s.text text FROM sends s JOIN threads t ON t.id=s.thread WHERE t.state='running' ORDER BY s.id")) await this.offer(r, r.sid, r.text);
   }
 
   async cancel(id: string) {
@@ -268,7 +296,17 @@ export class Scheduler {
       this.db.run("UPDATE turns SET committed=?, last_activity=IIF(?, ?, last_activity) WHERE thread=? AND n=?", b.nextOffset, live ? 1 : 0, this.now(), b.thread, b.turn);
     });
     for (const l of b.lines) if (l.includes("rate_limit_event")) this.rateLimit(t, l);
+    for (const l of b.lines) if (l.includes(UUID)) this.ack(b.thread, l);
     return { committed: b.nextOffset };
+  }
+
+  // A result listing a send's uuid answered it in this turn, so it is no longer a follow-up.
+  private ack(thread: string, line: string) {
+    try {
+      const j = JSON.parse(line);
+      if (j.type !== "result" || !Array.isArray(j.user_message_uuids)) return;
+      for (const u of j.user_message_uuids) if (typeof u === "string" && u.startsWith(UUID)) this.db.run("DELETE FROM sends WHERE thread=? AND id=?", thread, parseInt(u.slice(UUID.length), 16));
+    } catch { /* a truncated line acks nothing */ }
   }
 
   private rateLimit(t: ThreadRow, line: string) {
@@ -453,7 +491,7 @@ export class Scheduler {
     if (this.busy) return;
     this.busy = true;
     try {
-      for (const step of [this.hosts, this.stalls, this.doctors, this.place, this.waits, this.cleanup, () => this.reports.retry()])
+      for (const step of [this.hosts, this.stalls, this.doctors, this.deliveries, this.place, this.waits, this.cleanup, () => this.reports.retry()])
         try { await step.call(this); } catch (e) { console.error("tick step failed:", e); }
     } finally { this.busy = false; }
   }
@@ -664,7 +702,8 @@ export class Scheduler {
       ({ ...entry(t, t.created, host ? null : whyText(why)), priority: !!t.priority, estimateMb: est.mb, holds, prompt: t.prompt.slice(0, 500) }));
     const followUps = this.db.all<ThreadRow & { count: number; first: number }>(
       "SELECT t.*, COUNT(*) count, MIN(s.created) first FROM sends s JOIN threads t ON t.id=s.thread GROUP BY s.thread ORDER BY MIN(s.id)").map((t) => {
-      const f = p.followUps.find((x) => x.t.id === t.id), waiting = t.state === "queued" ? "joins the first turn" : t.state === "running" ? "current turn still running"
+      const f = p.followUps.find((x) => x.t.id === t.id), waiting = t.state === "queued" ? "joins the first turn" : t.state === "running"
+        ? (this.db.all<{ id: number }>("SELECT id FROM sends WHERE thread=?", t.id).some((x) => this.offered.get(x.id)?.ok) ? "delivered to the running turn" : "current turn still running")
         : f?.host ? null : `host ${t.host}: ${f?.why[t.host ?? ""] ?? "unknown"}`;
       const texts = this.db.all<{ text: string }>("SELECT text FROM sends WHERE thread=? ORDER BY id", t.id).map((x) => x.text.slice(0, 500));
       return { ...entry(t, t.first, waiting), count: t.count, texts };

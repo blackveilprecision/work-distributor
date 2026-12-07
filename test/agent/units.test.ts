@@ -2,8 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountNames, cgroupMemMb, cgroupThrottledMs, classify, claudeArgs, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, weightArgs } from "../../src/agent/launch";
+import { accountNames, cgroupMemMb, cgroupThrottledMs, classify, claudeArgs, closeInput, userLine, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, weightArgs } from "../../src/agent/launch";
 import { readLines } from "../../src/agent/tail";
+import { until } from "./harness";
 import { authArgs } from "../../src/agent/workspace";
 import { envFromFile, loadConfig } from "../../src/agent/config";
 import type { StartTurn } from "../../src/shared/types";
@@ -118,7 +119,31 @@ describe("run script and environment", () => {
     const s = runScript("/d/x y", "/bin/claude", ["-p"], { A: "1 2" });
     expect(s).toContain(`JOB='/d/x y'`);
     expect(s).toContain(`env -i 'A=1 2' '/bin/claude' '-p' < "$JOB/prompt.txt" > "$JOB/out.jsonl" 2> "$JOB/err.log"`);
-    expect(s).toContain(`echo $? > "$JOB/exit.tmp"; mv "$JOB/exit.tmp" "$JOB/exit"`);
+    expect(s).toContain(`echo $? > "$JOB/exit.tmp"\nmv "$JOB/exit.tmp" "$JOB/exit"`);
+  });
+
+  test("a stream run reads in.jsonl as it grows and ends with its exit code when closeInput kills the tail", async () => {
+    const d = tmp();
+    writeFileSync(join(d, "in.jsonl"), userLine("u1", "first"));
+    writeFileSync(join(d, "run.sh"), runScript(d, "/bin/sh", ["-c", "cat; exit 3"], {}, undefined, true));
+    const p = Bun.spawn(["/bin/bash", join(d, "run.sh")]);
+    const out = () => (existsSync(join(d, "out.jsonl")) ? readFileSync(join(d, "out.jsonl"), "utf8") : "");
+    await until(() => out().includes("first"));
+    appendFileSync(join(d, "in.jsonl"), userLine("u2", "second"));
+    await until(() => out().includes("second"));
+    expect(existsSync(join(d, "exit"))).toBe(false);
+    closeInput(d);
+    await p.exited;
+    expect(readFileSync(join(d, "exit"), "utf8").trim()).toBe("3");
+    expect(existsSync(join(d, "closed"))).toBe(true);
+  });
+
+  test("a stream run whose claude exits on its own does not wait for the tail", async () => {
+    const d = tmp();
+    writeFileSync(join(d, "in.jsonl"), userLine("u1", "x"));
+    writeFileSync(join(d, "run.sh"), runScript(d, "/bin/sh", ["-c", "exit 1"], {}, undefined, true));
+    await Bun.spawn(["/bin/bash", join(d, "run.sh")]).exited;
+    expect(readFileSync(join(d, "exit"), "utf8").trim()).toBe("1");
   });
 
   test("an account's token is read from its file when the turn starts, never written into the run file", () => {
