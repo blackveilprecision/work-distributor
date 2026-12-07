@@ -84,20 +84,48 @@ export async function prepareWorktree(cfg: AgentConfig, s: StartTurn): Promise<s
   return wt;
 }
 
-export interface Pushed { head: string | null; pushed: boolean; pushError: string | null }
+export interface Pushed { head: string | null; pushed: boolean; pushError: string | null; skipped?: string }
+// GitHub refuses files over 100 MB and warns at 50 MB.
+export const BIG_FILE = 50 * 1024 * 1024;
+// Stages every leftover except untracked cache directories (one holding a CACHEDIR.TAG, such as cargo's target/) and
+// untracked files over BIG_FILE: a repo that does not ignore its build output would otherwise commit it and the push
+// would be refused. Returns the paths left out. Tagged directories are not walked (they hold tens of thousands of files).
+async function stageLeftovers(cfg: AgentConfig, wt: string): Promise<string[]> {
+  await git(cfg, wt, ["add", "-u"]);
+  const skipped: string[] = [];
+  const walk = (rel: string) => {
+    if (existsSync(join(wt, rel, "CACHEDIR.TAG"))) return void skipped.push(rel);
+    let ents;
+    try { ents = readdirSync(join(wt, rel), { withFileTypes: true }); } catch { return; }
+    if (ents.some((e) => e.name === ".git")) return;   // a nested repository is added whole, as a gitlink
+    for (const e of ents) {
+      if (e.isDirectory()) walk(`${rel}${e.name}/`);
+      else if (e.isFile() && statSync(join(wt, rel, e.name)).size > BIG_FILE) skipped.push(rel + e.name);
+    }
+  };
+  // --directory lists a wholly untracked directory as one entry, so a cache directory costs one existsSync, not a listing.
+  for (const p of (await git(cfg, wt, ["ls-files", "-o", "--exclude-standard", "--directory", "-z"])).out.split("\0").filter(Boolean)) {
+    if (p.endsWith("/")) walk(p);
+    else if ((statSync(join(wt, p), { throwIfNoEntry: false })?.size ?? 0) > BIG_FILE) skipped.push(p);
+  }
+  await git(cfg, wt, ["add", "-A", "--", ".", ...skipped.map((x) => `:(exclude,literal)${x}`)]);
+  return skipped;
+}
 // Pushes only when the branch is ahead of where it started. At the end of a turn leftovers are committed first; during
 // a turn nothing is committed, because the worker is using git at that moment.
 export async function pushWork(cfg: AgentConfig, thread: string, branch: string, commit: boolean): Promise<Pushed> {
   const wt = wtPath(cfg, thread);
   if (!existsSync(wt)) return { head: null, pushed: false, pushError: "worktree missing" };
+  let skipped: string[] = [];
   if (commit && (await git(cfg, wt, ["status", "--porcelain"])).out) {
-    await git(cfg, wt, ["add", "-A"]);
+    skipped = await stageLeftovers(cfg, wt);
     await git(cfg, wt, [...(await ident(cfg, wt)), "commit", "-q", "--no-verify", "-m", "wd: uncommitted work at end of turn"]);
   }
   const head = (await git(cfg, wt, ["rev-parse", "HEAD"])).out || null;
   const base = existsSync(wt + ".base") ? readFileSync(wt + ".base", "utf8").trim() : "";
   const ahead = Number((await git(cfg, wt, ["rev-list", "--count", `${base}..HEAD`])).out || 0);
-  if (!head || ahead === 0) return { head, pushed: false, pushError: null };
+  const note = skipped.length ? `${skipped.slice(0, 10).join(", ")}${skipped.length > 10 ? ` and ${skipped.length - 10} more` : ""}` : undefined;
+  if (!head || ahead === 0) return { head, pushed: false, pushError: null, skipped: note };
   // Pushes only fast-forward: with a lease alone, a periodic push rewound the branch to an old HEAD once a commit made
   // outside this worktree had reached origin and the tracking ref. A worker may commit on a branch of its own. HEAD goes
   // to the thread's branch unless that would drop commits the branch has (locally or on origin) and HEAD lacks: then
@@ -111,13 +139,13 @@ export async function pushWork(cfg: AgentConfig, thread: string, branch: string,
     // more tries cover both, and one that already landed comes back up to date.
     let p = await git(cfg, wt, ["push", "origin", `HEAD:refs/heads/${branch}`], true);
     for (let i = 0; i < 2 && !p.ok; i++) { await Bun.sleep(5000); p = await git(cfg, wt, ["push", "origin", `HEAD:refs/heads/${branch}`], true); }
-    return { head, pushed: p.ok, pushError: p.ok ? null : p.err.slice(-1000) };
+    return { head, pushed: p.ok, pushError: p.ok ? null : p.err.slice(-1000), skipped: note };
   }
-  if (last && (await within(head, last))) return { head, pushed: false, pushError: `origin's ${branch} is ahead of HEAD; nothing pushed` };
+  if (last && (await within(head, last))) return { head, pushed: false, pushError: `origin's ${branch} is ahead of HEAD; nothing pushed`, skipped: note };
   if (!onBranch && local && (await within(last, local))) await git(cfg, wt, ["push", "origin", branch], true);
   const q = await git(cfg, wt, ["push", "--force", "origin", `HEAD:refs/heads/${branch}-head`], true);
   const why = onBranch ? `has diverged from origin's ${branch}` : `is not on ${branch} and lacks some of its commits`;
-  return { head, pushed: false, pushError: `HEAD ${why}; HEAD ${q.ok ? `was pushed to ${branch}-head` : `failed to push: ${q.err.slice(-800)}`}` };
+  return { head, pushed: false, pushError: `HEAD ${why}; HEAD ${q.ok ? `was pushed to ${branch}-head` : `failed to push: ${q.err.slice(-800)}`}`, skipped: note };
 }
 
 export async function releaseWorktree(cfg: AgentConfig, thread: string): Promise<void> {

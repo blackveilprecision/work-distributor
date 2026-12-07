@@ -176,7 +176,7 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
       // 126/127 is bash failing to start claude; any other failure with no output at all never got going either.
       const kind = end.kind === "exited" && !result && (end.exitCode === 126 || end.exitCode === 127 || (end.exitCode !== 0 && noOutput)) ? "launch-failed" : end.kind;
       const w: Pushed = await pushWork(cfg, s.thread, s.branch, true);
-      const te: TurnEnd = { host: cfg.name, thread: s.thread, epoch: s.epoch, turn: s.turn, exitCode: end.exitCode, kind, stderrTail: lastChars(err), result, head: w.head, pushed: w.pushed, pushError: w.pushError, memPeakMb: Math.round(a.memPeakMb) };
+      const te: TurnEnd = { host: cfg.name, thread: s.thread, epoch: s.epoch, turn: s.turn, exitCode: end.exitCode, kind, stderrTail: lastChars(err), result, head: w.head, pushed: w.pushed, pushError: w.pushError, skippedNote: w.skipped, memPeakMb: Math.round(a.memPeakMb) };
       writeFileSync(sentFile, JSON.stringify(te));   // a restart resends this instead of pushing again
     }
     if (!(await deliverTurnEnd(ctx, JSON.parse(readFileSync(sentFile, "utf8"))))) return;
