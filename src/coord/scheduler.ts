@@ -201,7 +201,7 @@ export class Scheduler {
     return (t: Pick<ThreadRow, "repo" | "size">) => m.get(`${t.repo} ${t.size}`) ?? m.set(`${t.repo} ${t.size}`, this.estimate(t)).get(`${t.repo} ${t.size}`)!;
   }
 
-  // Every host as placement sees it now. reserved and peaks count every unended turn; cpu and paused only the current
+  // Every configured host as placement sees it now: a heartbeat row left by a host no longer configured is ignored. reserved and peaks count every unended turn; cpu and paused only the current
   // turns of running threads, as pace() does.
   snapshot(est = this.estimates()): Map<string, Slot> {
     const turns = this.db.all<{ host: string; est_mb: number; mem_peak: number; paused_at: number | null; repo: string | null; size: string | null }>(
@@ -211,9 +211,10 @@ export class Scheduler {
     const run = per("SELECT host, COUNT(*) c FROM threads WHERE state='running' GROUP BY host"), last = per("SELECT host, MAX(started) c FROM turns GROUP BY host");
     const docs = this.db.all<{ host: string; repo: string; ok: number; output: string }>("SELECT host,repo,ok,output FROM doctor");
     const sum = <T>(l: T[], f: (x: T) => number) => l.reduce((n, x) => n + f(x), 0);
-    return new Map(this.db.all<HostRow>("SELECT * FROM hosts ORDER BY name").map((row) => {
+    const cfgs = this.hostCfgs();
+    return new Map(this.db.all<HostRow>("SELECT * FROM hosts ORDER BY name").filter((row) => Object.hasOwn(cfgs, row.name)).map((row) => {
       const hb = JSON.parse(row.hb) as Heartbeat, mine = turns.filter((u) => u.host === row.name), live = mine.filter((u) => u.repo !== null);
-      return [row.name, { row, hb, max: hb.maxThreads ?? this.hostCfg(row.name)?.maxThreads ?? null, drain: !!this.db.meta(`drain:${row.name}`),
+      return [row.name, { row, hb, max: hb.maxThreads ?? cfgs[row.name].maxThreads ?? null, drain: !!this.db.meta(`drain:${row.name}`),
         run: run.get(row.name) ?? 0, last: last.get(row.name) ?? 0, doctors: new Map(docs.filter((d) => d.host === row.name).map((d) => [d.repo, d])),
         reserved: sum(mine, (u) => Math.max(u.est_mb - u.mem_peak, 0)), peaks: sum(mine, (u) => u.mem_peak),
         cpu: sum(live, (u) => est(u as { repo: string; size: string | null }).cpu), paused: live.filter((u) => u.paused_at).length }];

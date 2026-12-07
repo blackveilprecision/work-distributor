@@ -24,6 +24,17 @@ describe("GET /queue", () => {
     expect(q.hosts.find((x) => x.name === "b")).toMatchObject({ state: "lost", reason: "never seen", threads: [] });
   });
 
+  test("a heartbeat row of a host no longer configured is never placed on nor named", async () => {
+    const h = harness();
+    await ready(h, ["a"], { maxThreads: 1 });
+    h.sched.onHeartbeat(hb("mac"));
+    const run = submit(h), wait = submit(h);
+    await h.sched.tick();
+    expect([h.sched.get(run).host, h.sched.get(wait).state]).toEqual(["a", "queued"]);
+    expect(queue(h).queued[0].waiting).toBe("a: full 1/1");
+    expect(h.sched.snapshot().has("mac")).toBe(false);
+  });
+
   test("each host's reason: labels, doctor, disk, memory; null once some host fits", async () => {
     const h = harness();
     h.agent.doctorOk.set("b|o/app", false);

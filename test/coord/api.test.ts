@@ -252,6 +252,14 @@ describe("hosts and repos registered at runtime", () => {
     expect((await call("POST", "/agent/heartbeat", hb("box2"), t)).status).toBe(401);
     expect(((await call("GET", "/hosts")).body as any[]).some((x) => x.name === "box2")).toBe(false);
   });
+
+  test("hosts: DELETE removes a host that has only a heartbeat row left", async () => {
+    const { h, call } = api();
+    h.sched.onHeartbeat(hb("mac"));
+    expect((await call("DELETE", "/hosts/mac")).status).toBe(200);
+    expect(h.sched.db.host("mac")).toBeNull();
+    expect((await call("DELETE", "/hosts/mac")).status).toBe(404);
+  });
 });
 
 describe("why a host gets no threads of a repo, and the whole of a long message", () => {

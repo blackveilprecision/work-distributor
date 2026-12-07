@@ -149,7 +149,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
     if (method === "DELETE" && (m = path.match(/^\/hosts\/([^/]+)$/))) {
       const name = decodeURIComponent(m[1]);
       if (cfg.hosts[name]) throw new HttpError(409, "host is defined in coord.json");
-      if (!s.hostCfg(name)) throw new HttpError(404, "no such host");
+      if (!s.hostCfg(name) && !s.db.host(name)) throw new HttpError(404, "no such host");   // a heartbeat row alone is removable too
       if (s.db.get("SELECT 1 FROM threads WHERE state='running' AND host=?", name)) throw new HttpError(409, "host has running threads");
       s.db.tx(() => { for (const t of ["reg_hosts", "hosts"]) s.db.run(`DELETE FROM ${t} WHERE name=?`, name); s.db.run("DELETE FROM doctor WHERE host=?", name); });
       return json({ ok: true });
