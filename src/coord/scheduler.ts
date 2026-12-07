@@ -58,6 +58,7 @@ const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
 const DEFAULT_CPU = { small: 1, heavy: 4 };
 const STALL_CPU = 0.05;   // cores; below this a turn is idle, not working
 const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.9 * v.length) - 1] : 0);
+const median = (v: number[]) => (v.sort((a, b) => a - b), v.length ? (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2 : 0);
 export type Est = { mb: number; cpu: number; quota: number };   // quota 0: none
 type Fit = { score: number; freeMb: number };
 type Hold = { host: string; thread: string; spare: number };   // spare: MB the holder can lend and still fit
@@ -427,9 +428,10 @@ export class Scheduler {
       `SELECT u.mem_peak FROM turns u JOIN threads x ON x.id=u.thread
        WHERE x.repo=? AND COALESCE(x.size,'small')=? AND u.ended IS NOT NULL AND u.mem_peak>0 ORDER BY u.started DESC LIMIT 20`, t.repo, size);
     const floor = size === "heavy" && rows.length >= HEAVY_SEEN ? DEFAULT_MB.small : DEFAULT_MB[size];
-    // CPU as Kubernetes requests and limits, in half cores. The request (what a host reserves) is the p90 of each turn's
+    // CPU as Kubernetes requests and limits, in half cores. The request (what a host reserves) is the median of each turn's
     // average use: an agent turn mostly waits on the model, so its builds' bursts are short, and a request sized for
-    // them would leave hosts idle (a Rust workspace measured: about 1 core on average, 5 at its busiest). The quota is the p90
+    // them would leave hosts idle. The p90 did that: heavy rust-cam-workbench turns reserved 8.5 cores for a median use
+    // of 5.5, and follow-ups waited on half-idle hosts. Turns above the median are what the quota is for. The quota is the p90
     // of each turn's busiest heartbeat interval; a turn the quota held back for over a tenth of its run needed more than
     // it got, so its peak counts half again, which is how a quota grows (the CPU twin of an out-of-memory kill raising
     // the memory estimate). Pressure pausing covers bursts that land together.
@@ -437,9 +439,9 @@ export class Scheduler {
       `SELECT u.cpu_ms*1.0/MAX(u.ended-u.started,1) avg, u.cpu_peak * CASE WHEN u.thr_ms > (u.ended-u.started)/10 THEN 1.5 ELSE 1 END peak
        FROM turns u JOIN threads x ON x.id=u.thread
        WHERE x.repo=? AND COALESCE(x.size,'small')=? AND u.ended IS NOT NULL AND u.cpu_peak>0 ORDER BY u.started DESC LIMIT 20`, t.repo, size);
-    const half = (v: number[]) => Math.max(0.5, Math.ceil(p90(v) * 2) / 2), known = cpu.length >= HEAVY_SEEN;
-    const req = known ? half(cpu.map((r) => r.avg)) : DEFAULT_CPU[size];
-    return { mb: Math.max(p90(rows.map((r) => r.mem_peak)), floor), cpu: req, quota: known ? Math.max(req, half(cpu.map((r) => r.peak))) : 0 };
+    const half = (n: number) => Math.max(0.5, Math.ceil(n * 2) / 2), known = cpu.length >= HEAVY_SEEN;
+    const req = known ? half(median(cpu.map((r) => r.avg))) : DEFAULT_CPU[size];
+    return { mb: Math.max(p90(rows.map((r) => r.mem_peak)), floor), cpu: req, quota: known ? Math.max(req, half(p90(cpu.map((r) => r.peak)))) : 0 };
   }
 
 

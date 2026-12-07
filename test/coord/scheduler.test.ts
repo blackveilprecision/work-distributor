@@ -141,7 +141,7 @@ describe("placement", () => {
     expect(requested()).toBe(10);
   });
 
-  test("a CPU request is the p90 of the repo's turns' average use; the quota the p90 of their busiest, half again when throttled", async () => {
+  test("a CPU request is the median of the repo's turns' average use; the quota the p90 of their busiest, half again when throttled", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 60000 });
     const est = () => h.sched.estimate({ repo: "o/app", size: null });
@@ -154,14 +154,27 @@ describe("placement", () => {
       // 2.1 cores at its busiest, but held back for half of its 10 s: it needed more than its quota
       h.db.run("UPDATE turns SET cpu_ms=?, cpu_peak=?, thr_ms=? WHERE thread=?", avg * 10_000, peak, peak === 2.1 ? 5_000 : 500, id);
     }
-    expect(est()).toMatchObject({ cpu: 1.5, quota: 3.5 });   // 1.1 and 2.1 x 1.5, rounded up to half cores
+    expect(est()).toMatchObject({ cpu: 1, quota: 3.5 });   // median 0.6 (the p90 would be 1.1) and 2.1 x 1.5, rounded up to half cores
     h.db.run("UPDATE turns SET thr_ms=0");
-    expect(est()).toMatchObject({ cpu: 1.5, quota: 2.5 });
+    expect(est()).toMatchObject({ cpu: 1, quota: 2.5 });
     submit(h);
     await h.sched.tick();
     expect(h.agent.started.at(-1)!.b.cpuQuota).toBe(2.5);
-    expect(h.sched.queue(hostViews(h.sched)).hosts[0].cpuRequested).toBe(1.5);   // a running turn counts the request as it is now
+    expect(h.sched.queue(hostViews(h.sched)).hosts[0].cpuRequested).toBe(1);   // a running turn counts the request as it is now
     expect(h.sched.estimate({ repo: "o/app", size: "heavy" })).toMatchObject({ cpu: 4, quota: 0 });   // each size its own
+  });
+
+  test("an even count of turns takes the mean of the middle two as the median request", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 60000, cores: 16 });
+    for (const avg of [5.5, 8.4, 1.1, 5.9, 10.9, 3.4]) {
+      const id = submit(h);
+      await h.sched.tick();
+      h.advance(10_000);
+      h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
+      h.db.run("UPDATE turns SET cpu_ms=?, cpu_peak=? WHERE thread=?", avg * 10_000, avg, id);
+    }
+    expect(h.sched.estimate({ repo: "o/app", size: null }).cpu).toBe(6);   // (5.5 + 5.9) / 2 = 5.7, up to the half core; the p90 gave 11
   });
 
 
