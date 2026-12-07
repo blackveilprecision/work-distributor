@@ -71,7 +71,7 @@ beforeAll(async () => {
     listen: `127.0.0.1:${coordPort}`, db: dbFile, callerToken: TOKEN, tickMs: 300,
     hosts: { h1: { url: `http://127.0.0.1:${agentPort}`, token: HOST_TOKEN } },
     repos: { "o/r": { url: origin, defaultRef: "main", requires: [] } },
-    floors: { diskFreePct: 0, memReserveMb: 0 },
+    floors: { diskFreePct: 0, memReserveMb: 0, loadPerCore: 1e9 },   // the host is this machine: its real load must not gate the tests
   }));
   agentCfg = join(root, "agent.json");
   mkdirSync(dataDir, { recursive: true });
