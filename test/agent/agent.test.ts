@@ -263,7 +263,7 @@ describe("limits and stopping", () => {
     expect((await h.call("/deliver", d)).status).toBe(409);   // ended
   });
 
-  test("input stays open while a background task runs or a message waits for its answer; a closed turn refuses more", async () => {
+  test("input stays open while a background task (a Workflow run) runs or a message waits for its answer; a closed turn refuses more", async () => {
     await h.cleanup();
     h = await harness({ tailMs: 500 });   // results are followed by 1 s of open input
     const t = h.turn({ prompt: "BG:2" });

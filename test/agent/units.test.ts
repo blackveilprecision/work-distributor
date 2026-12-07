@@ -89,7 +89,7 @@ describe("run script and environment", () => {
     expect(claudeArgs(start())).toEqual(expect.arrayContaining(["--append-system-prompt", HEADLESS_NOTE]));
     expect(claudeArgs(start({ effort: "high" }))).toEqual(expect.arrayContaining(["--effort", "high"]));
     const settings = JSON.parse(claudeArgs(start())[claudeArgs(start()).indexOf("--settings") + 1]);
-    expect(settings).toEqual({ crossSessionInbound: "refuse", syncClaudeAiPlugins: false, syncClaudeAiSkills: false });
+    expect(settings).toEqual({ crossSessionInbound: "refuse", syncClaudeAiPlugins: false, syncClaudeAiSkills: false, ultracode: true });
   });
 
   test("piArgs: print + json stream, --session-id every turn, no MCP, model only when asked", () => {
