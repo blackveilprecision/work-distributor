@@ -92,6 +92,17 @@ describe("a turn", () => {
     expect(files).not.toContain(".wd-tmp");
   });
 
+  test("the end-of-turn commit leaves out cache directories and files over 50 MB, keeps other leftovers and names what it left out", async () => {
+    await h.call("/start", h.turn({ prompt: "LEFTOVERS" }));
+    const end = await endOf();
+    expect(end).toMatchObject({ pushed: true, pushError: null });
+    const files = sh(h.origin, "git", "ls-tree", "-r", "--name-only", "wd/t1").split("\n");
+    expect(files).toContain("src/new.rs");
+    expect(files).toContain("target/other.txt");   // beside the nested cache dir, so it is kept
+    expect(files.filter((f) => f.startsWith("target/cam-app/") || f === "data/big.bin")).toEqual([]);
+    expect(end.skippedNote?.split(", ").sort()).toEqual(["data/big.bin", "target/cam-app/"]);
+  });
+
   test("work committed on a branch of the worker's own still reaches the thread's branch; one that would drop commits goes beside it", async () => {
     const sessionId = crypto.randomUUID();
     await h.call("/start", h.turn({ sessionId, prompt: "BRANCH COMMIT first" }));

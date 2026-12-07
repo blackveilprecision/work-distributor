@@ -3,6 +3,7 @@
 //   SLEEP:<s>   wait s seconds after the first message     TICK:<n>   n assistant lines, 100 ms apart
 //   FAIL        result is_error=true, exit 1                COMMIT     create and commit a file in cwd
 //   DIRTY       leave an uncommitted file in cwd            BIGLINE    one 10 MB assistant line
+//   LEFTOVERS   leave a source file, a cache dir (CACHEDIR.TAG) with files, and a sparse 51 MB file, all uncommitted
 //   BRANCH:<n>  check out a new local branch at HEAD~n first (n defaults to 0), as a worker may
 //   HANG        stay up after the result line, as real claude sometimes does   TASKOPEN  start a background task first
 //   BG:<s>      start a background task that ends s seconds after the result, with a task_notification and a new turn
@@ -15,7 +16,7 @@
 // read after the running step (here: after SLEEP) and the turn's result lists its uuid in user_message_uuids. After a
 // result it waits for more lines, each starting a new turn, and exits when stdin closes, with 1 if the last result was an
 // error. A missing --resume target ends at once with a result that has no "result" text.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -99,6 +100,14 @@ if (kw("COMMIT")) {
   for (const a of [["add", f], ["-c", "user.name=fake", "-c", "user.email=fake@x", "commit", "-qm", `fake commit ${f}`]]) Bun.spawnSync(["git", ...a]);
 }
 if (kw("DIRTY")) await Bun.write("dirty.txt", "left behind\n");
+if (kw("LEFTOVERS")) {
+  await Bun.write("src/new.rs", "fn main() {}\n");
+  await Bun.write("target/cam-app/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55\n");
+  await Bun.write("target/cam-app/deps/a.rlib", "x");
+  await Bun.write("target/other.txt", "x");
+  await Bun.write("data/big.bin", "");
+  truncateSync("data/big.bin", 51 * 1024 * 1024);
+}
 // A child in a process group of its own, as Claude Code's Bash tool runs every command; its pid goes to group-child.pid.
 if (kw("GROUPCHILD")) {
   const c = Bun.spawn(["/bin/sh", "-c", "exec sleep 300"], { detached: true, stdio: ["ignore", "ignore", "ignore"] });

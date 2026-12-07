@@ -362,7 +362,8 @@ export class Scheduler {
     if (b.kind === "exited" && r) {
       const reason = r.isError ? (tail || "claude reported is_error") : b.pushError ? `push failed: ${b.pushError}` : null;
       this.db.setThread(b.thread, { state: "idle", idle_at: now, reason });
-      this.reports.add(b.thread, "turn", { ...o, isError: r.isError, reason });
+      const left = b.skippedNote ? `left out of the end-of-turn commit (cache directory or file over 50 MB): ${b.skippedNote}` : null;
+      this.reports.add(b.thread, "turn", { ...o, isError: r.isError, reason: reason ?? left });
       return true;
     }
     // The cap is per turn, so an oom says nothing about the host's free memory; name the cap and what was running.

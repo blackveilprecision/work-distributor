@@ -49,7 +49,7 @@ export interface Report {
   truncated: boolean;          // message was cut: GET /threads/:id?full=1 (wd status <id> --full) has every turn's whole text
   branch: string; head: string | null; pushed: boolean;
   turnCostUsd: number; turnSeconds: number;
-  reason: string | null;       // for failures: launch stderr tail, "oom", "host lost", "stalled", "cap: ..."
+  reason: string | null;       // for failures: launch stderr tail, "oom", "host lost", "stalled", "cap: ..."; a turn report also names paths the end-of-turn commit left out
   createdAt: number;
 }
 
@@ -160,6 +160,7 @@ export interface TurnEnd {
   stderrTail: string;
   result: { isError: boolean; text: string | null; totalCostUsd: number; durationMs: number } | null;
   head: string | null; pushed: boolean; pushError: string | null;
+  skippedNote?: string;         // paths the end-of-turn commit left out (cache directories, files over 50 MB)
   memPeakMb: number;
 }
 

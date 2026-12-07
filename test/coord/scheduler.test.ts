@@ -86,6 +86,16 @@ describe("placement", () => {
     expect(state(h, id)).toBe("running");
   });
 
+  test("a turn report names the paths the end-of-turn commit left out", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const id = submit(h);
+    await agrees(h);
+    h.sched.onTurnEnd(turnEnd("a", id, 1, 1, { skippedNote: "target/cam-app/" }));
+    expect(h.reports.pending(null)[0]).toMatchObject({ kind: "turn", isError: false, reason: expect.stringContaining("target/cam-app/") });
+    expect(h.db.thread(id)!.reason).toBeNull();
+  });
+
   test("a thread queued over 15 min gets one report saying why", async () => {
     const h = harness();
     await ready(h, ["a"], { diskFreePct: 10 });
