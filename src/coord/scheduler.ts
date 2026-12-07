@@ -293,7 +293,8 @@ export class Scheduler {
       this.db.run(`INSERT OR IGNORE INTO events(thread,turn,"offset",next_offset,line,at) VALUES(?,?,?,?,?,?)`, b.thread, b.turn, b.offset, b.nextOffset, JSON.stringify(b.lines), this.now());
       // claude sends tool_progress every 30 s while a command runs, even one that hangs: that alone is not activity.
       const live = b.lines.some((l) => { try { return JSON.parse(l).type !== "tool_progress"; } catch { return true; } });
-      this.db.run("UPDATE turns SET committed=?, last_activity=IIF(?, ?, last_activity) WHERE thread=? AND n=?", b.nextOffset, live ? 1 : 0, this.now(), b.thread, b.turn);
+      this.db.run("UPDATE turns SET committed=?, last_activity=IIF(?, ?, last_activity), calls=? WHERE thread=? AND n=?",
+        b.nextOffset, live ? 1 : 0, this.now(), this.openCalls(u.calls, b.lines), b.thread, b.turn);
     });
     for (const l of b.lines) if (l.includes("rate_limit_event")) this.rateLimit(t, l);
     for (const l of b.lines) if (l.includes(UUID)) this.ack(b.thread, l);
@@ -521,11 +522,33 @@ export class Scheduler {
     }
   }
 
+  // A foreground Bash call may run until its timeout (up to the turn's runtime, see turnEnv), and one waiting on work
+  // outside the turn's cgroup (a docker container) shows neither events nor CPU, so the turn is not stalled before that
+  // deadline. Returns the open calls as JSON {tool_use id: deadline ms}, or null when none is open.
+  // shortcut: a tool_use line cut at 8000 characters (a long heredoc) does not parse, so that call is not counted and
+  // the turn can stall during it as before; have the agent send such lines uncut if that turns out to matter.
+  private openCalls(calls: string | null, lines: string[]): string | null {
+    if (!lines.some((l) => l.includes('"tool_use') || l.includes('"tool_result"'))) return calls;
+    const open: Record<string, number> = calls ? JSON.parse(calls) : {};
+    for (const l of lines) {
+      // A tool_result line is often cut, but its ids come before the output.
+      if (l.includes('"tool_result"')) for (const m of l.matchAll(/"tool_use_id":"([^"]+)"/g)) delete open[m[1]!];
+      if (!l.includes('"tool_use"')) continue;
+      let content: unknown;
+      try { content = JSON.parse(l).message?.content; } catch { continue; }
+      for (const c of Array.isArray(content) ? content : [])
+        if (c?.type === "tool_use" && c.name === "Bash" && !c.input?.run_in_background)
+          open[c.id] = this.now() + Math.min(Number(c.input?.timeout) || Infinity, this.cfg.runtimeMaxSec * 1000);
+    }
+    return Object.keys(open).length ? JSON.stringify(open) : null;
+  }
+
   private async stalls() {
     const cut = this.now() - this.cfg.stallMin * 60_000;
     for (const t of this.db.all<ThreadRow>(
       `SELECT t.* FROM threads t JOIN turns u ON u.thread=t.id AND u.n=t.turns
-       WHERE t.state='running' AND u.ended IS NULL AND u.paused_at IS NULL AND u.frozen=0 AND u.last_activity<? AND t.host IN (SELECT name FROM hosts WHERE state='ok')`, cut)) {
+       WHERE t.state='running' AND u.ended IS NULL AND u.paused_at IS NULL AND u.frozen=0 AND u.last_activity<?
+         AND NOT EXISTS (SELECT 1 FROM json_each(u.calls) WHERE value>=?) AND t.host IN (SELECT name FROM hosts WHERE state='ok')`, cut, cut)) {
       await this.kill(t, "stalled");
       this.finish(t.id, "stalled", `stalled: no events and no CPU for ${this.cfg.stallMin} min`, this.stoppedTurn(t));
     }

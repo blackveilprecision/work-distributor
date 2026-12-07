@@ -957,6 +957,39 @@ describe("review fixes", () => {
     expect(state(h, talking)).toBe("running");
   });
 
+  test("stall: an open Bash call holds it off until its timeout, then the usual window; a finished call does not", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const waiting = submit(h), done = submit(h);
+    await h.sched.tick();
+    const unit = (t: string) => ({ thread: t, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 10 });
+    const bash = (id: string, input: object) => JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Bash", input }] } });
+    const result = (id: string) => JSON.stringify({ type: "user", message: { role: "user", content: [{ tool_use_id: id, type: "tool_result", content: "ok", is_error: false }] } });
+    const progress = (id: string) => JSON.stringify({ type: "tool_progress", tool_use_id: id, tool_name: "Bash", elapsed_time_seconds: 30 });
+    const off = { [waiting]: 0, [done]: 0 };
+    const send = (t: string, ...lines: string[]) => {
+      const next = off[t]! + lines.reduce((n, l) => n + l.length + 1, 0);
+      h.sched.onEvents({ host: "a", thread: t, epoch: 1, turn: 1, offset: off[t]!, lines, nextOffset: next }); off[t] = next;
+    };
+    send(waiting, bash("toolu_w", { command: "docker compose run gate", timeout: 26 * 60_000 }));
+    send(done, bash("toolu_d", { command: "ls", timeout: 26 * 60_000 }), result("toolu_d"));
+    let elapsed = 0;   // minutes since the call started
+    const step = async (min: number) => {
+      h.advance(min * 60_000); elapsed += min;
+      send(waiting, progress("toolu_w"));
+      h.sched.onHeartbeat(hb("a", { units: [unit(waiting), unit(done)] }));
+      await h.sched.tick();
+    };
+    for (let i = 0; i < 4; i++) await step(5);   // 20 min
+    await step(1);
+    expect(state(h, done)).toBe("stalled");
+    expect(state(h, waiting)).toBe("running");
+    while (elapsed < 26 + 20 - 1) await step(1);   // the deadline plus the window, less a minute
+    expect(state(h, waiting)).toBe("running");
+    await step(2);
+    expect(state(h, waiting)).toBe("stalled");
+  });
+
   test("stall after a result: the report carries the result's cost and text and the commit the last periodic push sent", async () => {
     const h = harness();
     await ready(h, ["a"]);
