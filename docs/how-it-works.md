@@ -139,7 +139,7 @@ Reports stay until acknowledged. `GET /queue` lists in `silentCallers` (`wd queu
 
 ## Host checks
 Every heartbeat (15 s) carries the agent's probe:
-- OS, cores, total and available memory, free disk;
+- OS, cores, total and available memory, free disk (below `diskMinPct`, default 5%, the host is refused);
 - `claude --version`;
 - a headless login check (and pi's, when configured), cached for an hour; a failing one is rechecked after 2, 4, 8 … minutes, at most hourly. On a host with account tokens it runs with the first account's token, the credential its session-billed claude turns use, so such a host needs no login of its own; its error then starts `account <name>:`. A failing check refuses only a host without accounts; `wd hosts` shows it as `login: …` either way. A usage-limit answer counts as a working login (the usage-limit hold covers it), so a limited subscription is neither probed again soon nor refused for api-billed turns. Each is a real model call of up to 120 s, so a heartbeat waits for one at most 5 s and otherwise carries the last result while the check finishes in the background: a slow check under load must not silence the host, or the coordinator declares it lost. `GET /probe` (doctor, install) waits for the real result;
 - on Linux, lingering and cgroup v2.
@@ -215,6 +215,7 @@ A thread's `effort` (`low` to `max`, optional) becomes claude's `--effort` or pi
 Billing is `session` by default: the runner's stored subscription login pays. For claude every `*_API_KEY` from the envFile is dropped from the turn environment (so the stored OAuth credential pays), and the login check runs the same way, so it checks the subscription itself; for pi on an `anthropic/*` model no `--api-key` is passed (pi's own auth store pays). `--billing api` bills a thread to the envFile's keys instead: they join the turn environment, and a pi `anthropic/*` model gets `--api-key` from `ANTHROPIC_API_KEY`. The coordinator always sends the setting, because agents before 0.4.11 read a missing one as `api`. A thread's billing can change in place (`POST /threads/<id>/billing` with `{billing}`, `wd billing <id> api|session`); a running turn keeps the billing it started with, and the next turn takes the new one. The usage-limit hold only ever blocks session-billed starts: an api-billed thread never arms it and never waits on it.
 | `path` | the login shell's PATH | PATH for doctors and turns |
 | `autoUpdate` | true | update to the coordinator's release (see below) |
+| `diskMinPct` | 5 | below this % free disk the host is refused |
 
 **Agent updates:** each heartbeat reply carries the coordinator's version. An agent on an older release downloads that release's binary for its platform from GitHub (`WD_RELEASES` overrides the base URL), checks it prints the version, renames it over its own binary and exits; systemd or launchd starts the new one, and running turns carry on. It waits while a worktree is being prepared, and a failed download is retried 10 minutes later. Agents run from source, and agents with `"autoUpdate": false`, never update. So deploying a release is `wd coord install`; the hosts follow within a heartbeat.
 

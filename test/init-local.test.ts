@@ -54,7 +54,7 @@ test("init-local, foreground coord + agent, repo add on a file:// url, submit, r
   chmodSync(claude, 0o755);
   const edit = (f: string, patch: object) => writeFileSync(join(dir, f), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, f), "utf8")), ...patch }));
   edit("coord.json", { tickMs: 300, floors: { diskFreePct: 0, memReserveMb: 0, loadPerCore: 1e9 } });
-  edit("agent.json", { claude, heartbeatSec: 1, tailMs: 100 });
+  edit("agent.json", { claude, heartbeatSec: 1, tailMs: 100, diskMinPct: 0 });
 
   const env = { ...process.env, HOME: join(root, "home") };
   for (const [role, cfg] of [["coord", "coord.json"], ["agent", "agent.json"]] as const)
