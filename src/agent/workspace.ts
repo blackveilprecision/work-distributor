@@ -35,6 +35,7 @@ function exclusive<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+const NETWORK = /Could not resolve host|Failed to connect|timed out|Connection reset|Empty reply from server|recv error|SSL_read|unexpected eof|early EOF/i;
 export function ensureMirror(cfg: AgentConfig, repoId: string, url: string): Promise<string> {
   const dir = mirrorPath(cfg, repoId);
   return exclusive(dir, async () => {
@@ -47,7 +48,10 @@ export function ensureMirror(cfg: AgentConfig, repoId: string, url: string): Pro
       await git(cfg, dir, ["config", "--unset", "remote.origin.mirror"]);
       await git(cfg, dir, ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
     }
-    const f = await git(cfg, dir, ["fetch", "--prune", "origin"], true);
+    let f = await git(cfg, dir, ["fetch", "--prune", "origin"], true);
+    // A dropped connection failed whole launches (7 in a week, all of them TLS cuts, DNS or timeouts) where the same
+    // fetch a moment later works: it gets one more try. An auth or not-found error would only fail again.
+    if (!f.ok && NETWORK.test(f.err)) { await Bun.sleep(5_000); f = await git(cfg, dir, ["fetch", "--prune", "origin"], true); }
     if (!f.ok) throw new Error(`fetch failed: ${f.err}`);
     return dir;
   });
