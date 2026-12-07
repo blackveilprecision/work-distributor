@@ -463,12 +463,12 @@ export class Scheduler {
     const now = this.now(), quiet = this.cfg.lostAfterSec * 1000;
     for (const h of this.db.all<HostRow>("SELECT * FROM hosts WHERE state IN ('ok','refused','asleep')")) {
       // Silence counts from this coordinator's start: while it was down no agent could reach it.
-      const silent = now - Math.max(h.seen, this.started);
+      const from = Math.max(h.seen, this.started), silent = now - from;
       if (silent <= quiet) continue;
       const mac = (JSON.parse(h.hb) as Heartbeat).probe.os === "darwin";
       const next = mac && silent < this.cfg.asleepLostSec * 1000 ? "asleep" : "lost";
       if (next !== h.state)
-        this.db.setHost(h.name, { state: next, since: now, reason: next === "asleep" ? "no heartbeat, host is asleep" : `no heartbeat for ${Math.round(silent / 1000)}s` });
+        this.db.setHost(h.name, { state: next, since: now, reason: next === "asleep" ? "no heartbeat, host is asleep" : `no heartbeat since ${new Date(from).toISOString()}` });
     }
     for (const t of this.db.all<ThreadRow>("SELECT * FROM threads WHERE state='running' AND host IN (SELECT name FROM hosts WHERE state='lost')")) {
       this.db.run("UPDATE turns SET ended=?, kind='lost' WHERE thread=? AND ended IS NULL", now, t.id);
