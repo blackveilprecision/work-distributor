@@ -19,6 +19,7 @@ export interface TurnRow {
   // last heartbeat's time. cpu_max: the quota (0: none); thr_ms: time the quota held the turn back.
   cpu_rate: number; cpu_peak: number; cpu_at: number | null; cpu_max: number; thr_ms: number;
   paused_at: number | null; frozen: number;   // paused by the coordinator (overload) since; frozen: the agent reports the unit paused (lowest CPU weight)
+  calls: string | null;   // JSON {tool_use id: deadline ms}: the turn's open Bash calls (Scheduler.openCalls)
 }
 export interface HostRow { name: string; hb: string; seen: number; state: string; reason: string | null; since: number }
 
@@ -31,7 +32,7 @@ CREATE INDEX IF NOT EXISTS threads_state ON threads(state);
 CREATE TABLE IF NOT EXISTS turns(thread TEXT, n INTEGER, epoch INTEGER, host TEXT, started INTEGER, ended INTEGER, kind TEXT,
   cost REAL DEFAULT 0, mem_peak INTEGER DEFAULT 0, result TEXT, est_mb INTEGER, mem_max INTEGER, last_activity INTEGER,
   cpu_ms INTEGER DEFAULT 0, committed INTEGER DEFAULT 0, cpu_rate REAL DEFAULT 0, cpu_peak REAL DEFAULT 0, cpu_at INTEGER,
-  paused_at INTEGER, frozen INTEGER DEFAULT 0, cpu_max REAL DEFAULT 0, thr_ms INTEGER DEFAULT 0, PRIMARY KEY(thread, n));
+  paused_at INTEGER, frozen INTEGER DEFAULT 0, cpu_max REAL DEFAULT 0, thr_ms INTEGER DEFAULT 0, calls TEXT, PRIMARY KEY(thread, n));
 CREATE TABLE IF NOT EXISTS events(thread TEXT, turn INTEGER, "offset" INTEGER, next_offset INTEGER, line TEXT, at INTEGER,
   PRIMARY KEY(thread, turn, "offset"));
 CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, caller TEXT, thread TEXT, body TEXT, created INTEGER,
@@ -61,6 +62,7 @@ export class Db {
     // journal_size_limit: a checkpointed WAL is cut back to 64 MB, instead of staying as big as its largest write (that VACUUM).
     if ((this.raw.query("PRAGMA auto_vacuum").get() as { auto_vacuum: number }).auto_vacuum !== 2) this.raw.exec("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;");
     this.raw.exec(SCHEMA);
+    try { this.raw.exec("ALTER TABLE turns ADD COLUMN calls TEXT"); } catch {}   // a database from before 0.4.57
   }
   all<T>(sql: string, ...p: any[]): T[] { return this.raw.query(sql).all(...p) as T[]; }
   get<T>(sql: string, ...p: any[]): T | null { return (this.raw.query(sql).get(...p) as T) ?? null; }
