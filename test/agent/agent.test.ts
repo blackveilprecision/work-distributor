@@ -27,7 +27,7 @@ describe("a turn", () => {
     expect(sh(h.origin, "git", "log", "-1", "--format=%s", "wd/t1")).toBe("fake commit fake-1.txt");
 
     const lines = h.coord.lines.get(key(t))!;
-    expect(lines.map((l) => JSON.parse(l).type)).toEqual(["system", "assistant", "result"]);
+    expect(lines.map((l) => JSON.parse(l).type)).toEqual(["system", "assistant", "result", "command_lifecycle"]);
     const out = join(h.turnDir(t), "out.jsonl");
     expect(h.coord.committed.get(key(t))).toBe(statSync(out).size);
     expect(readFileSync(join(h.turnDir(t), "offset"), "utf8")).toBe(String(statSync(out).size));
@@ -147,7 +147,7 @@ describe("a turn", () => {
     expect(end.result!.isError).toBe(false);
     const lines = h.coord.lines.get(key(t))!;
     expect(Math.max(...lines.map((l) => l.length))).toBe(8000);
-    expect(lines.length).toBe(4);
+    expect(lines.length).toBe(5);   // init, first message, the big line, result, idle input
     expect(h.coord.committed.get(key(t))).toBe(statSync(join(h.turnDir(t), "out.jsonl")).size);
     expect(statSync(join(h.turnDir(t), "out.jsonl")).size).toBeGreaterThan(10 * 1024 * 1024);
   });
@@ -244,6 +244,49 @@ describe("limits and stopping", () => {
     expect(end.result?.text).toContain("fake done");
   });
 
+  test("a message delivered mid-turn is read after the running step, once however often it is sent, in the same turn", async () => {
+    const t = h.turn({ prompt: "SLEEP:2" });
+    await h.call("/start", t);
+    await until(() => [...h.agent.ctx.active.values()][0]?.running, 5000, "running");
+    const d = { thread: "t1", epoch: 1, turn: 1, uuid: "00000000-0000-4000-8000-000000000007", text: "also do Y" };
+    expect((await h.call("/deliver", d)).status).toBe(200);
+    expect((await h.call("/deliver", d)).status).toBe(200);   // a retry from the coordinator
+    expect((await h.call("/deliver", { ...d, epoch: 2 })).status).toBe(409);
+    const end = await endOf();
+    expect(end).toMatchObject({ kind: "exited", exitCode: 0 });
+    expect(end.result?.text).toBe("fake done (turn 1)");
+    const lines = h.coord.lines.get(key(t))!;
+    expect(lines.filter((l) => l.includes("read mid-turn: also do Y")).length).toBe(1);
+    expect(JSON.parse(lines.findLast((l) => l.includes('"result"'))!).user_message_uuids).toContain(d.uuid);
+    expect(h.coord.ends("t1").length).toBe(1);
+    expect((await h.call("/deliver", d)).status).toBe(409);   // ended
+  });
+
+  test("input stays open while a background task runs or a message waits for its answer; a closed turn refuses more", async () => {
+    await h.cleanup();
+    h = await harness({ tailMs: 500 });   // results are followed by 1 s of open input
+    const t = h.turn({ prompt: "BG:2" });
+    await h.call("/start", t);
+    const out = join(h.turnDir(t), "out.jsonl");
+    await until(() => existsSync(out) && readFileSync(out, "utf8").includes('"result"'), 10_000, "first result");
+    await Bun.sleep(1500);
+    expect(existsSync(join(h.turnDir(t), "closed"))).toBe(false);   // the task is still open
+    await until(() => readFileSync(out, "utf8").includes("background task done"), 10_000, "task notification");
+    // a message written just after the last result keeps the input open until a result lists it
+    const d = { thread: "t1", epoch: 1, turn: 1, uuid: "00000000-0000-4000-8000-000000000008", text: "one more" };
+    expect((await h.call("/deliver", d)).status).toBe(200);
+    const end = await endOf();
+    expect(end.result?.text).toBe("fake answer to: one more");
+    expect(existsSync(join(h.turnDir(t), "closed"))).toBe(true);
+  });
+
+  test("a CLI whose results list no messages is still closed and ends", async () => {
+    await h.call("/start", h.turn({ prompt: "DEAF SLEEP:1" }));
+    await until(() => [...h.agent.ctx.active.values()][0]?.running, 5000, "running");
+    expect((await h.call("/deliver", { thread: "t1", epoch: 1, turn: 1, uuid: "u9", text: "hi" })).status).toBe(200);
+    expect((await endOf()).kind).toBe("exited");
+  });
+
   test("runtimeMaxSec ends a turn as timeout", async () => {
     await h.call("/start", h.turn({ prompt: "SLEEP:60", runtimeMaxSec: 1 }));
     const end = await endOf();
@@ -297,8 +340,8 @@ describe("resilience", () => {
     expect(end.pushed).toBe(true);
     const types = h.coord.lines.get(key(t))!.map((l) => JSON.parse(l).type);
     expect(types[0]).toBe("system");
-    expect(types.at(-1)).toBe("result");
-    expect(types.length).toBe(1 + 1 + 15 + 1);   // init, first message, 15 ticks, result
+    expect(types.slice(-2)).toEqual(["result", "command_lifecycle"]);
+    expect(types.length).toBe(1 + 1 + 15 + 2);   // init, first message, 15 ticks, result, idle input
   });
 
   test("a coordinator that answers 200 without advancing is not hammered in a tight loop", async () => {
@@ -337,15 +380,19 @@ describe("resilience", () => {
     expect(h.coord.ends("t1").length).toBe(1);
   });
 
-  test("a turn that finished while the agent was down is reported after the restart, with the push done once", async () => {
+  test("a turn that answered while the agent was down is ended after the restart, with the push done once", async () => {
     const t = h.turn({ prompt: "COMMIT SLEEP:1" });
     await h.call("/start", t);
     await h.agent.close();
-    await until(() => existsSync(join(h.turnDir(t), "exit")), 10_000, "exit file");
+    // claude waits for more input after its result; only the agent closes that input
+    const out = join(h.turnDir(t), "out.jsonl");
+    await until(() => existsSync(out) && readFileSync(out, "utf8").includes('"type":"result"'), 10_000, "result");
+    await Bun.sleep(300);
+    expect(existsSync(join(h.turnDir(t), "exit"))).toBe(false);
     await h.restartAgent();
     const end = await endOf();
     expect(end).toMatchObject({ kind: "exited", pushed: true });
-    expect(h.coord.lines.get(key(t))!.at(-1)).toContain('"type":"result"');
+    expect(h.coord.lines.get(key(t))!.some((l) => l.includes('"type":"result"'))).toBe(true);
   });
 
   test("a turn-end that cannot be delivered is kept and resent after a restart without pushing again", async () => {

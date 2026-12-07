@@ -29,6 +29,9 @@ export interface SubmitRequest {
 }
 // listening: a report stream or webhook is there for the caller; false means reports wait until someone asks for them.
 export interface SubmitResponse { id: string; position: number; listening?: boolean }
+// POST /threads/:id/send. delivered: written into the running turn, which reads it after its current tool call; queued: it
+// waits for the next turn. queued counts the thread's messages that no turn has answered yet.
+export interface SendResponse { queued: number; state: "delivered" | "queued" }
 
 export interface ThreadView {
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;
@@ -111,6 +114,10 @@ export interface StartTurn {
   cpuQuota?: number;   // cores the turn may use (systemd CPUQuota); absent: no limit
 }
 export interface StopTurn { thread: string; epoch: number }
+// A message for the running claude turn, added to its stream-json input. uuid comes from the send's id, so a retry is not
+// added twice; a result's user_message_uuids lists it once claude has taken it. 409: the turn will not take it (stale,
+// ending, pi, under 10% of its runtime left), so it waits for a follow-up turn.
+export interface Deliver { thread: string; epoch: number; turn: number; uuid: string; text: string }
 export interface Release { thread: string }       // remove worktree + tmp, release lane
 export interface DoctorRequest { repoId: string; repoUrl: string; command: string }
 export interface DoctorResult { ok: boolean; output: string }   // output tail, 4000 chars

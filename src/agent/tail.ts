@@ -4,7 +4,7 @@ import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, sta
 import { join } from "node:path";
 import type { EventsAck, EventsBatch, StartTurn, TurnEnd } from "../shared/types";
 import { type AgentConfig, lastChars, post, sleep } from "./config";
-import { endOf, status, stopTurn, sweep, type TurnMeta } from "./launch";
+import { closeInput, endOf, status, stopTurn, sweep, type TurnMeta } from "./launch";
 import { noteTurnResult } from "./probe";
 import { pushWork, type Pushed } from "./workspace";
 import { parseResult } from "../shared/result";
@@ -107,9 +107,13 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
   const out = join(dir, "out.jsonl"), offset = { v: num(join(dir, "offset")) };
   const sentFile = join(dir, "turnend.json");
   let backoff = cfg.tailMs, lastPush = Date.now(), pushing: Promise<unknown> | null = null;
-  // claude sometimes stays up silently after its final result; resultAt is set while nothing has followed one.
-  let resultAt: number | null = null;
-  const open = new Set<string>();
+  // resultAt is set while nothing but neutral lines (tool_progress, command_lifecycle, ...) has followed a result. acked:
+  // the input uuids results listed; open: background tasks started and not yet notified. Kept in seen.json for a restart.
+  const seenFile = join(dir, "seen.json"), input = join(dir, "in.jsonl"), closed = join(dir, "closed");
+  const seen = existsSync(seenFile) ? JSON.parse(readFileSync(seenFile, "utf8")) : { result: false, acked: [], open: [] };
+  let resultAt: number | null = seen.result ? Date.now() : null;
+  const acked = new Set<string>(seen.acked), open = new Set<string>(seen.open);
+  const closedAt = () => (existsSync(closed) ? statSync(closed).mtimeMs : null);
 
   if (!existsSync(sentFile)) for (;;) {
     if (ctx.closed) return;
@@ -117,8 +121,14 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     const st = await status(meta);
     a.running = st.running; a.cpuMs = st.cpuMs; a.paused = st.paused; a.throttledMs = Math.max(a.throttledMs ?? 0, st.throttledMs); a.memPeakMb = Math.max(a.memPeakMb, st.memMb);
     if (st.running && Date.now() - meta.startedAt > s.runtimeMaxSec * 1000) await stopTurn(meta, "timeout");
-    // A session waiting on a background task is silent too, so only one with none open is stopped, as a normal exit.
-    if (st.running && resultAt !== null && !open.size && Date.now() - resultAt > cfg.doneQuietSec * 1000) { resultAt = null; await stopTurn(meta, "finished"); }
+    // A stream-json run waits for input after each result. Its input is closed once a result is 2 tail periods old, no
+    // background task is open and every message written to it was listed in a result (when results list them at all: a
+    // CLI that never does is closed without). One that does not exit 30 s later, or a session that stays up 5 min after
+    // a result whatever its input, is stopped as a normal exit. One waiting on a background task is silent too.
+    const done = st.running && resultAt !== null && !open.size;
+    if (done && existsSync(input) && closedAt() === null && Date.now() - resultAt! >= 2 * cfg.tailMs
+      && readFileSync(input, "utf8").split("\n").filter(Boolean).every((l) => !acked.size || acked.has(JSON.parse(l).uuid))) closeInput(dir);
+    if (done && (Date.now() - resultAt! > cfg.doneQuietSec * 1000 || Date.now() - (closedAt() ?? Infinity) > 30_000)) { resultAt = null; await stopTurn(meta, "finished"); }
     if (st.running && !pushing && Date.now() - lastPush > cfg.pushEverySec * 1000) {
       lastPush = Date.now();
       pushing = pushWork(cfg, s.thread, s.branch, false).then((w) => { if (w.pushed && w.head) a.pushed = w.head; }).finally(() => { pushing = null; });
@@ -126,13 +136,15 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     // Read after the liveness check: once the process is gone nothing more can be appended.
     const { lines, next } = readLines(out, offset.v, !st.running);
     for (const l of lines) {
-      if (l.result) { writeFileSync(join(dir, "result.json"), l.result); resultAt = Date.now(); continue; }
-      const j = parse(l.text);
-      if (j?.type === "tool_progress") continue;
-      resultAt = null;
+      const j = parse(l.result ?? l.text);
+      if (l.result) { writeFileSync(join(dir, "result.json"), l.result); resultAt = Date.now(); for (const u of j?.user_message_uuids ?? []) acked.add(u); continue; }
+      // claude writes these after a result while it waits for input; they are not more work
+      const neutral = j?.type === "tool_progress" || j?.type === "command_lifecycle" || (j?.type === "system" && !["init", "task_started", "task_notification"].includes(j.subtype));
+      if (!neutral) resultAt = null;
       if (j?.type === "system" && j.subtype === "task_started") open.add(j.task_id);
       if (j?.type === "system" && j.subtype === "task_notification") open.delete(j.task_id);
     }
+    if (lines.length) writeFileSync(seenFile, JSON.stringify({ result: resultAt !== null, acked: [...acked], open: [...open] }));
     const before = offset.v;
     const r = lines.length ? await sendLines(ctx, a, lines, next, offset) : "ok";
     if (r === "stale") { a.stale = true; await stopTurn(meta, "stale"); break; }

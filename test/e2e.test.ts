@@ -136,6 +136,21 @@ test("a follow-up on the idle thread resumes the same session and reports again"
   await api("POST", `/reports/${r2.id}/ack`);
 }, 60_000);
 
+test("a send to a running thread reaches its turn mid-turn, once, and no follow-up turn runs", async () => {
+  const id = (await submit("SLEEP:4 midturn")).id;
+  await until(async () => (await view(id)).state === "running" && existsSync(join(turnDir(id), "out.jsonl")), 30_000, "running");
+  const sent = await cli({}, "send", id, "also", "this");
+  expect(sent.code).toBe(0);
+  expect(JSON.parse(sent.out)).toEqual({ queued: 1, state: "delivered" });
+  const r = await until(async () => (await reportsOf(id))[0], 40_000, "report");
+  expect(r).toMatchObject({ kind: "turn", state: "idle", isError: false });
+  expect(dbEvents(id).filter((l) => l.includes("read mid-turn:") && l.includes("also this"))).toHaveLength(1);
+  await Bun.sleep(3000);   // a few ticks: an unanswered send would have started turn 2 by now
+  expect((await view(id)).turns).toBe(1);
+  expect((await reportsOf(id))).toHaveLength(1);
+  await api("POST", `/reports/${r.id}/ack`);
+}, 90_000);
+
 test("cancelling a running thread gives a final cancelled report", async () => {
   const id = (await submit("SLEEP:60 long")).id;
   await until(async () => (await view(id)).state === "running" && existsSync(join(turnDir(id), "out.jsonl")), 30_000, "running");

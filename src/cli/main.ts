@@ -161,7 +161,7 @@ const billing = apiCmd("billing", "Change who pays for a thread's turns from its
 const priority = apiCmd("priority", "Give a thread priority: placed before threads without it, and paused last on an overloaded host. Keeps its queued follow-ups. Prints the thread.",
   { ...thread, off: { type: "boolean", description: "Take the priority away instead" } }, (a) => ["POST", `/threads/${a.id}/priority`, { priority: !a.off }]);
 
-const send = apiCmd("send", "Queue a follow-up turn on a running or idle thread. It resumes the same session in the same worktree on the same host, after the current turn ends. Prints {queued: n}.",
+const send = apiCmd("send", "Send a message to a running or idle thread. A running turn reads it after its current tool call (state delivered); otherwise it becomes a follow-up turn in the same session, worktree and host, after the current turn ends (state queued). Prints {queued: n, state}.",
   { ...thread, text: { type: "positional", required: true, valueHint: "text...", description: "The follow-up; several words are joined. `-` reads it from stdin" },
     now: { type: "boolean", description: "Stop the running turn (and its background work) and start this follow-up at once" } },
   async (a) => ["POST", `/threads/${a.id}/send`, { text: await words(a._), now: a.now || undefined }]);

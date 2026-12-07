@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import type { DoctorRequest, DoctorResult, Heartbeat, Release, StartTurn, StopTurn, TurnEnd } from "../../src/shared/types";
+import type { Deliver, DoctorRequest, DoctorResult, Heartbeat, Release, StartTurn, StopTurn, TurnEnd } from "../../src/shared/types";
 import { parseConfig, type Config } from "../../src/coord/config";
 import { Db } from "../../src/coord/db";
 import { Reports } from "../../src/coord/reports";
@@ -10,6 +10,8 @@ export class FakeAgent implements AgentClient {
   stopped: { host: string; b: StopTurn }[] = [];
   released: { host: string; b: Release }[] = [];
   doctored: { host: string; b: DoctorRequest }[] = [];
+  delivered: { host: string; b: Deliver }[] = [];
+  takes = false;   // whether a running turn takes a delivered message; false, as an agent without /deliver
   down = new Set<string>();
   rejectStart: string | null = null;
   doctorGate: Promise<void> | null = null;   // hold doctors in flight, as a real one would be
@@ -22,6 +24,11 @@ export class FakeAgent implements AgentClient {
   }
   async stop(host: string, b: StopTurn) { this.stopped.push({ host, b }); }
   async release(host: string, b: Release) { if (this.down.has(host)) throw new Error("unreachable"); this.released.push({ host, b }); }
+  async deliver(host: string, b: Deliver) {
+    if (this.down.has(host)) throw new Error("unreachable");
+    this.delivered.push({ host, b });
+    return this.takes;
+  }
   async doctor(host: string, b: DoctorRequest): Promise<DoctorResult> {
     this.doctored.push({ host, b });
     await this.doctorGate;

@@ -1,9 +1,9 @@
 // The agent's HTTP side (start, stop, release, doctor, probe), the heartbeat loop and the restart recovery.
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { DoctorRequest, DoctorResult, Heartbeat, HeartbeatReply, Release, StartTurn, StopTurn, TurnEnd, UnitStatus } from "../shared/types";
+import type { Deliver, DoctorRequest, DoctorResult, Heartbeat, HeartbeatReply, Release, StartTurn, StopTurn, TurnEnd, UnitStatus } from "../shared/types";
 import { type AgentConfig, lastChars, loginPath, post, run } from "./config";
-import { accountNames, launch, readMeta, stopTurn, turnDir, turnKey, weightArgs } from "./launch";
+import { accountNames, launch, readMeta, stopTurn, turnDir, turnKey, userLine, weightArgs } from "./launch";
 import { probe } from "./probe";
 import { SWEEP_EVERY_MS, sweepOrphans } from "./sweep";
 import { type Active, type Ctx, deliverTurnEnd, tailTurn } from "./tail";
@@ -53,6 +53,17 @@ async function failStart(ctx: Ctx, s: StartTurn, msg: string) {
 // reported any more (the work of a newer turn may be sitting in the same worktree).
 async function stop(ctx: Ctx, st: StopTurn) {
   for (const a of ctx.active.values()) if (a.meta.s.thread === st.thread && a.meta.s.epoch === st.epoch) { a.stale = true; await stopTurn(a.meta, "stale"); }
+}
+
+// A message for the running turn goes into its input, and claude reads it after its current tool call. Refused once the
+// tailer has closed that input (checked and written with no await between, so a message is either in before the close or
+// refused), and for a pi turn, a stale one or one with under 10% of its runtime left: the coordinator keeps it for a follow-up.
+function deliver(ctx: Ctx, d: Deliver) {
+  const a = [...ctx.active.values()].find((a) => a.meta.s.thread === d.thread && a.meta.s.epoch === d.epoch && a.meta.s.turn === d.turn);
+  const input = a ? join(a.meta.dir, "in.jsonl") : "";
+  if (!a || a.stale || !a.running || !existsSync(input) || existsSync(join(a.meta.dir, "closed")) || Date.now() - a.meta.startedAt > a.meta.s.runtimeMaxSec * 900)
+    throw new Refused(`turn ${d.thread}-${d.epoch}-${d.turn} takes no more messages`);
+  if (!readFileSync(input, "utf8").includes(`"uuid":${JSON.stringify(d.uuid)}`)) appendFileSync(input, userLine(d.uuid, d.text));   // a retry is added once
 }
 
 async function release(ctx: Ctx, r: Release) {
@@ -139,6 +150,11 @@ export async function startAgent(cfg: AgentConfig) {
         if (path === "/start") {
           for (const k of ["thread", "repoUrl", "repoId", "ref", "branch", "sessionId", "prompt"]) if (typeof b[k] !== "string") return json({ error: `start: ${k} must be a string` }, 400);
           await start(ctx, b as StartTurn);
+          return json({ ok: true });
+        }
+        if (path === "/deliver") {
+          for (const k of ["thread", "uuid", "text"]) if (typeof b[k] !== "string") return json({ error: `deliver: ${k} must be a string` }, 400);
+          deliver(ctx, b as Deliver);
           return json({ ok: true });
         }
         if (path === "/stop") { await stop(ctx, b); return json({ ok: true }); }
