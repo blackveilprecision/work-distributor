@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSyn
 import { join } from "node:path";
 import { harness, sh, until } from "./harness";
 import { sweepOrphans } from "../../src/agent/sweep";
-import { claudeArgs, runScript, turnEnv } from "../../src/agent/launch";
+import { claudeArgs, envScript, runScript, turnEnv } from "../../src/agent/launch";
 
 setDefaultTimeout(45_000);
 type H = Awaited<ReturnType<typeof harness>>;
@@ -44,8 +44,9 @@ describe("a turn", () => {
       await h.call("/start", t);
       await endOf();
     } finally { delete process.env.GH_TOKEN; delete process.env.SSH_AUTH_SOCK; }
-    const run = readFileSync(join(h.turnDir(h.turn()), "run.sh"), "utf8");
+    const run = ["run.sh", "env.sh"].map((f) => readFileSync(join(h.turnDir(h.turn()), f), "utf8")).join("\n");
     expect(run).toContain("env -i");
+    expect(statSync(join(h.turnDir(h.turn()), "env.sh")).mode & 0o777).toBe(0o600);
     for (const bad of ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "secret-gh"]) expect(run).not.toContain(bad);
     for (const good of ["DISABLE_AUTOUPDATER=1", "WD_THREAD=t1", "WD_KEY=t1-1", "--setting-sources", "--strict-mcp-config", "--dangerously-skip-permissions", "crossSessionInbound", "'--model' 'sonnet'", "--session-id"]) expect(run).toContain(good);
     expect(run).not.toContain("CARGO_TARGET_DIR");
@@ -308,7 +309,8 @@ describe("limits and stopping", () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "prompt.txt"), s.prompt);
     const args = claudeArgs(s).filter((x, i, all) => x !== "--input-format" && all[i - 1] !== "--input-format");
-    writeFileSync(join(dir, "run.sh"), runScript(dir, h.cfg.claude, args, turnEnv(s, wt, { path: h.cfg.path })));
+    writeFileSync(join(dir, "env.sh"), envScript(turnEnv(s, wt, { path: h.cfg.path })));
+    writeFileSync(join(dir, "run.sh"), runScript(dir, h.cfg.claude, args));
     const p = Bun.spawn(["/bin/bash", join(dir, "run.sh")], { cwd: wt, detached: true, stdio: ["ignore", "ignore", "ignore"] });
     p.unref();
     writeFileSync(join(dir, "meta.json"), JSON.stringify({ s, key: key(s), dir, wt, mode: "pgroup", pid: p.pid, unit: null, startedAt: Date.now() }));
@@ -345,7 +347,7 @@ describe("limits and stopping", () => {
       await h2.call("/start", h2.turn());
       const end = await until(() => h2.coord.ends("t1")[0], 15_000);
       expect(end.kind).toBe("launch-failed");
-      expect(end.exitCode).toBe(127);
+      expect([126, 127]).toContain(end.exitCode ?? 0);   // sh exec of a missing file: 127, but 126 from macOS bash 3.2
       expect(end.stderrTail).toContain("nonexistent");
     } finally { await h2.cleanup(); }
   });

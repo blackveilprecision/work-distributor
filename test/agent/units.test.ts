@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountNames, cgroupMemMb, classify, claudeArgs, closeInput, userLine, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, quotaArgs, quotaCores, weightArgs } from "../../src/agent/launch";
+import { accountNames, cgroupMemMb, classify, claudeArgs, closeInput, userLine, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, envScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, quotaArgs, quotaCores, weightArgs } from "../../src/agent/launch";
 import { readLines } from "../../src/agent/tail";
 import { until } from "./harness";
 import { authArgs } from "../../src/agent/workspace";
@@ -70,7 +70,8 @@ describe("run script and environment", () => {
     process.env.INVOCATION_ID = "abc";
     try {
       expect(turnEnv(start(), "/wt/t1")).not.toHaveProperty("INVOCATION_ID");
-      writeFileSync(join(dir, "run.sh"), runScript(dir, "/usr/bin/env", [], turnEnv(start(), "/wt/t1")));
+      writeFileSync(join(dir, "env.sh"), envScript(turnEnv(start(), "/wt/t1")));
+      writeFileSync(join(dir, "run.sh"), runScript(dir, "/usr/bin/env", []));
       expect(Bun.spawnSync(["/bin/bash", join(dir, "run.sh")]).exitCode).toBe(0);
       const seen = readFileSync(join(dir, "out.jsonl"), "utf8");
       expect(seen).toContain("WD_THREAD=t1");
@@ -135,16 +136,17 @@ describe("run script and environment", () => {
   });
 
   test("runScript writes exit atomically and reads the prompt from a file", () => {
-    const s = runScript("/d/x y", "/bin/claude", ["-p"], { A: "1 2" });
+    const s = runScript("/d/x y", "/bin/claude", ["-p"]);
     expect(s).toContain(`JOB='/d/x y'`);
-    expect(s).toContain(`env -i 'A=1 2' '/bin/claude' '-p' < "$JOB/prompt.txt" > "$JOB/out.jsonl" 2> "$JOB/err.log"`);
+    expect(s).toContain(`env -i /bin/sh -c '. "$0"; exec "$@"' "$JOB/env.sh" '/bin/claude' '-p' < "$JOB/prompt.txt" > "$JOB/out.jsonl" 2> "$JOB/err.log"`);
     expect(s).toContain(`echo $? > "$JOB/exit.tmp"\nmv "$JOB/exit.tmp" "$JOB/exit"`);
   });
 
   test("a stream run reads in.jsonl as it grows and ends with its exit code when closeInput kills the tail", async () => {
     const d = tmp();
     writeFileSync(join(d, "in.jsonl"), userLine("u1", "first"));
-    writeFileSync(join(d, "run.sh"), runScript(d, "/bin/sh", ["-c", "cat; exit 3"], {}, undefined, true));
+    writeFileSync(join(d, "env.sh"), "");
+    writeFileSync(join(d, "run.sh"), runScript(d, "/bin/sh", ["-c", "cat; exit 3"], true));
     const p = Bun.spawn(["/bin/bash", join(d, "run.sh")]);
     const out = () => (existsSync(join(d, "out.jsonl")) ? readFileSync(join(d, "out.jsonl"), "utf8") : "");
     await until(() => out().includes("first"));
@@ -160,21 +162,26 @@ describe("run script and environment", () => {
   test("a stream run whose claude exits on its own does not wait for the tail", async () => {
     const d = tmp();
     writeFileSync(join(d, "in.jsonl"), userLine("u1", "x"));
-    writeFileSync(join(d, "run.sh"), runScript(d, "/bin/sh", ["-c", "exit 1"], {}, undefined, true));
+    writeFileSync(join(d, "env.sh"), "");
+    writeFileSync(join(d, "run.sh"), runScript(d, "/bin/sh", ["-c", "exit 1"], true));
     await Bun.spawn(["/bin/bash", join(d, "run.sh")]).exited;
     expect(readFileSync(join(d, "exit"), "utf8").trim()).toBe("1");
   });
 
-  test("an account's token is read from its file when the turn starts, never written into the run file", () => {
+  test("no environment value is on a command line: the token is read from its file when the turn starts, env.sh has only its path", () => {
     const d = tmp(), tok = join(d, "a b.token");
     writeFileSync(tok, "sk-secret\n");
-    const s = runScript(d, "/usr/bin/env", [], { A: "1" }, tok);
-    expect(s).toContain(`env -i 'A=1' "CLAUDE_CODE_OAUTH_TOKEN=$(cat '${tok}')" '/usr/bin/env'`);
-    expect(s).not.toContain("sk-secret");
+    const run = runScript(d, "/bin/sh", ["-c", `env; ps -o args= -p $$ -p $PPID`]), env = envScript({ A: "1 2", K: "it's-key" }, tok);
+    expect(env).toContain(`CLAUDE_CODE_OAUTH_TOKEN="$(cat '${tok}')"; export CLAUDE_CODE_OAUTH_TOKEN`);
+    for (const f of [run, env]) expect(f).not.toContain("sk-secret");
+    expect(run).not.toContain("1 2");
     writeFileSync(join(d, "prompt.txt"), "");
-    writeFileSync(join(d, "run.sh"), s);
+    writeFileSync(join(d, "env.sh"), env);
+    writeFileSync(join(d, "run.sh"), run);
     Bun.spawnSync(["/bin/bash", join(d, "run.sh")]);
-    expect(readFileSync(join(d, "out.jsonl"), "utf8").split("\n").sort()).toEqual(["", "A=1", "CLAUDE_CODE_OAUTH_TOKEN=sk-secret"]);
+    const out = readFileSync(join(d, "out.jsonl"), "utf8").split("\n");
+    for (const v of ["A=1 2", "K=it's-key", "CLAUDE_CODE_OAUTH_TOKEN=sk-secret"]) expect(out).toContain(v);
+    expect(out.filter((l) => l.includes("sk-secret") && !l.startsWith("CLAUDE_CODE_OAUTH_TOKEN="))).toEqual([]);   // not in any argv
   });
 
   test("accountNames: non-empty <name>.token files in accountsDir, which defaults to beside agent.json", () => {

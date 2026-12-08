@@ -46,7 +46,7 @@ describe("the agent's PATH reaches the doctor and the turn; the exclude line is 
     await h.call("/start", h.turn());
     await h.call("/start", h.turn({ thread: "t2", branch: "wd/t2" }));
     await until(() => h.coord.of("/agent/turn-end").length === 2, 20_000, "two turn ends");
-    expect(readFileSync(join(h.turnDir(h.turn()), "run.sh"), "utf8")).toContain(`'PATH=${PATH}'`);
+    expect(readFileSync(join(h.turnDir(h.turn()), "env.sh"), "utf8")).toContain(`export 'PATH=${PATH}'`);
     const ex = sh(join(h.cfg.dataDir, "wt/t1"), "git", "rev-parse", "--path-format=absolute", "--git-path", "info/exclude");
     expect(readFileSync(ex, "utf8").split("\n").filter((l) => l === ".wd-tmp")).toHaveLength(1);
   });

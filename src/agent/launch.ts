@@ -69,6 +69,8 @@ export function claudeArgs(s: StartTurn): string[] {
 // the first turn (creates it) and follow-ups (reopens it), and --approve trusts the worktree's project files.
 // Billing: an anthropic model on api billing gets --api-key (it beats pi's stored session); everything else
 // (session billing, the default, or any other provider) uses pi's own auth store.
+// shortcut: the key is on pi's command line, so ps shows it while the turn runs; pi 1.6 has no other way to beat its
+// stored login. Move it to the environment when pi reads a key from a file or env var ahead of its auth store.
 export function piArgs(s: StartTurn, apiKey?: string): string[] {
   const anthropicModel = typeof s.model === "string" && s.model.startsWith("anthropic/");
   const byKey = s.billing === "api" && anthropicModel;
@@ -91,13 +93,13 @@ export function accountNames(cfg: AgentConfig): string[] {
 // Every word is quoted here and the file is started by path, because systemd rewrites ${NAME} and $$ in a unit's own
 // arguments. The lock dir makes a second start of the same turn leave at once. The exit file is the only record of
 // claude's own exit code, written last and atomically.
-// tokenFile: the account token is read when the turn starts, so it is never written into the run file.
+// No value of the environment is on any command line, where ps and /proc/<pid>/cmdline show it to every user: env -i
+// starts sh with only the path of env.sh (envScript, mode 600), and sh sets the turn's environment from it and execs.
 // stream: claude reads stream-json from `tail -f in.jsonl`, so messages can be added while it runs. After a result it
 // waits for more input; the agent ends the run by killing that tail (closeInput). A named pipe would not do: claude did
 // not exit when its writer closed. pi reads the prompt file.
-export function runScript(dir: string, claude: string, args: string[], env: Record<string, string>, tokenFile?: string, stream = false): string {
-  const envWords = [...Object.entries(env).map(([k, v]) => quote(`${k}=${v}`)), ...(tokenFile ? [`"CLAUDE_CODE_OAUTH_TOKEN=$(cat ${quote(tokenFile)})"`] : [])].join(" ");
-  const cmd = `env -i ${envWords} ${[claude, ...args].map(quote).join(" ")}`;
+export function runScript(dir: string, claude: string, args: string[], stream = false): string {
+  const cmd = `env -i /bin/sh -c '. "$0"; exec "$@"' "$JOB/env.sh" ${[claude, ...args].map(quote).join(" ")}`;
   return [
     `JOB=${quote(dir)}`,
     `mkdir "$JOB/lock" 2>/dev/null || exit 0`,
@@ -108,6 +110,11 @@ export function runScript(dir: string, claude: string, args: string[], env: Reco
     `mv "$JOB/exit.tmp" "$JOB/exit"`,
   ].join("\n") + "\n";
 }
+
+// tokenFile: the account token is read when the turn starts, so it is never written into a file of the turn.
+export const envScript = (env: Record<string, string>, tokenFile?: string) =>
+  [...Object.entries(env).map(([k, v]) => `export ${quote(`${k}=${v}`)}`),
+    ...(tokenFile ? [`CLAUDE_CODE_OAUTH_TOKEN="$(cat ${quote(tokenFile)})"; export CLAUDE_CODE_OAUTH_TOKEN`] : [])].join("\n") + "\n";
 
 export const userLine = (uuid: string, text: string) =>
   JSON.stringify({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: "", uuid }) + "\n";
@@ -142,7 +149,8 @@ export async function launch(cfg: AgentConfig, s: StartTurn, wt: string): Promis
   const stream = s.runner !== "pi";
   writeFileSync(join(dir, "prompt.txt"), s.prompt);
   if (stream) writeFileSync(join(dir, "in.jsonl"), userLine(crypto.randomUUID(), s.prompt));
-  writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, turnEnv(s, wt, { path: cfg.path, extra }), token, stream));
+  writeFileSync(join(dir, "env.sh"), envScript(turnEnv(s, wt, { path: cfg.path, extra }), token), { mode: 0o600 });
+  writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, stream));
   if (mode === "systemd") {
     if (/[$%]/.test(dir + wt)) throw new Error(`a path with "$" or "%" cannot go on a systemd-run line: ${dir} ${wt}`);
     const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: s.runtimeMaxSec, cpuQuota: s.cpuQuota, cpuWeight: s.cpuWeight })]);
