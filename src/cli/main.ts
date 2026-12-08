@@ -220,7 +220,7 @@ const hosts = defineCommand({
     const all = (await call(cfgOf(args), "GET", `/hosts${args.repo ? qs({ repo: args.repo }) : ""}`)) as HostView[];
     if (args.json) return json(all);
     for (const h of all)
-      console.log([h.name, h.state, h.draining ? "draining" : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), `disk=${h.diskFreePct}% free`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
+      console.log([h.name, h.state, h.draining ? "draining" : "", h.reservedFor ? `reserved=${h.reservedFor}` : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), `disk=${h.diskFreePct}% free`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
         h.reason ?? "", h.loginError && !h.reason?.includes(h.loginError) ? `login: ${h.loginError}` : "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
   },
@@ -307,7 +307,7 @@ const coord = defineCommand({
 });
 
 const host = defineCommand({
-  meta: { name: "host", description: "Install agents on the machines that run threads, or drain one." },
+  meta: { name: "host", description: "Install agents on the machines that run threads, or drain or reserve one." },
   subCommands: {
     install: defineCommand({
       meta: { name: "install", description: "Install an agent: register the host with the coordinator in client.json, copy or build the binary, write agent.json (kept if it exists), copy gh's token for pushes, write client.json there if missing, start the wd-agent service, and wait for the host to be ok." },
@@ -335,6 +335,15 @@ const host = defineCommand({
       async run({ args }) {
         const h = (await call(cfgOf(args), args.undo ? "DELETE" : "PUT", `/hosts/${encodeURIComponent(args.name)}/drain`)) as HostView;
         console.log(`${h.name}\t${h.draining ? "draining" : "placing"}\trun=${h.running}`);
+      },
+    }),
+    reserve: defineCommand({
+      meta: { name: "reserve", description: "Start only one caller's threads and follow-ups on a host; that caller's threads still run on any host. Running turns go on. --undo places everyone's threads there again." },
+      args: { name: { type: "positional", required: true, valueHint: "host", description: "Host name, as wd hosts lists it" },
+        undo: { type: "boolean", description: "End the reservation" }, ...caller },
+      async run({ args }) {
+        const h = (await call(cfgOf(args), args.undo ? "DELETE" : "PUT", `/hosts/${encodeURIComponent(args.name)}/reserve`, args.undo ? undefined : { caller: cfgOf(args).caller })) as HostView;
+        console.log(`${h.name}\t${h.reservedFor ? `reserved=${h.reservedFor}` : "open"}\trun=${h.running}`);
       },
     }),
     rm: apiCmd("rm", "Unregister a host with no running threads (drain it first). Its agent keeps running until you stop its wd-agent service or wd.agent LaunchAgent; its heartbeats are refused.",

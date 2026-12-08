@@ -66,6 +66,10 @@ describe("round trip over HTTP", () => {
     expect((await call("GET", "/hosts")).body[0].draining).toBe(true);
     expect((await call("DELETE", "/hosts/a/drain")).body.draining).toBe(false);
     expect((await call("PUT", "/hosts/nope/drain")).status).toBe(404);
+    expect((await call("PUT", "/hosts/a/reserve", { caller: "rcw" })).body).toMatchObject({ name: "a", reservedFor: "rcw" });
+    expect((await call("PUT", "/hosts/a/reserve", {})).status).toBe(400);
+    expect((await call("DELETE", "/hosts/a/reserve")).body.reservedFor).toBeNull();
+    expect((await call("PUT", "/hosts/nope/reserve", { caller: "rcw" })).status).toBe(404);
     expect((await call("GET", "/threads/missing")).status).toBe(404);
   });
 

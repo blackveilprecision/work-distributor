@@ -86,6 +86,29 @@ describe("placement", () => {
     expect(state(h, id)).toBe("running");
   });
 
+  test("a reserved host starts only its caller's threads, other callers' threads never hold it, and undo opens it again", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 20000 });
+    await ready(h, ["b"], { memAvailMb: 5000 });
+    h.db.setMeta("reserve:a", "rcw");
+    const other = submit(h), mine = submit(h, { caller: "rcw" });
+    await agrees(h);
+    expect(h.db.thread(other)!.host).toBe("b");   // a has more room, but is reserved
+    expect(h.db.thread(mine)!.host).toBe("a");
+    const unit = [{ thread: mine, epoch: 1, turn: 1, running: true, cpuMs: 1, memPeakMb: 6000 }];
+    h.sched.onHeartbeat(hb("a", { memAvailMb: 9000, units: unit }));
+    const big = submit(h, { size: "heavy" });   // fits nowhere now; would hold a if a took it
+    await agrees(h);
+    const e = h.sched.queue([]).queued.find((q) => q.id === big)!;
+    expect([state(h, big), e.holds]).toEqual(["queued", null]);
+    expect(e.waiting).toContain("a: reserved for rcw");
+    expect(hostViews(h.sched).find((x) => x.name === "a")!.reservedFor).toBe("rcw");
+    h.db.run("DELETE FROM meta WHERE k=?", "reserve:a");
+    h.sched.onHeartbeat(hb("a", { memAvailMb: 20000, units: unit }));
+    await agrees(h);
+    expect(h.db.thread(big)!.host).toBe("a");
+  });
+
   test("a turn report names the paths the end-of-turn commit left out", async () => {
     const h = harness();
     await ready(h, ["a"]);
