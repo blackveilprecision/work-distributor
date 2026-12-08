@@ -752,6 +752,69 @@ describe("overload: CPU pressure", () => {
   });
 });
 
+describe("overload: pressure needs a busy host; long pauses tighten quotas", () => {
+  const P = (avg10: number, avg60 = avg10) => ({ avg10, avg60 });
+  const unit = (t: string, cpu: number, o: { paused?: boolean; cpuQuota?: number } = {}) => ({ thread: t, epoch: 1, turn: 1, running: true, cpuMs: cpu, memPeakMb: 10, ...o });
+
+  test("pressure on a host with idle cores pauses nothing and refuses no start; on a busy host it pauses as before", async () => {
+    const h = harness();
+    await ready(h, ["a"], { pressure: P(70, 85), busy: 75, memAvailMb: 30000 });
+    const one = submit(h), two = submit(h);
+    await h.sched.tick();
+    h.advance(15_000);
+    const beat = (busy: number, ms: number) => h.sched.onHeartbeat(hb("a", { pressure: P(70, 85), busy, memAvailMb: 30000, units: [unit(one, ms), unit(two, ms)] }));
+    expect(beat(75, 0).pause).toEqual([]);
+    await h.sched.tick();
+    expect([state(h, one), state(h, two)]).toEqual(["running", "running"]);
+    h.advance(60_000);
+    expect(beat(75, 30_000).pause).toEqual([]);
+    h.advance(60_000);
+    expect(beat(95, 60_000).pause).toHaveLength(1);
+  });
+
+  // Three small turns on 12 cores (request 1, quota 2); `lo` is paused once the pressure is high on a busy host.
+  async function held() {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 30000, cores: 12 });
+    const lo = submit(h), b = submit(h, { priority: true }), c = submit(h, { priority: true });
+    await h.sched.tick();
+    expect(h.agent.started.map((s) => s.b.cpuQuota)).toEqual([2, 2, 2]);
+    let q: Record<string, number> = { [lo]: 2, [b]: 2, [c]: 2 }, ms = 0;
+    const beat = (p: ReturnType<typeof P>, busy: number, paused: string[] = []) => {
+      ms += 60_000;
+      const r = h.sched.onHeartbeat(hb("a", { pressure: p, busy, cores: 12, memAvailMb: 30000, units: [lo, b, c].map((t) => unit(t, ms, { paused: paused.includes(t), cpuQuota: q[t] })) }));
+      for (const x of r.quota ?? []) q = { ...q, [x.thread]: x.cores };   // the agent applies it
+      return r;
+    };
+    beat(P(10), 50);
+    h.advance(10_000);
+    expect(beat(P(95, 90), 100).pause).toEqual([{ thread: lo, epoch: 1 }]);
+    return { h, lo, b, c, beat };
+  }
+
+  test("below the hold time quotas stay; past it running turns get their request; a resume gives 2x back", async () => {
+    const { h, lo, b, c, beat } = await held();
+    h.advance(9 * 60_000);
+    expect(beat(P(70), 100, [lo]).quota).toEqual([]);
+    h.advance(2 * 60_000);
+    expect(beat(P(70), 100, [lo]).quota).toEqual([{ thread: b, epoch: 1, cores: 1 }, { thread: c, epoch: 1, cores: 1 }]);
+    h.advance(60_000);
+    expect(beat(P(70), 100, [lo]).quota).toEqual([]);   // the agent reports them set
+    h.advance(60_000);
+    const r = beat(P(60), 70, [lo]);                     // the cores have room now: lo resumes, and the quotas go back
+    expect(r.resume).toEqual([{ thread: lo, epoch: 1 }]);
+    expect(r.quota).toEqual([{ thread: b, epoch: 1, cores: 2 }, { thread: c, epoch: 1, cores: 2 }]);
+  });
+
+  test("the paused turn ending gives 2x back", async () => {
+    const { h, lo, b, c, beat } = await held();
+    h.advance(11 * 60_000);
+    expect(beat(P(70), 100, [lo]).quota).toHaveLength(2);
+    h.sched.onTurnEnd(turnEnd("a", lo, 1, 1));
+    expect(beat(P(70), 100).quota).toEqual([{ thread: b, epoch: 1, cores: 2 }, { thread: c, epoch: 1, cores: 2 }]);
+  });
+});
+
 describe("sends and cleanup", () => {
   test("send on an idle thread runs on the same host; if that host is lost the thread is lost", async () => {
     const h = harness();
