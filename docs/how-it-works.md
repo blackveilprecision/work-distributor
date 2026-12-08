@@ -31,6 +31,7 @@ States: `queued → running → idle → done`, with side exits `failed`, `lost`
 ## Placement
 The scheduler ticks every `tickMs` (default 5 s). It considers queued threads with priority threads first, then oldest first. A host qualifies when all of these hold:
 - its state is `ok`;
+- it is not draining, and not reserved for another caller (`wd host reserve`; `wd queue` says `reserved for <caller>`). A reserved host is never held for another caller's thread, and the reserving caller's threads still go to any host;
 - it has every label the thread `requires` (a host's own name counts as a label, so `requires: ["gpu-box"]` pins a thread to gpu-box);
 - the repo's `doctor` command passed on it. The coordinator asks the agent to run the doctor when the host first appears, again after 24 h, and after 10 min if it failed. The doctor runs with the same PATH as the turns (see Running a turn);
 - if it sets `maxThreads` (an optional cap; there is none by default), its running turns are fewer;
@@ -110,7 +111,7 @@ A report holds:
 - the turn's cost and wall time;
 - for failures, the reason.
 
-A queued thread is wd working: it starts when a host has room. A thread still queued 15 min after it was submitted gets one `turn` report (state `queued`) only when no host can clear its wait by itself: the reason is `queued <n> min: ` and what `wd queue` says about it, such as a host under the disk floor (a deploy once sat 6 h behind it unseen), no host with the required label, a usage-limit hold, a host lost, draining or failing its doctor. While some host it could run on is only busy (thread slots full, memory, CPU requests, pressure or load, a paused turn, a hold for an earlier thread, a doctor not run yet), there is no report, even when other hosts are out for good: the busy host takes it when its turns end. A wait that later stops being one of those is reported then. On a host under the disk floor that is also full, `wd queue` names the disk, since that will not clear.
+A queued thread is wd working: it starts when a host has room. A thread still queued 15 min after it was submitted gets one `turn` report (state `queued`) only when no host can clear its wait by itself: the reason is `queued <n> min: ` and what `wd queue` says about it, such as a host under the disk floor (a deploy once sat 6 h behind it unseen), no host with the required label, a usage-limit hold, a host lost, draining, reserved for another caller or failing its doctor. While some host it could run on is only busy (thread slots full, memory, CPU requests, pressure or load, a paused turn, a hold for an earlier thread, a doctor not run yet), there is no report, even when other hosts are out for good: the busy host takes it when its turns end. A wait that later stops being one of those is reported then. On a host under the disk floor that is also full, `wd queue` names the disk, since that will not clear.
 
 Reports stay until acknowledged. `GET /queue` lists in `silentCallers` (`wd queue`: "callers not reading reports") each caller whose oldest unacknowledged report is over 30 min old, with the count, `oldestUnackedReportSec` and whether a report stream or webhook is there for it now. `wd submit`'s warning only covers the moment of submitting. There are four ways to get them:
 - **Webhook:** `PUT /callers/<name> {"webhook": url}`. Reports are POSTed with retries and backoff, and acknowledged on a 2xx.
@@ -161,6 +162,7 @@ All routes take `authorization: Bearer <token>`.
   - `GET /repos`, `PUT /repos/:id`, `DELETE /repos/:id`: repos registered at runtime (see below). The id may contain `/`; the CLI URL-encodes it (`acme%2Fshop`);
   - `PUT /hosts/:name`, `DELETE /hosts/:name` (`wd host rm <host>`): hosts registered at runtime (see below);
   - `PUT /hosts/:name/drain`, `DELETE /hosts/:name/drain` (`wd host drain <host> [--undo]`): a drained host starts no new turn, follow-ups included, and keeps its running ones, so it can be rebooted once `wd hosts` shows `run=0`. The flag is kept in the database until undone.
+  - `PUT /hosts/:name/reserve` with `{caller}`, `DELETE /hosts/:name/reserve` (`wd host reserve <host> --caller <caller> [--undo]`): a reserved host starts only that caller's threads and follow-ups, so a caller such as an orchestrator can have a host to itself without labels or pins; its running turns go on. Kept in the database until undone; `wd hosts` shows `reserved=<caller>`.
 - **Agent routes** use the host's token:
   - `POST /agent/heartbeat`, `POST /agent/events`, `POST /agent/turn-end`;
   - `GET /agent/threads?host=`.

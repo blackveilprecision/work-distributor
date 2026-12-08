@@ -65,6 +65,7 @@ export interface HostView {
   cpuScore: number | null;     // single-core benchmark, the best seen (agent/probe.ts): relative host speed
   running: number; maxThreads: number | null;   // null: no cap, memory and CPU decide
   draining: boolean;           // starts nothing new until undrained (wd host drain)
+  reservedFor: string | null;  // starts only this caller's threads (wd host reserve)
   agentVersion: string | null; claudeVersion: string | null; loginExpiresAt: number | null; lastSeenAt: number | null;
   loginError: string | null;   // the host's own claude login check fails; threads on account tokens still run there
   piVersion: string | null; piOk: boolean; piError: string | null;   // the pi runner's readiness (nulls before 0.4.8)

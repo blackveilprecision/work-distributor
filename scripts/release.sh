@@ -7,7 +7,8 @@
 #   <version>          first sets package.json's version, commits that ("wd <version>") and pushes it to main.
 #   --deploy <host>    then runs `wd coord install <host>` and waits until every host that is ok runs the new agent
 #                      (agents update themselves to the coordinator's version). Hosts not ok are listed, not waited for.
-#                      Then a one-line smoke thread pinned to each of those hosts must end without error within 30 min
+#                      Then a one-line smoke thread pinned to each of those hosts that can take it (not draining, not
+#                      reserved for another caller; those are named and skipped) must end without error within 30 min
 #                      (it is a priority thread, so on a full host it takes the first free slot; still queued then fails).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -88,12 +89,17 @@ done
 case "$left" in done*) ;; *) echo "agents still not on $v after 15 minutes: $left"; exit 1 ;; esac
 
 # Smoke: a haiku turn pinned to each ok host (a host's name is a label) on wd's own repo, in an inbox of its own.
+# A draining or reserved host would leave its smoke thread queued until the deadline, so it is skipped and named.
 smoke=(--caller release-smoke)
 "$wd" repo ls "${smoke[@]}" | grep -q '^blackveilprecision/work-distributor' || "$wd" repo add blackveilprecision/work-distributor --doctor "git --version" "${smoke[@]}"
 ids=()
-for h in $("$wd" hosts --json | bun -e 'for (const h of JSON.parse(await Bun.stdin.text())) if (h.state === "ok") console.log(h.name)'); do
+for h in $("$wd" hosts --json | bun -e 'for (const h of JSON.parse(await Bun.stdin.text())) if (h.state === "ok") {
+    const skip = h.draining ? "draining" : h.reservedFor ? `reserved for ${h.reservedFor}` : "";
+    if (skip) console.error(`smoke: skipping ${h.name} (${skip})`); else console.log(h.name);
+  }'); do
   ids+=("$h=$("$wd" submit blackveilprecision/work-distributor "Reply with exactly: ok" --require "$h" --model haiku --priority --ttl 0 --tag "smoke v$v" "${smoke[@]}" | bun -e 'console.log(JSON.parse(await Bun.stdin.text()).id)')")
 done
+[ ${#ids[@]} -gt 0 ] || { echo "smoke: no host can take a smoke thread"; exit 1; }
 echo "smoke threads: ${ids[*]}"
 # A thread that ends with an error, or has not ended by the deadline, fails the release. 30 min gives a priority thread
 # on a host full of real work time to take the first free slot; one still queued then is named with the queue's reason.

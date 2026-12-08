@@ -72,7 +72,7 @@ const median = (v: number[]) => (v.sort((a, b) => a - b), v.length ? (v[(v.lengt
 export type Est = { mb: number; cpu: number };
 type Fit = { score: number; freeMb: number };
 type Hold = { host: string; thread: string; spare: number };   // spare: MB the holder can lend and still fit
-type Slot = { row: HostRow; hb: Heartbeat; max: number | null; drain: boolean; run: number; last: number;
+type Slot = { row: HostRow; hb: Heartbeat; max: number | null; drain: boolean; reserve: string | null; run: number; last: number;
   doctors: Map<string, { ok: number; output: string }>; reserved: number; peaks: number; cpu: number; paused: number };
 // A thread's place in the plan: the host it starts on next tick (null: none), each host's reason when not, the host it holds.
 type Placed = { t: ThreadRow; est: Est; host: Slot | null; why: Record<string, string>; holds: string | null };
@@ -254,7 +254,7 @@ export class Scheduler {
     const cfgs = this.hostCfgs();
     return new Map(this.db.all<HostRow>("SELECT * FROM hosts ORDER BY name").filter((row) => Object.hasOwn(cfgs, row.name)).map((row) => {
       const hb = JSON.parse(row.hb) as Heartbeat, mine = turns.filter((u) => u.host === row.name), live = mine.filter((u) => u.repo !== null);
-      return [row.name, { row, hb, max: hb.maxThreads ?? cfgs[row.name].maxThreads ?? null, drain: !!this.db.meta(`drain:${row.name}`),
+      return [row.name, { row, hb, max: hb.maxThreads ?? cfgs[row.name].maxThreads ?? null, drain: !!this.db.meta(`drain:${row.name}`), reserve: this.db.meta(`reserve:${row.name}`) ?? null,
         run: run.get(row.name) ?? 0, last: last.get(row.name) ?? 0, doctors: new Map(docs.filter((d) => d.host === row.name).map((d) => [d.repo, d])),
         reserved: sum(mine, (u) => Math.max(u.est_mb - u.mem_peak, 0)), peaks: sum(mine, (u) => u.mem_peak),
         cpu: sum(live, (u) => u.est_cpu ?? est(u as { repo: string; size: string | null }).cpu), paused: live.filter((u) => u.paused_at).length }];
@@ -608,10 +608,11 @@ export class Scheduler {
 
   // A reason string when thread t cannot start on host s now, else how well it would run there and the memory it would leave.
   // back: memory counted as free on top of what the host has now (what its running turns would give back).
-  private fit(t: Pick<ThreadRow, "repo" | "requires" | "runner" | "billing" | "account">, est: Est, s: Slot, back = 0): Fit | string {
+  private fit(t: Pick<ThreadRow, "repo" | "requires" | "runner" | "billing" | "account" | "caller">, est: Est, s: Slot, back = 0): Fit | string {
     const h = s.row, hb = s.hb, p = hb.probe, f = this.cfg.floors;
     if (h.state !== "ok") return h.reason ? `${h.state}: ${h.reason}` : h.state;
     if (s.drain) return "draining";
+    if (s.reserve !== null && t.caller !== s.reserve) return `reserved for ${s.reserve}`;
     const repo = this.repo(t.repo), need: string[] = [...JSON.parse(t.requires), ...(repo?.requires ?? [])];   // no repo: launch fails the thread
     const labels = [h.name, ...(hb.labels ?? this.hostCfg(h.name)?.labels ?? [])];   // a host's name is a label, so requires can pin a host
     // A thread runs only on a host whose runner is ready: a pi thread needs pi, everything else needs the claude login.
@@ -789,7 +790,7 @@ export class Scheduler {
   // Per host, why a new thread of this repo could not start there now, null when it could: the host as it is, before
   // the queue's planned starts are counted.
   eligibility(repo: string, base = this.snapshot()): Record<string, string | null> {
-    const t = { repo, requires: "[]", size: null, runner: "claude" as const, billing: null, account: null }, est = this.estimate(t);
+    const t = { repo, caller: "", requires: "[]", size: null, runner: "claude" as const, billing: null, account: null }, est = this.estimate(t);
     return Object.fromEntries([...base.values()].map((s) => { const f = this.fit(t, est, s); return [s.row.name, typeof f === "string" ? f : null]; }));
   }
 
