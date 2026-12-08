@@ -792,26 +792,41 @@ describe("overload: pressure needs a busy host; long pauses tighten quotas", () 
     return { h, lo, b, c, beat };
   }
 
-  test("below the hold time quotas stay; past it running turns get their request; a resume gives 2x back", async () => {
+  test("below the hold time quotas stay; past it every turn, the paused one too, gets its request", async () => {
     const { h, lo, b, c, beat } = await held();
     h.advance(9 * 60_000);
     expect(beat(P(70), 100, [lo]).quota).toEqual([]);
     h.advance(2 * 60_000);
-    expect(beat(P(70), 100, [lo]).quota).toEqual([{ thread: b, epoch: 1, cores: 1 }, { thread: c, epoch: 1, cores: 1 }]);
+    expect(beat(P(70), 100, [lo]).quota).toEqual([{ thread: lo, epoch: 1, cores: 1 }, { thread: b, epoch: 1, cores: 1 }, { thread: c, epoch: 1, cores: 1 }]);
     h.advance(60_000);
     expect(beat(P(70), 100, [lo]).quota).toEqual([]);   // the agent reports them set
-    h.advance(60_000);
-    const r = beat(P(60), 70, [lo]);                     // the cores have room now: lo resumes, and the quotas go back
-    expect(r.resume).toEqual([{ thread: lo, epoch: 1 }]);
-    expect(r.quota).toEqual([{ thread: b, epoch: 1, cores: 2 }, { thread: c, epoch: 1, cores: 2 }]);
   });
 
-  test("the paused turn ending gives 2x back", async () => {
+  test("the hold outlasts the resume until no turn has been paused for the hold time; then 2x returns", async () => {
     const { h, lo, b, c, beat } = await held();
     h.advance(11 * 60_000);
-    expect(beat(P(70), 100, [lo]).quota).toHaveLength(2);
+    expect(beat(P(70), 100, [lo]).quota).toHaveLength(3);
+    h.advance(60_000);
+    const r = beat(P(60), 70, [lo]);                     // the cores have room now: lo resumes, the quotas stay
+    expect(r.resume).toEqual([{ thread: lo, epoch: 1 }]);
+    expect(r.quota).toEqual([]);
+    h.advance(8 * 60_000);
+    expect(beat(P(10), 50).quota).toEqual([]);           // 9 min since a turn was last seen paused
+    h.advance(60_000);
+    expect(beat(P(10), 50).quota).toEqual([{ thread: lo, epoch: 1, cores: 2 }, { thread: b, epoch: 1, cores: 2 }, { thread: c, epoch: 1, cores: 2 }]);
+  });
+
+  test("a pause during the hold extends it; the paused turn ending does not end it", async () => {
+    const { h, lo, b, c, beat } = await held();
+    h.advance(11 * 60_000);
+    expect(beat(P(70), 100, [lo]).quota).toHaveLength(3);
+    h.advance(5 * 60_000);
+    beat(P(70), 100, [lo]);                              // still paused 5 min later
     h.sched.onTurnEnd(turnEnd("a", lo, 1, 1));
-    expect(beat(P(70), 100).quota).toEqual([{ thread: b, epoch: 1, cores: 2 }, { thread: c, epoch: 1, cores: 2 }]);
+    h.advance(9 * 60_000);
+    expect(beat(P(10), 50).quota).toEqual([]);
+    h.advance(60_000);
+    expect(beat(P(10), 50).quota).toEqual([{ thread: b, epoch: 1, cores: 2 }, { thread: c, epoch: 1, cores: 2 }]);
   });
 });
 
