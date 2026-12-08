@@ -66,3 +66,15 @@ test("on a host with account tokens the login check uses the first account's tok
     expect(await probe(cfg, Infinity)).toMatchObject({ loginOk: false, loginError: "account bvp: Invalid API key" });
   } finally { resetLoginCache(); }
 });
+
+test("the claude version and login probes run without INVOCATION_ID, so a wrapper's container does not join the agent's service", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wd-probe-"));
+  const claude = join(dir, "claude"), seen = join(dir, "seen");
+  writeFileSync(claude, `#!/bin/sh\necho "$1 \${INVOCATION_ID-unset}" >> ${seen}\n[ "$1" = --version ] && { echo "2.1.0 (Claude Code)"; exit 0; }\necho '{"type":"result","is_error":false,"result":"ok"}'\n`, { mode: 0o755 });
+  process.env.INVOCATION_ID = "abc";
+  resetLoginCache();
+  try {
+    await probe({ claude, dataDir: join(dir, "data") } as AgentConfig, Infinity);
+    expect(readFileSync(seen, "utf8")).toBe("--version unset\n-p unset\n");
+  } finally { delete process.env.INVOCATION_ID; resetLoginCache(); }
+});

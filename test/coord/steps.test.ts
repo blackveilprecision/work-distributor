@@ -23,6 +23,16 @@ describe("summarize", () => {
     expect(summarize(assistant({ type: "text", text: "y".repeat(500) }))[0]).toHaveLength(140);
   });
 
+  test("a task_progress or task_notification over 8000 chars arrives cut and still gives its step", () => {
+    const cut = (o: object) => JSON.stringify(o).slice(0, 8000);
+    const big = "x".repeat(20_000);
+    expect(summarize(cut({ type: "system", subtype: "task_progress", task_id: "w1", description: "Workflow: review", summary: "3 of 5 agents done", script: big }))).toEqual(["▸ Workflow: review: 3 of 5 agents done"]);
+    expect(summarize(cut({ type: "system", subtype: "task_notification", task_id: "w1", status: "completed", summary: "found ".repeat(2000) }))[0]).toStartWith("↳ task completed: found found");
+    // a value the cut ends inside, with an escape cut in half, is taken as far as it goes
+    expect(summarize(`{"type":"system","subtype":"task_notification","status":"completed","summary":"line\\nend\\`)).toEqual(["↳ task completed: line end"]);
+    expect(summarize(cut({ type: "system", subtype: "task_started", script: big }))).toEqual([]);
+  });
+
   test("pi events: tool start, tool result, final message, turn end", () => {
     expect(summarize(JSON.stringify({ type: "toolcall_start", contentIndex: 0, id: "c1", toolName: "bash" }))).toEqual(["bash: …"]);
     expect(summarize(JSON.stringify({ type: "tool_execution_end", toolName: "bash", isError: false, result: { content: [{ type: "text", text: "hello\n" }] } }))).toEqual(["↳ hello"]);

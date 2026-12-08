@@ -62,6 +62,20 @@ describe("run script and environment", () => {
     } finally { for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "SSH_AUTH_SOCK", "RANDOM_THING"]) delete process.env[k]; }
   });
 
+  test("a turn's claude gets no INVOCATION_ID, even when run.sh starts inside a systemd unit", () => {
+    const dir = mkdtempSync(join(tmpdir(), "wd-inv-"));
+    writeFileSync(join(dir, "prompt.txt"), "");
+    process.env.INVOCATION_ID = "abc";
+    try {
+      expect(turnEnv(start(), "/wt/t1")).not.toHaveProperty("INVOCATION_ID");
+      writeFileSync(join(dir, "run.sh"), runScript(dir, "/usr/bin/env", [], turnEnv(start(), "/wt/t1")));
+      expect(Bun.spawnSync(["/bin/bash", join(dir, "run.sh")]).exitCode).toBe(0);
+      const seen = readFileSync(join(dir, "out.jsonl"), "utf8");
+      expect(seen).toContain("WD_THREAD=t1");
+      expect(seen).not.toContain("INVOCATION_ID");
+    } finally { delete process.env.INVOCATION_ID; rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test("turnEnv merges the envFile's vars; the fixed entries still win", () => {
     const e = turnEnv(start(), "/wt/t1", { extra: { ANTHROPIC_API_KEY: "sk-ant-1", HOME: "/evil", USER: "root", PATH: "/evil/bin", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "400000" } });
     expect(e.ANTHROPIC_API_KEY).toBe("sk-ant-1");

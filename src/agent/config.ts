@@ -54,9 +54,12 @@ export function envFromFile(path?: string): Record<string, string> {
 
 export interface Ran { ok: boolean; out: string; err: string; code: number | null }
 // Never throws: a missing binary or a timeout is an ordinary failed result.
+// No INVOCATION_ID for what we start: with it set, a rootless podman (systemd cgroup manager) starting a stopped container
+// puts its conmon in the caller's cgroup, so the container dies with the agent's service or the turn's unit.
 export async function run(cmd: string[], o: { cwd?: string; env?: Record<string, string | undefined>; timeout?: number } = {}): Promise<Ran> {
   try {
-    const p = Bun.spawn(cmd, { cwd: o.cwd, env: o.env ?? process.env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: o.timeout ?? 60_000 });
+    const { INVOCATION_ID: _, ...env } = o.env ?? process.env;
+    const p = Bun.spawn(cmd, { cwd: o.cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: o.timeout ?? 60_000 });
     const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     return { ok: p.exitCode === 0, out: out.trim(), err: err.trim() || (p.signalCode ? `killed by ${p.signalCode}` : ""), code: p.exitCode };
   } catch (e) {
