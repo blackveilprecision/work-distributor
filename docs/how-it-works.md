@@ -73,6 +73,7 @@ When an agent reports a `rate_limit_event` with status `rejected` and no overage
    - `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`: subagents and workflow `agent()` calls that name no model run on Sonnet, not on the thread's model (often Opus, to orchestrate). An explicit model still wins; the envFile may set another value.
 
    It never passes `GH_TOKEN`, `GITHUB_TOKEN` or `SSH_AUTH_SOCK`.
+   A turn gets no `INVOCATION_ID` either (`env -i` leaves it out), and neither does any process the agent itself starts (`run` in `src/agent/config.ts`: the claude and pi probes, git, the PATH read): inside a systemd service it makes a rootless podman put a container it starts into the caller's cgroup, so the container would die with the agent service or the turn's unit.
 
    ```
    tail -f in.jsonl | claude -p --input-format stream-json --output-format stream-json --verbose (--session-id|--resume) <id>
@@ -156,6 +157,7 @@ All routes take `authorization: Bearer <token>`.
   - `GET /hosts`: the state of every known host (config and registered), with its failing doctors; `?repo=<id>` adds `why` per host;
   - `GET /queue`: across all callers, the queued threads in placement order (with the start of each prompt) and pending follow-ups (with their text), each with why it waits; idle threads with their last message; and every host with its running threads, each one's latest step (`activity`), and for every repo why a new thread of it could not start there (`repos`, `null` when it could) (`QueueView` in `types.ts`);
   - `GET /threads/:id/steps?n=&turn=&after=`: a turn's recent steps, summarised from its stored events (`Steps`); pass the returned `next` as `after` for only newer ones (`wd tail`);
+    A `task_progress` or `task_notification` line over 8000 characters arrives cut; its `description`, `summary` and `status` are read from the cut text, so a long Workflow line still shows a step.
   - `GET /repos`, `PUT /repos/:id`, `DELETE /repos/:id`: repos registered at runtime (see below). The id may contain `/`; the CLI URL-encodes it (`acme%2Fshop`);
   - `PUT /hosts/:name`, `DELETE /hosts/:name` (`wd host rm <host>`): hosts registered at runtime (see below);
   - `PUT /hosts/:name/drain`, `DELETE /hosts/:name/drain` (`wd host drain <host> [--undo]`): a drained host starts no new turn, follow-ups included, and keeps its running ones, so it can be rebooted once `wd hosts` shows `run=0`. The flag is kept in the database until undone.

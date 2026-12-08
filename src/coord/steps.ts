@@ -10,14 +10,25 @@ function toolText(name: string, input: any): string {
   return one(`${name}: ${k ? input[k] : JSON.stringify(input ?? {})}`);
 }
 
+// A string field of a cut line, read where it stands; a value the cut ends inside is taken as far as it goes.
+const field = (raw: string, k: string): string | undefined => {
+  const m = new RegExp(`"${k}":"((?:[^"\\\\]|\\\\.){0,300})`).exec(raw);
+  if (!m) return undefined;
+  for (let v = m[1]; ; v = v.slice(0, -1)) try { return JSON.parse(`"${v}"`); } catch { if (!v) return undefined; }
+};
+
 // Lines over 8000 chars arrive cut, so they are not JSON; a tool call's name, and its first input (a Write's file_path), is
-// still at the front.
+// still at the front, and so are the fields of a task_progress or task_notification (a Workflow's can run to 20 KB).
 export function summarize(raw: string): string[] {
   let e: any;
   try { e = JSON.parse(raw); } catch {
-    const m = /"type":"tool_use","id":"[^"]*","name":"([^"]+)","input":\{(?:"(\w+)":"((?:[^"\\]|\\.){0,300})")?/.exec(raw);
-    if (!m) return [];
-    return [m[2] && INPUT_KEYS.includes(m[2]) ? one(`${m[1]}: ${JSON.parse(`"${m[3]}"`)}`) : `${m[1]}: …`];
+    const sub = /"type":"system"/.test(raw) && /"subtype":"(task_progress|task_notification)"/.exec(raw)?.[1];
+    if (sub) e = { type: "system", subtype: sub, description: field(raw, "description"), summary: field(raw, "summary"), status: field(raw, "status") };
+    else {
+      const m = /"type":"tool_use","id":"[^"]*","name":"([^"]+)","input":\{(?:"(\w+)":"((?:[^"\\]|\\.){0,300})")?/.exec(raw);
+      if (!m) return [];
+      return [m[2] && INPUT_KEYS.includes(m[2]) ? one(`${m[1]}: ${JSON.parse(`"${m[3]}"`)}`) : `${m[1]}: …`];
+    }
   }
   const content = Array.isArray(e?.message?.content) ? e.message.content : [];
   if (e.type === "assistant") return content.flatMap((c: any) =>
