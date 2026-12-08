@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountNames, cgroupMemMb, classify, claudeArgs, closeInput, userLine, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, weightArgs } from "../../src/agent/launch";
+import { accountNames, cgroupMemMb, classify, claudeArgs, closeInput, userLine, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, quotaArgs, quotaCores, weightArgs } from "../../src/agent/launch";
 import { readLines } from "../../src/agent/tail";
 import { until } from "./harness";
 import { authArgs } from "../../src/agent/workspace";
@@ -28,6 +28,8 @@ describe("systemd launch (argument building only)", () => {
     expect(weightArgs("wd-t1-1-1", true, 550)).toEqual(["systemctl", "--user", "set-property", "--runtime", "wd-t1-1-1", "CPUWeight=1"]);
     expect(weightArgs("wd-t1-1-1", false, 550).at(-1)).toBe("CPUWeight=550");
     expect(weightArgs("wd-t1-1-1", false).at(-1)).toBe("CPUWeight=100");
+    expect(quotaArgs("wd-t1-1-1", 5.5)).toEqual(["systemctl", "--user", "set-property", "--runtime", "wd-t1-1-1", "CPUQuota=550%"]);
+    expect([quotaCores("11.500000s"), quotaCores("2s"), quotaCores("500ms"), quotaCores("infinity"), quotaCores("")]).toEqual([11.5, 2, 0.5, undefined, undefined]);
   });
 
   test("classify: a unit's Result wins over the exit file; a gone unit is read by the exit file", () => {

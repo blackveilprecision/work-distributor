@@ -1,7 +1,7 @@
 import { type Effort, EFFORTS, FINAL } from "../shared/types";
 import type {
   Probe, Deliver, DoctorRequest, DoctorResult, EventsAck, EventsBatch, Heartbeat, HeartbeatReply, Release, Report, StartTurn,
-  StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, HostView, QueueView,
+  StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, UnitStatus, HostView, QueueView,
 } from "../shared/types";
 import type { Config, HostCfg, RepoCfg } from "./config";
 import { Db, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
@@ -60,6 +60,14 @@ const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
 // CPU request in cores until HEAVY_SEEN turns of the repo and size are measured.
 const DEFAULT_CPU = { small: 1, heavy: 4 };
 const STALL_CPU = 0.05;   // cores; below this a turn is idle, not working
+// CPU pressure is overload only while the host is also this busy (%): tasks throttled at their unit's quota count as
+// waiting, so a host with idle cores read 65-81% pressure.
+const BUSY_PCT = 90;
+const overloaded = (p: Probe, avg: number, floor: number) => avg >= floor && (p.cpuBusyPct ?? 100) >= BUSY_PCT;
+// Once a turn on a host has been paused this long, the running turns there get a quota of their request instead of twice
+// it, so the pressure can drop and the paused turns resume: two turns using their 2x on 12 cores kept four paused for good.
+const PAUSE_HOLD_MS = 10 * 60_000;
+const held = (live: { paused_at: number | null }[], now: number) => live.some((u) => u.paused_at !== null && now - u.paused_at >= PAUSE_HOLD_MS);
 const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.9 * v.length) - 1] : 0);
 const median = (v: number[]) => (v.sort((a, b) => a - b), v.length ? (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2 : 0);
 export type Est = { mb: number; cpu: number };
@@ -219,7 +227,7 @@ export class Scheduler {
       this.db.run("UPDATE turns SET mem_peak=MAX(mem_peak,?), cpu_ms=?, cpu_rate=?, cpu_at=?, frozen=?, last_activity=? WHERE thread=? AND n=?",
         u.memPeakMb, u.cpuMs, rate, now, u.paused ? 1 : 0, rate >= STALL_CPU || (cur.frozen && !u.paused) ? now : cur.last_activity, u.thread, u.turn);
     }
-    return { stop, version: VERSION, ...(state === "ok" ? this.pace(hb.host, p) : {}) };
+    return { stop, version: VERSION, ...(state === "ok" ? this.pace(hb.host, p, hb.units) : {}) };
   }
 
   private live(host: string) {
@@ -260,17 +268,18 @@ export class Scheduler {
   // floors.pressureStart, resume one whose request fits beside that use (highest priority, then paused longest). One
   // turn always keeps running. A pause stops the turn competing for CPU and keeps its memory, its worktree and its place.
   // shortcut: paused time counts toward the turn's runtime limit (systemd RuntimeMaxSec); subtract it if pauses get long.
-  private pace(host: string, p: Probe): Pick<HeartbeatReply, "pause" | "resume"> {
+  // While a turn has been paused for PAUSE_HOLD_MS, the running turns' quota is their request; after, their start quota again.
+  private pace(host: string, p: Probe, units: UnitStatus[]): Pick<HeartbeatReply, "pause" | "resume" | "quota"> {
     const cp = p.cpuPressure, f = this.cfg.floors, now = this.now(), key = `paced:${host}`, live = this.live(host);
     if (cp && now - Number(this.db.meta(key) ?? 0) >= f.pacingSec * 1000) {
       const run = live.filter((u) => !u.paused_at), paused = live.filter((u) => u.paused_at);
       const use = (l: typeof live) => l.reduce((n, u) => n + u.cpu_rate, 0);
       let picks: typeof live = [], at: number | null = null;
-      if (cp.avg60 >= f.pressurePause && run.length > 1) {
+      if (overloaded(p, cp.avg60, f.pressurePause) && run.length > 1) {
         run.sort((a, b) => a.priority - b.priority || b.cpu_rate - a.cpu_rate);
         do picks.push(run.shift()!); while (run.length > 1 && use(run) > p.cores);
         at = now;
-      } else if (cp.avg10 < f.pressureStart && paused.length) {
+      } else if (!overloaded(p, cp.avg10, f.pressureStart) && paused.length) {
         const next = paused.sort((a, b) => b.priority - a.priority || a.paused_at! - b.paused_at!)[0];
         if (use(run) + this.req(next) <= p.cores) picks = [next];
       }
@@ -280,8 +289,13 @@ export class Scheduler {
       }
       if (picks.length) this.db.setMeta(key, String(now));
     }
-    const ref = (u: TurnRow) => ({ thread: u.thread, epoch: u.epoch });
-    return { pause: live.filter((u) => u.paused_at && !u.frozen).map(ref), resume: live.filter((u) => !u.paused_at && u.frozen).map(ref) };
+    const ref = (u: TurnRow) => ({ thread: u.thread, epoch: u.epoch }), tight = held(live, now);
+    const has = new Map(units.map((u) => [`${u.thread} ${u.epoch}`, u.cpuQuota]));
+    const quota = live.filter((u) => !u.paused_at && u.cpu_max).flatMap((u) => {
+      const cores = tight ? Math.min(this.req(u), u.cpu_max) : u.cpu_max, got = has.get(`${u.thread} ${u.epoch}`);
+      return got === undefined || Math.abs(got - cores) < 0.01 ? [] : [{ ...ref(u), cores }];   // undefined: macOS, no quota, or an older agent
+    });
+    return { pause: live.filter((u) => u.paused_at && !u.frozen).map(ref), resume: live.filter((u) => !u.paused_at && u.frozen).map(ref), quota };
   }
 
   // null means the epoch is stale (HTTP 409).
@@ -458,14 +472,14 @@ export class Scheduler {
     // CPU: a hard cap of twice the request (never more than the host's cores), so one turn's build cannot take the host; and a
     // share by request (CPUWeight, request x 100), so under contention turns split the CPU by what they asked for while idle
     // cores stay usable. The weight stays above 1, the pause weight. Unmeasured turns are capped at twice the default request.
-    const quota = probe.cores ? Math.min(2 * est.cpu, probe.cores) : 2 * est.cpu;
+    const full = probe.cores ? Math.min(2 * est.cpu, probe.cores) : 2 * est.cpu, quota = held(this.live(host), now) ? Math.min(est.cpu, full) : full;
     const weight = Math.min(10_000, Math.max(2, Math.round(est.cpu * 100)));
     const account = this.account(t, s.hb.accounts) || "";
     const claimed = this.db.tx(() => {
       const r = this.db.run("UPDATE threads SET state='running',host=?,epoch=?,turns=?,account=?,reason=NULL,updated=? WHERE id=? AND state=? AND epoch=?", host, epoch, n, account || null, now, t.id, back, t.epoch);
       if (r.changes === 0) return false;
       this.db.run("INSERT INTO turns(thread,n,epoch,host,started,est_mb,est_cpu,mem_max,cpu_max,last_activity) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        t.id, n, epoch, host, now, est.mb, est.cpu, memMax, quota, now);
+        t.id, n, epoch, host, now, est.mb, est.cpu, memMax, full, now);
       if (account) this.db.setMeta(`used:${account}`, String(now));
       return true;
     });
@@ -619,7 +633,7 @@ export class Scheduler {
     // heartbeat newer than its last one, so one tick cannot pile a queue onto a host that looked idle a moment ago.
     if (cp && !back) {
       if (s.paused) return `${s.paused} paused turn${s.paused > 1 ? "s" : ""} resume first`;
-      if (cp.avg10 >= f.pressureStart) return `cpu pressure ${Math.round(cp.avg10)}%, starts below ${f.pressureStart}%`;
+      if (overloaded(p, cp.avg10, f.pressureStart)) return `cpu pressure ${Math.round(cp.avg10)}%, starts below ${f.pressureStart}%`;
       if (s.last >= h.seen) return "waiting for a heartbeat after its last start";
     }
     if (!cp && !back && load > p.cores * f.loadPerCore) return `cpu load ${load} on ${p.cores} cores, limit ${+(p.cores * f.loadPerCore).toFixed(1)}`;

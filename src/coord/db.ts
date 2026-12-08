@@ -16,7 +16,7 @@ export interface TurnRow {
   cost: number; mem_peak: number; result: string | null; est_mb: number; mem_max: number;
   last_activity: number; cpu_ms: number; committed: number;
   // cpu_rate: cores used between the last two heartbeats; cpu_at: the
-  // last heartbeat's time. cpu_max: the quota (0: none).
+  // last heartbeat's time. cpu_max: the quota it started with, twice its request (0: none).
   cpu_rate: number; cpu_at: number | null; cpu_max: number;
   paused_at: number | null; frozen: number;   // paused by the coordinator (overload) since; frozen: the agent reports the unit paused (lowest CPU weight)
   calls: string | null;   // JSON {tool_use id: deadline ms}: the turn's open Bash calls (Scheduler.openCalls)

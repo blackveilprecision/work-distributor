@@ -136,14 +136,16 @@ export interface Probe {
   problems: string[];          // anything that should refuse the host, human readable
 }
 // pushed: the HEAD the turn's last periodic push put on the thread's branch, which a stalled turn's report names
-export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; paused?: boolean; pushed?: string }
+// cpuQuota: cores the unit's CPUQuota allows now (Linux); absent: no quota, macOS, or agents before 0.4.69
+export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; paused?: boolean; pushed?: string; cpuQuota?: number }
 
 // labels and maxThreads come from the agent's own config (agent.json); the coordinator falls back to coord.json if absent.
 // accounts: names of the Claude subscription tokens in the agent's accountsDir (<name>.token, from `claude setup-token`).
 export interface Heartbeat { host: string; agentVersion: string; probe: Probe; units: UnitStatus[]; labels?: string[]; maxThreads?: number; accounts?: string[] }
 // Coordinator answers a heartbeat with units to stop (stale epochs, cancelled threads).
-// pause/resume: lower these turns to the least CPU weight or restore their own; sent until the agent reports the turn so.
-export interface HeartbeatReply { stop: StopTurn[]; version?: string; pause?: StopTurn[]; resume?: StopTurn[] }   // version: the coordinator's; an older agent updates itself to it
+// pause/resume: lower these turns to the least CPU weight or restore their own; quota: set these turns' CPUQuota to `cores`.
+// Each is sent until the agent reports the turn so.
+export interface HeartbeatReply { stop: StopTurn[]; version?: string; pause?: StopTurn[]; resume?: StopTurn[]; quota?: (StopTurn & { cores: number })[] }   // version: the coordinator's; an older agent updates itself to it
 
 export interface EventsBatch {
   host: string; thread: string; epoch: number; turn: number;

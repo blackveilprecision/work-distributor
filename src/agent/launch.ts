@@ -11,7 +11,7 @@ export interface TurnMeta {
   s: StartTurn; key: string; dir: string; wt: string; mode: "systemd" | "pgroup";
   pid: number | null; unit: string | null; startedAt: number;
 }
-export interface Status { running: boolean; cpuMs: number; memMb: number; paused: boolean }
+export interface Status { running: boolean; cpuMs: number; memMb: number; paused: boolean; cpuQuota?: number }
 
 export const turnKey = (s: { thread: string; epoch: number; turn: number }) => `${s.thread}-${s.epoch}-${s.turn}`;
 export const turnDir = (cfg: AgentConfig, key: string) => join(cfg.dataDir, "turns", key);
@@ -253,15 +253,22 @@ function outsideCached(meta: TurnMeta) {
 // frozen turn holding something shared (kache's single build of a crate other turns wait for) would stall them too.
 // Resuming restores the weight the turn started with (100, systemd's default, when the coordinator sent none).
 export const weightArgs = (unit: string, paused: boolean, weight = 100) => ["systemctl", "--user", "set-property", "--runtime", unit, `CPUWeight=${paused ? 1 : weight}`];
+// The coordinator lowers running turns' quota to their request while a turn on the host has been paused too long.
+export const quotaArgs = (unit: string, cores: number) => ["systemctl", "--user", "set-property", "--runtime", unit, `CPUQuota=${Math.round(cores * 100)}%`];
+// systemctl shows CPUQuotaPerSecUSec as "11.500000s", "500ms" or "infinity" (none).
+export function quotaCores(v = ""): number | undefined {
+  const m = /^([\d.]+)(s|ms|us)$/.exec(v);
+  return m ? Number(m[1]) / { s: 1, ms: 1e3, us: 1e6 }[m[2] as "s"] : undefined;
+}
 
-interface Unit { load: string; active: string; result: string; cpuMs: number; memMb: number; paused: boolean }
+interface Unit { load: string; active: string; result: string; cpuMs: number; memMb: number; paused: boolean; quota?: number }
 async function showUnit(unit: string): Promise<Unit | null> {
-  const r = await run(["systemctl", "--user", "show", unit, "-p", "LoadState,ActiveState,Result,CPUUsageNSec,ControlGroup,CPUWeight"], { timeout: 20_000 });
+  const r = await run(["systemctl", "--user", "show", unit, "-p", "LoadState,ActiveState,Result,CPUUsageNSec,ControlGroup,CPUWeight,CPUQuotaPerSecUSec"], { timeout: 20_000 });
   if (!r.ok) return null;
   const f = Object.fromEntries(r.out.split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
   const num = (v: string) => (/^\d+$/.test(v) ? Number(v) : 0);   // "[not set]" once the unit is gone
   return { load: f.LoadState, active: f.ActiveState, result: f.Result, cpuMs: num(f.CPUUsageNSec) / 1e6, memMb: f.ControlGroup ? cgroupMemMb(f.ControlGroup) : 0,
-    paused: f.CPUWeight === "1" };
+    paused: f.CPUWeight === "1", quota: quotaCores(f.CPUQuotaPerSecUSec) };
 }
 
 // The unit's memory less its file cache. MemoryPeak counts the cache too: a cargo build's reaches gigabytes, yet the
@@ -279,7 +286,7 @@ const unitRunning = (u: Unit | null) => !!u && u.load === "loaded" && ["active",
 export async function status(meta: TurnMeta): Promise<Status> {
   if (meta.mode === "systemd") {
     const u = await showUnit(meta.unit!), o = outsideCached(meta);
-    return { running: unitRunning(u), cpuMs: (u?.cpuMs ?? 0) + o.cpuMs, memMb: (u?.memMb ?? 0) + o.memMb, paused: !!u?.paused };
+    return { running: unitRunning(u), cpuMs: (u?.cpuMs ?? 0) + o.cpuMs, memMb: (u?.memMb ?? 0) + o.memMb, paused: !!u?.paused, cpuQuota: u?.quota };
   }
   const { rows } = await groupProcs(meta);
   return { running: rows.length > 0, cpuMs: cpuCounter(meta.key, rows, true), memMb: rows.reduce((s, p) => s + p.rssKb, 0) / 1024, paused: false };

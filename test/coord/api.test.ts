@@ -26,7 +26,7 @@ describe("auth", () => {
     expect((await call("POST", "/agent/heartbeat", hb("a"), "ct")).status).toBe(401);
     expect((await call("POST", "/agent/heartbeat", hb("a"), "tb")).status).toBe(401);   // b's token, claiming a
     expect((await call("POST", "/agent/heartbeat", hb("zzz"), "ta")).status).toBe(401);
-    expect((await call("POST", "/agent/heartbeat", hb("a"), "ta")).body).toEqual({ stop: [], version: expect.any(String), pause: [], resume: [] });
+    expect((await call("POST", "/agent/heartbeat", hb("a"), "ta")).body).toEqual({ stop: [], version: expect.any(String), pause: [], resume: [], quota: [] });
     expect((await call("GET", "/healthz", undefined, "")).status).toBe(200);
   });
 });
