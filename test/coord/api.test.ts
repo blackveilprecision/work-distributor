@@ -70,6 +70,14 @@ describe("round trip over HTTP", () => {
     expect((await call("PUT", "/hosts/a/reserve", {})).status).toBe(400);
     expect((await call("DELETE", "/hosts/a/reserve")).body.reservedFor).toBeNull();
     expect((await call("PUT", "/hosts/nope/reserve", { caller: "rcw" })).status).toBe(404);
+    expect((await call("PUT", "/hosts/a/schedule", { off: "21:00-07:00", tz: "Europe/Berlin" })).body.schedule).toEqual({ off: "21:00-07:00", tz: "Europe/Berlin", marginMin: 60 });
+    expect((await call("PUT", "/hosts/a/schedule", { off: "21:00-07:00", marginMin: 90 })).body.schedule).toMatchObject({ marginMin: 90, tz: expect.any(String) });
+    for (const bad of [{ off: "25:00-07:00" }, { off: "21:00-21:00" }, { off: "21:00-07:00", tz: "Mars/Base" }, { off: "21:00-07:00", marginMin: -1 }])
+      expect((await call("PUT", "/hosts/a/schedule", bad)).status).toBe(400);
+    expect((await call("DELETE", "/hosts/a/schedule")).body.schedule).toBeNull();
+    expect((await call("PUT", "/hosts/nope/schedule", { off: "21:00-07:00" })).status).toBe(404);
+    expect((await call("POST", "/threads", { caller: "orch:x", repo: "o/app", prompt: "p", maxLoad: "high" })).status).toBe(400);
+    expect((await call("GET", `/threads/${id}`)).body.load).toBeNull();   // no heartbeat arrived during the turn
     expect((await call("GET", "/threads/missing")).status).toBe(404);
   });
 

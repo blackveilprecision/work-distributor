@@ -15,7 +15,11 @@ export const stepLines = (r: Steps) => r.steps.map((s) => `${clock(s.at)}  ${s.t
 // modifier in #259 was not merged), so the flags that may be repeated are read from the raw arguments.
 const many = (raw: string[], flag: string) =>
   raw.flatMap((a, i) => (a === `--${flag}` && raw[i + 1] !== undefined ? [raw[i + 1]] : a.startsWith(`--${flag}=`) ? [a.slice(flag.length + 3)] : []));
-const num = (s: unknown) => (typeof s === "string" && s !== "" ? Number(s) : undefined);
+const num = (s: unknown) => {
+  if (typeof s !== "string" || s === "") return undefined;
+  if (!Number.isFinite(Number(s))) throw new Error(`not a number: ${s}`);
+  return Number(s);
+};
 
 const caller = {
   caller: { type: "string", valueHint: "name", description: "Inbox to use; default WD_CALLER, then client.json's caller, then <hostname>:<Claude Code project dir name, else cwd name>" },
@@ -73,6 +77,7 @@ const runs = (h: HostView) => `${h.running}${h.maxThreads === null ? "" : `/${h.
 // Cores requested by running turns (what placement counts), % of the cores busy, the load average, turns paused for
 // CPU pressure, and the agent's single-core benchmark. Pressure itself is in `wd hosts --json`.
 const cpu = (h: HostView) => `requested=${h.cpuRequested}/${h.cores}${h.cpuBusyPct !== null ? ` cpu=${h.cpuBusyPct}%` : ""} load=${h.load1.toFixed(1)}${h.paused ? ` paused=${h.paused}` : ""}${h.cpuScore ? ` speed=${h.cpuScore}` : ""}`;
+const offText = (h: HostView) => `off=${h.schedule!.off} ${h.schedule!.tz} margin=${h.schedule!.marginMin}m`;
 const mem = (h: HostView) => `mem=${h.memTotalMb - h.memAvailMb}/${h.memTotalMb}MB`;
 
 // The hook must never block the user's prompt: any failure prints nothing and exits 0.
@@ -127,6 +132,9 @@ const submit = defineCommand({
     priority: { type: "boolean", description: "Place before threads without it" },
     ttl: { type: "string", valueHint: "hours", description: "Keep the worktree this long after the last turn for follow-ups (default 6)" },
     tag: { type: "string", valueHint: "text", description: "Your own label, echoed in every report" },
+    "max-per-host": { type: "string", valueHint: "n", description: "Start only while this caller has fewer than n running turns on the host (counting all its threads)" },
+    "max-running": { type: "string", valueHint: "n", description: "Start only while this caller has fewer than n running turns in all" },
+    "max-load": { type: "string", valueHint: "load", description: "Start only on a host whose 1-minute load average (load= in wd hosts) is at most this" },
     ...caller,
   },
   async run({ args, rawArgs }) {
@@ -136,6 +144,7 @@ const submit = defineCommand({
     const r: SubmitResponse = await call(cfg, "POST", "/threads", {
       caller: cfg.caller, repo: args.repo, prompt, ref: args.ref, model: args.model, effort: args.effort as Effort | undefined, runner: args.runner, billing: args.billing, requires: requires.length ? requires : undefined, size: args.size,
       priority: args.priority || undefined, ttlHours: num(args.ttl), tag: args.tag, branch: args.branch,
+      maxPerHost: num(args["max-per-host"]), maxRunning: num(args["max-running"]), maxLoad: num(args["max-load"]),
     });
     json(r);
     if (r.listening === false) console.error(`wd: warning: nothing is listening for caller ${cfg.caller} (no wd session's report stream, no webhook); thread ${r.id}'s reports will wait unread in that inbox. Pass --caller <your session's caller> or set WD_CALLER; \`wd reports --caller ${cfg.caller}\` reads them.`);
@@ -220,7 +229,7 @@ const hosts = defineCommand({
     const all = (await call(cfgOf(args), "GET", `/hosts${args.repo ? qs({ repo: args.repo }) : ""}`)) as HostView[];
     if (args.json) return json(all);
     for (const h of all)
-      console.log([h.name, h.state, h.draining ? "draining" : "", h.reservedFor ? `reserved=${h.reservedFor}` : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), `disk=${h.diskFreePct}% free`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
+      console.log([h.name, h.state, h.draining ? "draining" : "", h.reservedFor ? `reserved=${h.reservedFor}` : "", h.schedule ? offText(h) : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), `disk=${h.diskFreePct}% free`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
         h.reason ?? "", h.loginError && !h.reason?.includes(h.loginError) ? `login: ${h.loginError}` : "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
   },
@@ -307,7 +316,7 @@ const coord = defineCommand({
 });
 
 const host = defineCommand({
-  meta: { name: "host", description: "Install agents on the machines that run threads, or drain or reserve one." },
+  meta: { name: "host", description: "Install agents on the machines that run threads, or drain, reserve or schedule one." },
   subCommands: {
     install: defineCommand({
       meta: { name: "install", description: "Install an agent: register the host with the coordinator in client.json, copy or build the binary, write agent.json (kept if it exists), copy gh's token for pushes, write client.json there if missing, start the wd-agent service, and wait for the host to be ok." },
@@ -344,6 +353,20 @@ const host = defineCommand({
       async run({ args }) {
         const h = (await call(cfgOf(args), args.undo ? "DELETE" : "PUT", `/hosts/${encodeURIComponent(args.name)}/reserve`, args.undo ? undefined : { caller: cfgOf(args).caller })) as HostView;
         console.log(`${h.name}\t${h.reservedFor ? `reserved=${h.reservedFor}` : "open"}\trun=${h.running}`);
+      },
+    }),
+    schedule: defineCommand({
+      meta: { name: "schedule", description: "Give a host a daily off-window (when it powers off): inside it the host starts no new turn, and none within --margin minutes before it; running turns go on. --undo removes it." },
+      args: { name: { type: "positional", required: true, valueHint: "host", description: "Host name, as wd hosts lists it" },
+        off: { type: "string", valueHint: "HH:MM-HH:MM", description: "The window, 24-hour clock; it may cross midnight (21:00-07:00)" },
+        tz: { type: "string", valueHint: "zone", description: "IANA time zone of the window, e.g. Europe/Berlin (default: the coordinator's)" },
+        margin: { type: "string", valueHint: "min", description: "Start no turn this many minutes before the window (default 60)" },
+        undo: { type: "boolean", description: "Remove the window" }, ...caller },
+      async run({ args }) {
+        if (!args.undo && !args.off) throw new Error("schedule needs --off HH:MM-HH:MM, or --undo");
+        const h = (await call(cfgOf(args), args.undo ? "DELETE" : "PUT", `/hosts/${encodeURIComponent(args.name)}/schedule`,
+          args.undo ? undefined : { off: args.off, tz: args.tz, marginMin: num(args.margin) })) as HostView;
+        console.log(`${h.name}\t${h.schedule ? offText(h) : "no schedule"}\trun=${h.running}`);
       },
     }),
     rm: apiCmd("rm", "Unregister a host with no running threads (drain it first). Its agent keeps running until you stop its wd-agent service or wd.agent LaunchAgent; its heartbeats are refused.",

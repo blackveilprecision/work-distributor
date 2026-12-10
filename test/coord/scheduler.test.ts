@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { hostViews } from "../../src/coord/api";
 import { join } from "node:path";
 import { userLine } from "../../src/agent/launch";
+import { offWhy } from "../../src/coord/scheduler";
+import { reportText } from "../../src/cli/client";
 import { agrees, harness, hb, ready, submit, turnEnd, type H } from "./helpers";
 
 const state = (h: ReturnType<typeof harness>, id: string) => h.db.thread(id)!.state;
@@ -107,6 +109,72 @@ describe("placement", () => {
     h.sched.onHeartbeat(hb("a", { memAvailMb: 20000, units: unit }));
     await agrees(h);
     expect(h.db.thread(big)!.host).toBe("a");
+  });
+
+  // The harness clock is 2001-09-09 01:46:40 UTC.
+  test("a host in its off-window, or within the margin before it, starts nothing new", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    h.db.setMeta("schedule:a", JSON.stringify({ off: "01:00-02:00", tz: "UTC", marginMin: 60 }));
+    const id = submit(h);
+    await agrees(h);
+    expect(h.sched.queue([]).queued[0]).toMatchObject({ waiting: "a: off 01:00-02:00", holds: null });
+    h.advance(15 * 60_000); h.sched.onHeartbeat(hb("a"));   // 02:01:40, the window has closed
+    await agrees(h);
+    expect(state(h, id)).toBe("running");
+    const at = (hm: string) => Date.parse(`2001-09-09T${hm}:00Z`);
+    expect(offWhy({ off: "21:00-07:00", tz: "UTC", marginMin: 60 }, at("06:59"))).toBe("off 21:00-07:00");   // across midnight
+    expect(offWhy({ off: "21:00-07:00", tz: "UTC", marginMin: 60 }, at("07:00"))).toBeNull();
+    expect(offWhy({ off: "21:00-07:00", tz: "UTC", marginMin: 60 }, at("20:15"))).toBe("off 21:00-07:00 in 45 min, no start within 60 min of it");
+    expect(offWhy({ off: "21:00-07:00", tz: "UTC", marginMin: 30 }, at("20:15"))).toBeNull();
+    expect(offWhy({ off: "21:00-07:00", tz: "Europe/Berlin", marginMin: 0 }, at("19:30"))).toBe("off 21:00-07:00");   // 21:30 in Berlin (CEST)
+  });
+
+  test("caller limits count the caller's running turns, whichever thread set the limit, and hold no host", async () => {
+    const h = harness();
+    await ready(h, ["a", "b"], { memAvailMb: 30000, cores: 16 });
+    const plain = submit(h);
+    await agrees(h);
+    const perHost = [submit(h, { maxPerHost: 1 }), submit(h, { maxPerHost: 1 })];
+    await agrees(h);
+    expect(perHost.map((id) => state(h, id))).toEqual(["running", "queued"]);
+    expect(h.sched.queue([]).queued[0]).toMatchObject({ waiting: "a: caller limit 1/host; b: caller limit 1/host", holds: null });
+    const total = submit(h, { maxRunning: 2 }), other = submit(h, { caller: "orch:y", maxRunning: 1 });
+    await agrees(h);
+    expect([state(h, total), state(h, other)]).toEqual(["queued", "running"]);
+    const e = h.sched.queue([]).queued.find((q) => q.id === total)!;
+    expect(e).toMatchObject({ waiting: "a: caller limit 2 running; b: caller limit 2 running", holds: null });
+    await h.sched.cancel(plain);
+    await agrees(h);
+    expect(state(h, total)).toBe("queued");   // still two: one per host
+    expect(() => submit(h, { maxPerHost: 0 })).toThrow("maxPerHost is a whole number, 1 or more");
+  });
+
+  test("--max-load waits for a host whose load is at most the limit, without holding it", async () => {
+    const h = harness();
+    await ready(h, ["a"], { cores: 16, load1: 12.34 });
+    const id = submit(h, { maxLoad: 8 });
+    await agrees(h);
+    expect(h.sched.queue([]).queued[0]).toMatchObject({ waiting: "a: load 12.3 > 8", holds: null });
+    const small = submit(h);
+    await agrees(h);
+    expect(state(h, small)).toBe("running");   // not held for the waiting thread
+    h.sched.onHeartbeat(hb("a", { cores: 16, load1: 7.5, units: [{ thread: small, epoch: 1, turn: 1, running: true, cpuMs: 1, memPeakMb: 500 }] }));
+    await agrees(h);
+    expect(state(h, id)).toBe("running");
+  });
+
+  test("a turn report gives the host's load over the turn: min, mean and max of its heartbeats", async () => {
+    const h = harness();
+    await ready(h, ["a"], { load1: 10 });   // before the turn: not counted
+    const id = submit(h);
+    await agrees(h);
+    const unit = [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 1, memPeakMb: 500 }];
+    for (const load1 of [2, 3.5, 6.5]) h.sched.onHeartbeat(hb("a", { load1, units: unit }));
+    h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
+    const r = h.reports.pending(null)[0];
+    expect(r.load).toEqual({ min: 2, mean: 4, max: 6.5 });
+    expect(reportText(r)).toContain("load=2/4/6.5 (min/mean/max)");
   });
 
   test("a turn report names the paths the end-of-turn commit left out", async () => {
