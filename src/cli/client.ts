@@ -55,7 +55,7 @@ export const ack = (cfg: Cfg, id: number, timeoutMs?: number, retryMs?: number) 
 export function reportText(r: Report): string {
   const head = [`wd ${r.kind} report: thread ${r.thread}`, r.tag && `tag=${r.tag}`, `state=${r.state}`, r.host && `host=${r.host}`,
     r.isError && "is_error", `branch=${r.branch}`, r.head && `head=${r.head.slice(0, 12)}`, r.pushed && "pushed",
-    `cost=$${r.turnCostUsd.toFixed(2)}`, `${Math.round(r.turnSeconds)}s`].filter(Boolean).join(" ");
+    `cost=$${r.turnCostUsd.toFixed(2)}`, `${Math.round(r.turnSeconds)}s`, r.load && `load=${r.load.min}/${r.load.mean}/${r.load.max} (min/mean/max)`].filter(Boolean).join(" ");
   return [head, r.reason && `reason: ${r.reason}`, r.message,
     r.truncated && `[message cut at 16000 chars: \`wd status ${r.thread} --full\` (wd_status with full) has the whole text]`].filter(Boolean).join("\n");
 }

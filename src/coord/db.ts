@@ -2,11 +2,12 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { RepoCfg } from "./config";
-import type { ThreadState, ThreadView } from "../shared/types";
+import type { Load, ThreadState, ThreadView } from "../shared/types";
 
 export interface ThreadRow {
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;
   prompt: string; model: string | null; runner: "claude" | "pi" | null; billing: "api" | "session" | null; effort: string | null; account: string | null; requires: string; size: string | null; priority: number; ttl_hours: number | null;
+  max_per_host: number | null; max_running: number | null; max_load: number | null;
   state: ThreadState; host: string | null; epoch: number; turns: number; head: string | null; cost: number;
   last_message: string | null; reason: string | null; session_id: string; released: number;
   created: number; updated: number; idle_at: number | null; final_at: number | null;
@@ -21,6 +22,7 @@ export interface TurnRow {
   paused_at: number | null; frozen: number;   // paused by the coordinator (overload) since; frozen: the agent reports the unit paused (lowest CPU weight)
   calls: string | null;   // JSON {tool_use id: deadline ms}: the turn's open Bash calls (Scheduler.openCalls)
   est_cpu: number | null;  // the CPU request (cores) the turn started with; null for turns started before 0.4.59
+  load_min: number | null; load_max: number | null; load_sum: number; load_n: number;   // the host's load1 over the heartbeats during the turn
 }
 export interface HostRow { name: string; hb: string; seen: number; state: string; reason: string | null; since: number }
 
@@ -28,12 +30,14 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, caller TEXT NOT NULL, repo TEXT, ref TEXT, branch TEXT, tag TEXT,
   prompt TEXT, model TEXT, runner TEXT, billing TEXT, effort TEXT, requires TEXT, size TEXT, priority INTEGER DEFAULT 0, ttl_hours REAL, state TEXT,
   host TEXT, epoch INTEGER DEFAULT 0, turns INTEGER DEFAULT 0, head TEXT, cost REAL DEFAULT 0, last_message TEXT, reason TEXT,
-  session_id TEXT, released INTEGER DEFAULT 0, created INTEGER, updated INTEGER, idle_at INTEGER, final_at INTEGER, account TEXT);
+  session_id TEXT, released INTEGER DEFAULT 0, created INTEGER, updated INTEGER, idle_at INTEGER, final_at INTEGER, account TEXT,
+  max_per_host INTEGER, max_running INTEGER, max_load REAL);
 CREATE INDEX IF NOT EXISTS threads_state ON threads(state);
 CREATE TABLE IF NOT EXISTS turns(thread TEXT, n INTEGER, epoch INTEGER, host TEXT, started INTEGER, ended INTEGER, kind TEXT,
   cost REAL DEFAULT 0, mem_peak INTEGER DEFAULT 0, result TEXT, est_mb INTEGER, mem_max INTEGER, last_activity INTEGER,
   cpu_ms INTEGER DEFAULT 0, committed INTEGER DEFAULT 0, cpu_rate REAL DEFAULT 0, cpu_at INTEGER,
-  paused_at INTEGER, frozen INTEGER DEFAULT 0, cpu_max REAL DEFAULT 0, calls TEXT, est_cpu REAL, PRIMARY KEY(thread, n));
+  paused_at INTEGER, frozen INTEGER DEFAULT 0, cpu_max REAL DEFAULT 0, calls TEXT, est_cpu REAL,
+  load_min REAL, load_max REAL, load_sum REAL DEFAULT 0, load_n INTEGER DEFAULT 0, PRIMARY KEY(thread, n));
 CREATE TABLE IF NOT EXISTS events(thread TEXT, turn INTEGER, "offset" INTEGER, next_offset INTEGER, line TEXT, at INTEGER,
   PRIMARY KEY(thread, turn, "offset"));
 CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, caller TEXT, thread TEXT, body TEXT, created INTEGER,
@@ -65,6 +69,9 @@ export class Db {
     this.raw.exec(SCHEMA);
     try { this.raw.exec("ALTER TABLE turns ADD COLUMN calls TEXT"); } catch {}   // a database from before 0.4.57
     try { this.raw.exec("ALTER TABLE turns ADD COLUMN est_cpu REAL"); } catch {}   // a database from before 0.4.59
+    for (const c of ["threads ADD COLUMN max_per_host INTEGER", "threads ADD COLUMN max_running INTEGER", "threads ADD COLUMN max_load REAL",
+      "turns ADD COLUMN load_min REAL", "turns ADD COLUMN load_max REAL", "turns ADD COLUMN load_sum REAL DEFAULT 0", "turns ADD COLUMN load_n INTEGER DEFAULT 0"])
+      try { this.raw.exec(`ALTER TABLE ${c}`); } catch {}   // a database from before 0.4.73
     // Before 0.4.65 every thread stored its TTL, 24 by default; NULL now means the default, which is 6 hours. SQLite cannot change a column's
     // default, and a stored 24 cannot be told from an explicit one, so those rows (explicit ones too) take the new default once.
     if ((this.raw.query("PRAGMA user_version").get() as { user_version: number }).user_version === 0) {
@@ -99,3 +106,7 @@ export function threadView(t: ThreadRow): ThreadView {
     createdAt: t.created, updatedAt: t.updated,
   };
 }
+
+const tenth = (n: number) => Math.round(n * 10) / 10;
+export const loadOf = (u: Pick<TurnRow, "load_min" | "load_max" | "load_sum" | "load_n"> | null): Load | null =>
+  u?.load_n ? { min: tenth(u.load_min!), mean: tenth(u.load_sum / u.load_n), max: tenth(u.load_max!) } : null;

@@ -1,10 +1,10 @@
 import { type Effort, EFFORTS, FINAL } from "../shared/types";
 import type {
   Probe, Deliver, DoctorRequest, DoctorResult, EventsAck, EventsBatch, Heartbeat, HeartbeatReply, Release, Report, StartTurn,
-  StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, UnitStatus, HostView, QueueView,
+  StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, UnitStatus, HostView, QueueView, Schedule,
 } from "../shared/types";
 import type { Config, HostCfg, RepoCfg } from "./config";
-import { Db, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
+import { Db, loadOf, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
 import { MESSAGE_MAX, type Reports } from "./reports";
 import { steps } from "./steps";
 import { parseResult } from "../shared/result";
@@ -53,7 +53,7 @@ const EVENTS_KEEP = 3 * DAY;
 // A thread still queued after this long gets one report saying why, unless some host it could run on is only busy.
 const QUEUE_WAIT_MS = 15 * 60_000, SILENT_MS = 30 * 60_000;
 // fit() reasons that clear by themselves as turns end or a check runs; any other reason needs someone to act.
-const BUSY = /^(full \d|memory |cpu |\d+ paused turns? resume|waiting for a heartbeat|held for |doctor not run yet$)/;
+const BUSY = /^(full \d|memory |cpu |caller limit |load [\d.]+ > |\d+ paused turns? resume|waiting for a heartbeat|held for |doctor not run yet$)/;
 // The host-login hold keeps its pre-account key, so a hold armed before an upgrade still holds after it.
 export const holdKey = (account: string) => (account ? `hold:${account}` : "hold_until");
 const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
@@ -72,11 +72,35 @@ const median = (v: number[]) => (v.sort((a, b) => a - b), v.length ? (v[(v.lengt
 export type Est = { mb: number; cpu: number };
 type Fit = { score: number; freeMb: number };
 type Hold = { host: string; thread: string; spare: number };   // spare: MB the holder can lend and still fit
-type Slot = { row: HostRow; hb: Heartbeat; max: number | null; drain: boolean; reserve: string | null; run: number; last: number;
+// off: why the host's schedule stops starts now (offWhy), or null. callers: running turns here per caller.
+type Slot = { row: HostRow; hb: Heartbeat; max: number | null; drain: boolean; reserve: string | null; off: string | null; callers: Map<string, number>; run: number; last: number;
   doctors: Map<string, { ok: number; output: string }>; reserved: number; peaks: number; cpu: number; paused: number };
 // A thread's place in the plan: the host it starts on next tick (null: none), each host's reason when not, the host it holds.
 type Placed = { t: ThreadRow; est: Est; host: Slot | null; why: Record<string, string>; holds: string | null };
 const whyText = (why: Record<string, string>) => Object.entries(why).map(([n, w]) => `${n}: ${w}`).join("; ") || "no host has reported";
+const capAll = (n: number) => `caller limit ${n} running`;
+
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
+// PUT /hosts/:name/schedule's body as stored; tz defaults to the coordinator's zone.
+export function parseSchedule(b: any): Schedule {
+  const off = String(b?.off ?? "");
+  if (!HHMM.test(off) || off.slice(0, 5) === off.slice(6)) throw new HttpError(400, "off is HH:MM-HH:MM (24-hour clock, two different times)");
+  const tz = b.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone, marginMin = b.marginMin ?? 60;
+  try { new Intl.DateTimeFormat("en", { timeZone: tz }); } catch { throw new HttpError(400, `unknown time zone ${tz}`); }
+  if (!Number.isInteger(marginMin) || marginMin < 0 || marginMin >= 1440) throw new HttpError(400, "marginMin is a whole number of minutes, 0 to 1439");
+  return { off, tz, marginMin };
+}
+// Why a host on this schedule starts no turn at `now`, or null: inside the window, or within the margin before it.
+// shortcut: a fixed margin, not the turn's expected length; use the repo's measured turn durations (turns.started/ended)
+// if turns still run into the window or the margin idles hosts too long.
+export function offWhy(s: Schedule, now: number): string | null {
+  const [h, m] = new Intl.DateTimeFormat("en-GB", { timeZone: s.tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(now).split(":").map(Number);
+  const min = (x: string) => Number(x.slice(0, 2)) * 60 + Number(x.slice(3, 5)), start = min(s.off.slice(0, 5));
+  const into = (h * 60 + m - start + 1440) % 1440;   // minutes since the window last opened
+  if (into < (min(s.off.slice(6)) - start + 1440) % 1440) return `off ${s.off}`;
+  return 1440 - into < s.marginMin ? `off ${s.off} in ${1440 - into} min, no start within ${s.marginMin} min of it` : null;
+}
+
 const RESUME_PROMPT = "You were interrupted by a host restart. Continue where you left off.";
 const ISFINAL = (s: string) => FINAL.includes(s as ThreadState);
 // A send's uuid in the turn's input, and back: results list the uuids claude has read.
@@ -110,12 +134,16 @@ export class Scheduler {
     if (r.effort && !EFFORTS.includes(r.effort)) throw new HttpError(400, `effort is one of ${EFFORTS.join(", ")}`);
     // `--tag --size=heavy` parses as the tag "--size=heavy" and silently drops the flag.
     if (r.tag?.startsWith("-")) throw new HttpError(400, `tag ${JSON.stringify(r.tag)} starts with "-": was it meant as a flag?`);
+    for (const k of ["maxPerHost", "maxRunning"] as const)
+      if (r[k] != null && !(Number.isInteger(r[k]) && r[k]! >= 1)) throw new HttpError(400, `${k} is a whole number, 1 or more`);
+    if (r.maxLoad != null && !(typeof r.maxLoad === "number" && r.maxLoad >= 0)) throw new HttpError(400, "maxLoad is a number, 0 or more");
     const id = crypto.randomUUID().slice(0, 8), t = this.now(), pr = r.priority ? 1 : 0;
     this.db.run(
-      `INSERT INTO threads(id,caller,repo,ref,branch,tag,prompt,model,runner,billing,effort,requires,size,priority,ttl_hours,state,session_id,created,updated)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)`,
+      `INSERT INTO threads(id,caller,repo,ref,branch,tag,prompt,model,runner,billing,effort,requires,size,priority,ttl_hours,max_per_host,max_running,max_load,state,session_id,created,updated)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)`,
       id, r.caller, r.repo, r.ref ?? repo.defaultRef, r.branch ?? `wd/${id}`, r.tag ?? null, r.prompt, r.model ?? null,
-      r.runner ?? null, r.billing ?? "session", r.effort ?? null, JSON.stringify(r.requires ?? []), r.size ?? null, pr, r.ttlHours ?? null, crypto.randomUUID(), t, t);
+      r.runner ?? null, r.billing ?? "session", r.effort ?? null, JSON.stringify(r.requires ?? []), r.size ?? null, pr, r.ttlHours ?? null,
+      r.maxPerHost ?? null, r.maxRunning ?? null, r.maxLoad ?? null, crypto.randomUUID(), t, t);
     const ahead = this.db.get<{ c: number }>(
       "SELECT COUNT(*) c FROM threads WHERE state='queued' AND (priority>? OR (priority=? AND created<=?))", pr, pr, t)!.c;
     return { id, position: ahead };
@@ -226,6 +254,8 @@ export class Scheduler {
       this.db.run("UPDATE turns SET mem_peak=MAX(mem_peak,?), cpu_ms=?, cpu_rate=?, cpu_at=?, frozen=?, last_activity=? WHERE thread=? AND n=?",
         u.memPeakMb, u.cpuMs, rate, now, u.paused ? 1 : 0, rate >= STALL_CPU || (cur.frozen && !u.paused) ? now : cur.last_activity, u.thread, u.turn);
     }
+    const l = p.load1;   // every unended turn here sees this heartbeat's load: the load its report gives
+    if (l !== undefined) this.db.run("UPDATE turns SET load_min=MIN(IFNULL(load_min,?),?), load_max=MAX(IFNULL(load_max,?),?), load_sum=load_sum+?, load_n=load_n+1 WHERE host=? AND ended IS NULL", l, l, l, l, l, hb.host);
     return { stop, version: VERSION, ...(state === "ok" ? this.pace(hb.host, p, hb.units) : {}) };
   }
 
@@ -249,17 +279,22 @@ export class Scheduler {
        LEFT JOIN threads t ON t.id=u.thread AND t.turns=u.n AND t.epoch=u.epoch AND t.state='running' AND t.host=u.host WHERE u.ended IS NULL`);
     const per = (sql: string) => new Map(this.db.all<{ host: string; c: number }>(sql).map((r) => [r.host, r.c]));
     const run = per("SELECT host, COUNT(*) c FROM threads WHERE state='running' GROUP BY host"), last = per("SELECT host, MAX(started) c FROM turns GROUP BY host");
+    const byCaller = this.db.all<{ host: string; caller: string; c: number }>("SELECT host, caller, COUNT(*) c FROM threads WHERE state='running' GROUP BY host, caller");
     const docs = this.db.all<{ host: string; repo: string; ok: number; output: string }>("SELECT host,repo,ok,output FROM doctor");
     const sum = <T>(l: T[], f: (x: T) => number) => l.reduce((n, x) => n + f(x), 0);
     const cfgs = this.hostCfgs();
     return new Map(this.db.all<HostRow>("SELECT * FROM hosts ORDER BY name").filter((row) => Object.hasOwn(cfgs, row.name)).map((row) => {
       const hb = JSON.parse(row.hb) as Heartbeat, mine = turns.filter((u) => u.host === row.name), live = mine.filter((u) => u.repo !== null);
+      const sched = this.schedule(row.name);
       return [row.name, { row, hb, max: hb.maxThreads ?? cfgs[row.name].maxThreads ?? null, drain: !!this.db.meta(`drain:${row.name}`), reserve: this.db.meta(`reserve:${row.name}`) ?? null,
+        off: sched && offWhy(sched, this.now()), callers: new Map(byCaller.filter((r) => r.host === row.name).map((r) => [r.caller, r.c])),
         run: run.get(row.name) ?? 0, last: last.get(row.name) ?? 0, doctors: new Map(docs.filter((d) => d.host === row.name).map((d) => [d.repo, d])),
         reserved: sum(mine, (u) => Math.max(u.est_mb - u.mem_peak, 0)), peaks: sum(mine, (u) => u.mem_peak),
         cpu: sum(live, (u) => u.est_cpu ?? est(u as { repo: string; size: string | null }).cpu), paused: live.filter((u) => u.paused_at).length }];
     }));
   }
+
+  schedule(host: string): Schedule | null { const v = this.db.meta(`schedule:${host}`); return v ? JSON.parse(v) : null; }
 
   // A host is held from when a turn there has been paused PAUSE_HOLD_MS until none has been paused for PAUSE_HOLD_MS:
   // released when the long-paused turn resumed, the 2x quotas brought the pauses straight back. meta held:<host> is the
@@ -372,7 +407,7 @@ export class Scheduler {
     this.db.run("UPDATE turns SET ended=?, kind=?, cost=?, mem_peak=?, result=? WHERE thread=? AND n=?",
       now, b.kind, cost, b.kind === "oom" ? Math.max(b.memPeakMb, u.mem_max) : b.memPeakMb, r?.text ?? null, b.thread, b.turn);
     this.db.setThread(b.thread, { head: b.head ?? t.head, cost: total, last_message: r?.text ? r.text.slice(0, MESSAGE_MAX) : t.last_message });
-    const o: Partial<Report> = { message: r?.text ?? null, pushed: b.pushed, head: b.head ?? t.head, turnCostUsd: cost, turnSeconds: secs };
+    const o: Partial<Report> = { message: r?.text ?? null, pushed: b.pushed, head: b.head ?? t.head, turnCostUsd: cost, turnSeconds: secs, load: loadOf(u) };
     const tail = b.stderrTail.slice(-1000);
     if (b.kind === "lost") {
       // The process vanished without an exit file (host reboot), and the epoch is current, so this is not an agent restart
@@ -421,7 +456,7 @@ export class Scheduler {
     const total = Math.max(t.cost, r?.totalCostUsd ?? 0), cost = total - t.cost, head = pushed ?? t.head;
     this.db.run("UPDATE turns SET cost=?, result=? WHERE thread=? AND n=?", cost, r?.text ?? null, t.id, t.turns);
     this.db.setThread(t.id, { head, cost: total, last_message: r?.text ? r.text.slice(0, MESSAGE_MAX) : t.last_message });
-    return { message: r?.text ?? null, head, pushed: !!pushed, turnCostUsd: cost, turnSeconds: (this.now() - u.started) / 1000 };
+    return { message: r?.text ?? null, head, pushed: !!pushed, turnCostUsd: cost, turnSeconds: (this.now() - u.started) / 1000, load: loadOf(u) };
   }
   private finish(id: string, state: ThreadState, reason: string | null, o: Partial<Report> = {}, report = true) {
     // A message delivered to a turn that never read it is lost with the thread: say so, so the caller can send it again.
@@ -547,7 +582,7 @@ export class Scheduler {
     for (const t of this.db.all<ThreadRow>("SELECT * FROM threads WHERE state='running' AND host IN (SELECT name FROM hosts WHERE state='lost')")) {
       this.db.run("UPDATE turns SET ended=?, kind='lost' WHERE thread=? AND ended IS NULL", now, t.id);
       this.db.setThread(t.id, { epoch: t.epoch + 1 });   // a reconnecting agent now holds a stale epoch and is told to stop
-      this.finish(t.id, "lost", "host lost");
+      this.finish(t.id, "lost", "host lost", { load: loadOf(this.db.turn(t.id, t.turns)) });
     }
     for (const t of this.db.all<ThreadRow>(
       "SELECT * FROM threads WHERE state='running' AND IFNULL(reason,'')<>'host-asleep' AND host IN (SELECT name FROM hosts WHERE state='asleep')")) {
@@ -608,11 +643,13 @@ export class Scheduler {
 
   // A reason string when thread t cannot start on host s now, else how well it would run there and the memory it would leave.
   // back: memory counted as free on top of what the host has now (what its running turns would give back).
-  private fit(t: Pick<ThreadRow, "repo" | "requires" | "runner" | "billing" | "account" | "caller">, est: Est, s: Slot, back = 0): Fit | string {
+  private fit(t: Pick<ThreadRow, "repo" | "requires" | "runner" | "billing" | "account" | "caller" | "max_per_host" | "max_load">, est: Est, s: Slot, back = 0): Fit | string {
     const h = s.row, hb = s.hb, p = hb.probe, f = this.cfg.floors;
     if (h.state !== "ok") return h.reason ? `${h.state}: ${h.reason}` : h.state;
     if (s.drain) return "draining";
+    if (s.off) return s.off;
     if (s.reserve !== null && t.caller !== s.reserve) return `reserved for ${s.reserve}`;
+    if (t.max_per_host != null && (s.callers.get(t.caller) ?? 0) >= t.max_per_host) return `caller limit ${t.max_per_host}/host`;
     const repo = this.repo(t.repo), need: string[] = [...JSON.parse(t.requires), ...(repo?.requires ?? [])];   // no repo: launch fails the thread
     const labels = [h.name, ...(hb.labels ?? this.hostCfg(h.name)?.labels ?? [])];   // a host's name is a label, so requires can pin a host
     // A thread runs only on a host whose runner is ready: a pi thread needs pi, everything else needs the claude login.
@@ -627,6 +664,8 @@ export class Scheduler {
     const doc = repo?.doctor ? s.doctors.get(t.repo) : undefined;
     if (repo?.doctor && !doc) return "doctor not run yet";
     if (doc && !doc.ok) return `doctor failed: ${doc.output.trim().split("\n").pop()!.slice(0, 160)}`;
+    // Checked whatever back is, so a thread waiting only for a quieter host holds none.
+    if (t.max_load != null && (p.load1 ?? 0) > t.max_load) return `load ${+(p.load1 ?? 0).toFixed(1)} > ${t.max_load}`;
     if (p.diskFreePct < f.diskFreePct) return `disk ${p.diskFreePct}% free, floor ${f.diskFreePct}%`;   // before full: it won't clear
     if (s.max !== null && s.run >= s.max) return `full ${s.run}/${s.max}`;
     // Memory promised to running turns and not used yet (their estimate less their peak so far) is not free, whatever
@@ -675,28 +714,31 @@ export class Scheduler {
   // host takes only a thread that fits now and whose estimate the holder can spare, so the holder still fits once the
   // running turns end.
   plan(base?: Map<string, Slot>): { followUps: Placed[]; queued: Placed[] } {
-    const est = this.estimates(), slots = [...(base ?? this.snapshot(est)).values()].map((s) => ({ ...s })), now = this.now();
+    const est = this.estimates(), slots = [...(base ?? this.snapshot(est)).values()].map((s) => ({ ...s, callers: new Map(s.callers) })), now = this.now();
     let hold: Hold | null = null;
     const step = (t: ThreadRow, only?: string | null): Placed => {
       const e = est(t), why: Record<string, string> = {};
+      const capped = t.max_running != null && slots.reduce((n, s) => n + (s.callers.get(t.caller) ?? 0), 0) >= t.max_running;
       let best: (Fit & { s: Slot }) | null = null;
       for (const s of slots) {
         if (only !== undefined && s.row.name !== only) continue;
+        if (capped) { why[s.row.name] = capAll(t.max_running!); continue; }
         const f = this.fit(t, e, s);
         if (typeof f === "string" || (s.row.name === hold?.host && e.mb > hold.spare)) { why[s.row.name] = typeof f === "string" ? f : `held for ${hold!.thread}`; continue; }
         const near = best && Math.abs(f.score - best.score) <= 0.05 * Math.max(f.score, best.score);
         if (!best || (near ? f.freeMb > best.freeMb : f.score > best.score)) best = { ...f, s };
       }
       const s = best?.s ?? null;
-      if (s) Object.assign(s, { run: s.run + 1, reserved: s.reserved + e.mb, cpu: s.cpu + e.cpu, last: now });
+      if (s) { Object.assign(s, { run: s.run + 1, reserved: s.reserved + e.mb, cpu: s.cpu + e.cpu, last: now }); s.callers.set(t.caller, (s.callers.get(t.caller) ?? 0) + 1); }
       if (s && s.row.name === hold?.host) hold.spare -= e.mb;
       return { t, est: e, host: s, why, holds: null };
     };
     // A follow-up must run where its worktree is, but it waits there for room like a new thread would.
     const followUps = this.db.all<ThreadRow>(
       "SELECT t.* FROM sends s JOIN threads t ON t.id=s.thread WHERE t.state='idle' GROUP BY s.thread ORDER BY MIN(s.id)").map((t) => step(t, t.host));
-    // The first queued thread that fits nowhere holds a host (see holdFor), from the next thread on.
-    const queued = this.queued().map((t) => { const p = step(t); if (!p.host && !hold) p.holds = (hold = this.holdFor(t, p.est, slots))?.host ?? null; return p; });
+    // The first queued thread that fits nowhere holds a host (see holdFor), from the next thread on; one at its caller's
+    // limit waits for its caller's turns, not for room, so it holds none.
+    const queued = this.queued().map((t) => { const p = step(t); if (!p.host && !hold && Object.values(p.why)[0] !== capAll(t.max_running ?? 0)) p.holds = (hold = this.holdFor(t, p.est, slots))?.host ?? null; return p; });
     return { followUps, queued };
   }
 
@@ -790,7 +832,7 @@ export class Scheduler {
   // Per host, why a new thread of this repo could not start there now, null when it could: the host as it is, before
   // the queue's planned starts are counted.
   eligibility(repo: string, base = this.snapshot()): Record<string, string | null> {
-    const t = { repo, caller: "", requires: "[]", size: null, runner: "claude" as const, billing: null, account: null }, est = this.estimate(t);
+    const t = { repo, caller: "", requires: "[]", size: null, runner: "claude" as const, billing: null, account: null, max_per_host: null, max_load: null }, est = this.estimate(t);
     return Object.fromEntries([...base.values()].map((s) => { const f = this.fit(t, est, s); return [s.row.name, typeof f === "string" ? f : null]; }));
   }
 

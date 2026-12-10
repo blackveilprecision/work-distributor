@@ -11,6 +11,9 @@ export const TOOLS = [
   tool("wd_submit", "Queue a thread on some host: a Claude Code session, or a pi session when runner is \"pi\" (models like \"deepseek/deepseek-flash\" or \"anthropic/claude-sonnet-5-5:high\"). effort: low to max (claude --effort, pi --thinking; default the host's settings). billing: session (default, the stored subscription login) or api (the host's envFile keys). Returns {id, position} at once; the report arrives on its own when it ends.", {
     repo: str, prompt: str, ref: str, model: str, effort: { enum: [...EFFORTS] }, branch: str, tag: str, requires: { type: "array", items: str },
     runner: { enum: ["claude", "pi"] }, billing: { enum: ["api", "session"] }, size: { enum: ["small", "heavy"] }, priority: { type: "boolean" }, ttlHours: { type: "number" },
+    maxPerHost: { type: "integer", description: "start only while this caller has fewer running turns on the host" },
+    maxRunning: { type: "integer", description: "start only while this caller has fewer running turns in all" },
+    maxLoad: { type: "number", description: "start only on a host whose 1-minute load average is at most this" },
   }, ["repo", "prompt"]),
   tool("wd_send", "Send a message to a thread. A running turn gets it after its current tool call (state delivered); otherwise it queues a follow-up turn that starts when the current turn ends (state queued). now: stop the running turn (and its background work) and start this follow-up at once, in the same session.", { thread: str, text: str, now: { type: "boolean" } }, ["thread", "text"]),
   tool("wd_cancel", "Cancel a thread.", { thread: str }, ["thread"]),

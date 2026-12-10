@@ -26,6 +26,9 @@ export interface SubmitRequest {
   ttlHours?: number;         // worktree kept this long after the last turn, default 6
   tag?: string;              // caller's own label, echoed in every report
   branch?: string;           // default "wd/<thread id>"
+  maxPerHost?: number;       // start only while this caller has fewer running turns on the host (any of its threads)
+  maxRunning?: number;       // start only while this caller has fewer running turns in all
+  maxLoad?: number;          // start only on a host whose load1 is at most this
 }
 // listening: a report stream or webhook is there for the caller; false means reports wait until someone asks for them.
 export interface SubmitResponse { id: string; position: number; listening?: boolean }
@@ -38,8 +41,12 @@ export interface ThreadView {
   state: ThreadState; host: string | null; epoch: number; turns: number;
   head: string | null; costUsd: number; lastMessage: string | null; reason: string | null;
   createdAt: number; updatedAt: number;
+  load?: Load | null;          // GET /threads/:id: the host's load over the latest turn
   messages?: { turn: number; text: string }[];   // ?full=1: every turn's whole result text, oldest first
 }
+
+// The host's 1-minute load average over a turn, from the heartbeats that arrived while it ran; null: none arrived.
+export interface Load { min: number; mean: number; max: number }
 
 export type ReportKind = "turn" | "final";
 export interface Report {
@@ -49,9 +56,14 @@ export interface Report {
   truncated: boolean;          // message was cut: GET /threads/:id?full=1 (wd status <id> --full) has every turn's whole text
   branch: string; head: string | null; pushed: boolean;
   turnCostUsd: number; turnSeconds: number;
+  load?: Load | null;          // the host's load during the turn (absent on reports without a turn, and from older coordinators)
   reason: string | null;       // for failures: launch stderr tail, "oom", "host lost", "stalled", "cap: ..."; a turn report also names paths the end-of-turn commit left out
   createdAt: number;
 }
+
+// A host's daily off-window, "HH:MM-HH:MM" in an IANA zone: inside it the host starts no turn, and within marginMin
+// before it none either, so a turn is not cut off when the host powers down.
+export interface Schedule { off: string; tz: string; marginMin: number }
 
 export interface HostView {
   name: string; os: "linux" | "darwin"; state: HostState; reason: string | null; labels: string[];
@@ -66,6 +78,7 @@ export interface HostView {
   running: number; maxThreads: number | null;   // null: no cap, memory and CPU decide
   draining: boolean;           // starts nothing new until undrained (wd host drain)
   reservedFor: string | null;  // starts only this caller's threads (wd host reserve)
+  schedule: Schedule | null;   // daily off-window (wd host schedule)
   agentVersion: string | null; claudeVersion: string | null; loginExpiresAt: number | null; lastSeenAt: number | null;
   loginError: string | null;   // the host's own claude login check fails; threads on account tokens still run there
   piVersion: string | null; piOk: boolean; piError: string | null;   // the pi runner's readiness (nulls before 0.4.8)
