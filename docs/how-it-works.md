@@ -142,6 +142,8 @@ Reports stay until acknowledged. `GET /queue` lists in `silentCallers` (`wd queu
 ## Cleanup
 - **Release:** `release`, an expired TTL, or a final thread 24 h old makes the agent remove the worktree and its tmp dir. The branch on origin stays. A `release` writes no report: the caller asked for it. A TTL expiry does write a `final` one.
 - **Orphan sweep:** at start and every 6 h, each agent asks the coordinator which threads are still live. It then removes worktrees and turn dirs that belong to no live thread, are more than 24 h old and have no running process. If the coordinator can't be reached, the sweep does nothing.
+- **Agent worktrees:** Claude Code puts the worktrees of isolated agents and workflow steps in `.claude/worktrees/` of the main checkout, which for a thread is the shared mirror (`~/.wd/repos/<repo>.git/.claude/worktrees/`), so a release never sees them and nothing records which thread made one. The sweep removes each one untouched for 24 h (the folder, and its git index and HEAD log) with no process working in it (on macOS, where `ps` shows no working directory, only while no turn runs on the host), after committing its leftovers to its branch, which stays in the mirror. Other files there go after 24 h too.
+- **Elsewhere:** the headless note tells the session to keep scratch files, extra checkouts and build output in the worktree or `$TMPDIR`. wd removes nothing outside the worktree, the turn dirs and the agent worktrees, so files a session or a repo's own tooling writes elsewhere (`~/.cache/...`) stay.
 
 ## Host checks
 Every heartbeat (15 s) carries the agent's probe:

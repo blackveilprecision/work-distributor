@@ -111,16 +111,19 @@ async function stageLeftovers(cfg: AgentConfig, wt: string): Promise<string[]> {
   await git(cfg, wt, ["add", "-A", "--", ".", ...skipped.map((x) => `:(exclude,literal)${x}`)]);
   return skipped;
 }
+// Commits what the worker left uncommitted, as stageLeftovers picks it. Returns the paths left out.
+export async function commitLeftovers(cfg: AgentConfig, wt: string, message: string): Promise<string[]> {
+  if (!(await git(cfg, wt, ["status", "--porcelain"])).out) return [];
+  const skipped = await stageLeftovers(cfg, wt);
+  await git(cfg, wt, [...(await ident(cfg, wt)), "commit", "-q", "--no-verify", "-m", message]);
+  return skipped;
+}
 // Pushes only when the branch is ahead of where it started. At the end of a turn leftovers are committed first; during
 // a turn nothing is committed, because the worker is using git at that moment.
 export async function pushWork(cfg: AgentConfig, thread: string, branch: string, commit: boolean): Promise<Pushed> {
   const wt = wtPath(cfg, thread);
   if (!existsSync(wt)) return { head: null, pushed: false, pushError: "worktree missing" };
-  let skipped: string[] = [];
-  if (commit && (await git(cfg, wt, ["status", "--porcelain"])).out) {
-    skipped = await stageLeftovers(cfg, wt);
-    await git(cfg, wt, [...(await ident(cfg, wt)), "commit", "-q", "--no-verify", "-m", "wd: uncommitted work at end of turn"]);
-  }
+  const skipped = commit ? await commitLeftovers(cfg, wt, "wd: uncommitted work at end of turn") : [];
   const head = (await git(cfg, wt, ["rev-parse", "HEAD"])).out || null;
   const base = existsSync(wt + ".base") ? readFileSync(wt + ".base", "utf8").trim() : "";
   const ahead = Number((await git(cfg, wt, ["rev-list", "--count", `${base}..HEAD`])).out || 0);

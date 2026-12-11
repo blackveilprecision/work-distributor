@@ -614,6 +614,40 @@ describe("orphan sweep", () => {
     await h.call("/stop", { thread: "t1", epoch: 1 });
   });
 
+  test("removes agent worktrees Claude Code left in the mirror a day ago, keeping their work on their branch", async () => {
+    await h.call("/start", h.turn({ prompt: "COMMIT" }));
+    await endOf();
+    await until(() => h.agent.ctx.active.size === 0, 5000);
+    const mirror = join(h.cfg.dataDir, "repos/acme__app.git"), dir = join(mirror, ".claude/worktrees");
+    const add = (n: string) => { sh(mirror, "git", "worktree", "add", "-q", "-b", `worktree-${n}`, join(dir, n), "main"); return join(dir, n); };
+    const stale = add("wf_1-1"), young = add("wf_2-1");
+    writeFileSync(join(stale, "edit.txt"), "agent work\n");
+    mkdirSync(join(stale, "target"));
+    writeFileSync(join(stale, "target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+    writeFileSync(join(stale, "target/big.o"), "build output\n");
+    writeFileSync(join(dir, "scratch.log"), "x\n");
+    for (const p of [stale, join(mirror, "worktrees/wf_1-1/index"), join(mirror, "worktrees/wf_1-1/logs/HEAD"), join(dir, "scratch.log")]) age(p);
+    h.coord.live = ["t1"];
+
+    const t2 = h.turn({ thread: "t2", branch: "wd/t2", prompt: "SLEEP:60" });
+    await h.call("/start", t2);
+    await until(() => [...h.agent.ctx.active.values()].find((a) => a.running), 5000);
+    // Stray files go. Linux sees no process working in the worktree; on macOS the running turn could be, so it stays.
+    const first = await sweepOrphans(h.agent.ctx);
+    expect(first).toContain(`agent worktree ${join(dir, "scratch.log")}`);
+    expect(first.includes(`agent worktree ${stale}`)).toBe(existsSync("/proc"));
+    await h.call("/stop", { thread: "t2", epoch: 1 });
+    await until(() => h.agent.ctx.active.size === 0, 10_000);
+
+    h.coord.live = ["t1", "t2"];
+    await sweepOrphans(h.agent.ctx);
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(young)).toBe(true);
+    expect(sh(mirror, "git", "worktree", "list")).not.toContain("wf_1-1");
+    expect(sh(mirror, "git", "show", "worktree-wf_1-1:edit.txt")).toBe("agent work");
+    expect(sh(mirror, "git", "ls-tree", "-r", "--name-only", "worktree-wf_1-1")).not.toContain("target/");
+  });
+
   test("it runs when the agent starts", async () => {
     await h.call("/start", h.turn({ prompt: "COMMIT" }));
     await endOf();

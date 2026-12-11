@@ -2,13 +2,13 @@
 // lost with its host, an agent that crashed mid-turn). The coordinator's list is the only authority: without it, nothing
 // is removed. A thread with a turn that may still run is never touched, and neither is anything younger than a day, which
 // also covers a start the coordinator has claimed but this agent has not been told about yet.
-import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { AgentThreads } from "../shared/types";
 import { get } from "./config";
 import { readMeta, status } from "./launch";
 import type { Ctx } from "./tail";
-import { git, releaseWorktree } from "./workspace";
+import { commitLeftovers, git, releaseWorktree } from "./workspace";
 
 export const SWEEP_EVERY_MS = 6 * 3600_000;
 const OLD_MS = 24 * 3600_000;
@@ -26,6 +26,42 @@ async function busy(ctx: Ctx, thread: string): Promise<boolean> {
     try { if ((await status(readMeta(dir))).running) return true; } catch { return true; }
   }
   return false;
+}
+
+// True when a process works in dir. Without /proc (macOS, where ps shows no working directory) any running turn counts.
+function inUse(ctx: Ctx, dir: string, proc = "/proc"): boolean {
+  if (!existsSync(proc)) return ctx.active.size > 0 || ctx.preparing.size > 0;
+  const dirs = [dir];
+  try { const real = realpathSync(dir); if (real !== dir) dirs.push(real); } catch {}
+  for (const d of readdirSync(proc)) {
+    if (!/^\d+$/.test(d)) continue;
+    try { const cwd = readlinkSync(`${proc}/${d}/cwd`); if (dirs.some((w) => cwd === w || cwd.startsWith(w + "/"))) return true; } catch {}
+  }
+  return false;
+}
+
+// Claude Code puts the worktrees of isolated agents and workflow steps in .claude/worktrees of the main checkout, which
+// for a thread's worktree is the shared mirror, so a thread's release never sees them, and nothing records which thread
+// made one (they held 20 GB of build output on one host). One untouched for a day with no process in it outlives the
+// turn that made it: its leftovers are committed to its branch, which stays in the mirror, and it is removed. Anything
+// else a session left there goes after a day too.
+async function sweepAgentWorktrees(ctx: Ctx, mirror: string, did: (what: string) => void) {
+  const dir = join(mirror, ".claude", "worktrees");
+  for (const n of ls(dir)) {
+    const p = join(dir, n);
+    const link = existsSync(join(p, ".git")) ? readFileSync(join(p, ".git"), "utf8").match(/^gitdir: (.+)$/m)?.[1] : undefined;
+    const admin = link ? resolve(p, link.trim()) : null;
+    if (![p, ...(admin ? [join(admin, "index"), join(admin, "logs", "HEAD")] : [])].filter((f) => existsSync(f)).every(old)) continue;
+    if (admin) {
+      if (inUse(ctx, p)) continue;
+      await commitLeftovers(ctx.cfg, p, "wd: uncommitted work in an agent worktree");
+      if ((await git(ctx.cfg, p, ["status", "--porcelain", "--untracked-files=no"])).out) continue;   // the commit failed: keep it
+      if (!(await git(ctx.cfg, p, ["symbolic-ref", "-q", "HEAD"])).ok) await git(ctx.cfg, p, ["branch", "-f", `wd-swept/${n}`]);
+      await git(ctx.cfg, mirror, ["worktree", "remove", "--force", p]);
+    }
+    rmSync(p, { recursive: true, force: true });
+    did(`agent worktree ${p}`);
+  }
 }
 
 // Returns what it removed, one line each (also logged).
@@ -55,6 +91,9 @@ export async function sweepOrphans(ctx: Ctx): Promise<string[]> {
   }
   // A worktree being added would look half-made to prune, so it waits for the next sweep.
   const repos = join(cfg.dataDir, "repos");
-  if (!ctx.preparing.size) for (const n of ls(repos).filter((n) => n.endsWith(".git"))) await git(cfg, join(repos, n), ["worktree", "prune"]);
+  if (!ctx.preparing.size) for (const n of ls(repos).filter((n) => n.endsWith(".git"))) {
+    await sweepAgentWorktrees(ctx, join(repos, n), did);
+    await git(cfg, join(repos, n), ["worktree", "prune"]);
+  }
   return removed;
 }
