@@ -64,7 +64,7 @@ export function queueText(q: QueueView): string {
   for (const c of q.silentCallers ?? []) out.push(`  ${c.caller}  ${c.unacked} unacked, oldest ${ago(Date.now() - c.oldestUnackedReportSec * 1000)}  ${c.listening ? "listening" : "nothing listening"}`);
   out.push("hosts");
   for (const h of q.hosts) {
-    out.push(`  ${[h.name, h.state, runs(h), cpu(h), mem(h), `disk=${h.diskFreePct}% free`, h.reason ?? ""].join("  ").trimEnd()}`);
+    out.push(`  ${[h.name, h.state, runs(h), cpu(h), mem(h), disk(h), h.reason ?? ""].join("  ").trimEnd()}`);
     for (const t of h.threads) {
       out.push(`    ${[t.id, t.repo, t.tag ?? "-", t.caller, `turn ${t.turn}`, ago(t.startedAt), `cpu=${t.cpu}`, `mem=${t.memPeakMb}MB`, t.paused ? "paused" : ""].filter(Boolean).join("  ")}`);
       if (t.activity) out.push(`      ${t.activity.at ? `${ago(t.activity.at)} ago` : "earlier"}: ${t.activity.text}`);
@@ -78,6 +78,7 @@ const runs = (h: HostView) => `${h.running}${h.maxThreads === null ? "" : `/${h.
 // CPU pressure, and the agent's single-core benchmark. Pressure itself is in `wd hosts --json`.
 const cpu = (h: HostView) => `requested=${h.cpuRequested}/${h.cores}${h.cpuBusyPct !== null ? ` cpu=${h.cpuBusyPct}%` : ""} load=${h.load1.toFixed(1)}${h.paused ? ` paused=${h.paused}` : ""}${h.cpuScore ? ` speed=${h.cpuScore}` : ""}`;
 const offText = (h: HostView) => `off=${h.schedule!.off} ${h.schedule!.tz} margin=${h.schedule!.marginMin}m`;
+const disk = (h: HostView) => h.diskFreeGb == null ? `disk=${h.diskFreePct}% free` : `disk=${h.diskFreeGb} GB (${h.diskFreePct}% free)`;
 const mem = (h: HostView) => `mem=${h.memTotalMb - h.memAvailMb}/${h.memTotalMb}MB`;
 
 // The hook must never block the user's prompt: any failure prints nothing and exits 0.
@@ -230,7 +231,7 @@ const hosts = defineCommand({
     const all = (await call(cfgOf(args), "GET", `/hosts${args.repo ? qs({ repo: args.repo }) : ""}`)) as HostView[];
     if (args.json) return json(all);
     for (const h of all)
-      console.log([h.name, h.state, h.draining ? "draining" : "", h.reservedFor ? `reserved=${h.reservedFor}` : "", h.schedule ? offText(h) : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), `disk=${h.diskFreePct}% free`, h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
+      console.log([h.name, h.state, h.draining ? "draining" : "", h.reservedFor ? `reserved=${h.reservedFor}` : "", h.schedule ? offText(h) : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), disk(h), h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
         h.reason ?? "", h.loginError && !h.reason?.includes(h.loginError) ? `login: ${h.loginError}` : "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
   },

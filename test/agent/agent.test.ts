@@ -537,6 +537,8 @@ describe("release, doctor, probe", () => {
     expect(p.loginExpiresAt).toBeGreaterThan(Date.now());
     expect(p.memAvailMb).toBeGreaterThan(0);
     expect(p.diskFreePct).toBeGreaterThan(0);
+    expect(p.diskFreeBytes).toBeGreaterThan(0);
+    expect(p.diskTotalBytes).toBeGreaterThan(p.diskFreeBytes);
     expect(p.problems).toEqual([]);
     h.cfg.diskMinPct = 101;   // forced: no disk has more than 100% free
     try { expect((await h.call("/probe")).body.problems).toEqual([expect.stringMatching(/^disk almost full \([\d.]+% free\)$/)]); }
