@@ -130,24 +130,12 @@ describe("placement", () => {
     expect(offWhy({ off: "21:00-07:00", tz: "Europe/Berlin", marginMin: 0 }, at("19:30"))).toBe("off 21:00-07:00");   // 21:30 in Berlin (CEST)
   });
 
-  test("caller limits count the caller's running turns, whichever thread set the limit, and hold no host", async () => {
+  test("the removed per-caller limits are accepted and ignored", async () => {
     const h = harness();
-    await ready(h, ["a", "b"], { memAvailMb: 30000, cores: 16 });
-    const plain = submit(h);
+    await ready(h, ["a"], { memAvailMb: 30000, cores: 16 });
+    const ids = [submit(h, { maxPerHost: 1, maxRunning: 1 }), submit(h, { maxPerHost: 0 })];
     await agrees(h);
-    const perHost = [submit(h, { maxPerHost: 1 }), submit(h, { maxPerHost: 1 })];
-    await agrees(h);
-    expect(perHost.map((id) => state(h, id))).toEqual(["running", "queued"]);
-    expect(h.sched.queue([]).queued[0]).toMatchObject({ waiting: "a: caller limit 1/host; b: caller limit 1/host", holds: null });
-    const total = submit(h, { maxRunning: 2 }), other = submit(h, { caller: "orch:y", maxRunning: 1 });
-    await agrees(h);
-    expect([state(h, total), state(h, other)]).toEqual(["queued", "running"]);
-    const e = h.sched.queue([]).queued.find((q) => q.id === total)!;
-    expect(e).toMatchObject({ waiting: "a: caller limit 2 running; b: caller limit 2 running", holds: null });
-    await h.sched.cancel(plain);
-    await agrees(h);
-    expect(state(h, total)).toBe("queued");   // still two: one per host
-    expect(() => submit(h, { maxPerHost: 0 })).toThrow("maxPerHost is a whole number, 1 or more");
+    expect(ids.map((id) => state(h, id))).toEqual(["running", "running"]);
   });
 
   test("--max-load waits for a host whose load is at most the limit, without holding it", async () => {
