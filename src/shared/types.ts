@@ -67,6 +67,7 @@ export interface Schedule { off: string; tz: string; marginMin: number }
 export interface HostView {
   name: string; os: "linux" | "darwin"; state: HostState; reason: string | null; labels: string[];
   cores: number; memTotalMb: number; memAvailMb: number; diskFreePct: number;
+  diskFreeGb: number | null;   // null before the agent reports bytes (0.4.76)
   load1: number;               // 1-minute load average: every process on the host, wd's or not
   loadLimit: number;           // load1 above this stops new starts here (cores x floors.loadPerCore) when the host reports no cpuPressure
   cpuBusyPct: number | null;   // % of the cores' time busy over the last heartbeat
@@ -142,6 +143,7 @@ export interface DoctorResult { ok: boolean; output: string }   // output tail, 
 export interface Probe {
   os: "linux" | "darwin"; cores: number; memTotalMb: number; memAvailMb: number;
   diskFreePct: number;
+  diskFreeBytes?: number; diskTotalBytes?: number;   // absent before 0.4.76; the disk floor is a size, so it needs them
   load1?: number; cpuScore?: number;   // absent from agents before 0.4.0
   cpuBusyPct?: number;   // % of the cores' time busy over the last heartbeat; absent before 0.4.45 and on an agent's first probe
   cpuPressure?: { avg10: number; avg60: number };   // Linux only (/proc/pressure/cpu "some"); absent before 0.4.36

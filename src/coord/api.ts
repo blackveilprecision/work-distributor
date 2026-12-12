@@ -20,12 +20,12 @@ export function hostViews(s: Scheduler, repo?: string): HostView[] {
     const doctorPending = Object.entries(s.repos()).filter(([id, r]) => r.doctor && !s.db.get("SELECT 1 FROM doctor WHERE host=? AND repo=?", name, id)).map(([id]) => id).sort();
     if (!slot) {
       return { name, os: "linux", state: "lost" as HostState, reason: "never seen", labels: c.labels ?? [], cores: 0, memTotalMb: 0, memAvailMb: 0,
-        diskFreePct: 0, load1: 0, loadLimit: 0, cpuBusyPct: null, cpuPressure: null, paused: 0, cpuRequested: 0, cpuScore: null, running: 0, maxThreads: c.maxThreads ?? null, draining: !!s.db.meta(`drain:${name}`), reservedFor: s.db.meta(`reserve:${name}`) ?? null, schedule: s.schedule(name), agentVersion: null, claudeVersion: null, loginExpiresAt: null, loginError: null,
+        diskFreePct: 0, diskFreeGb: null, load1: 0, loadLimit: 0, cpuBusyPct: null, cpuPressure: null, paused: 0, cpuRequested: 0, cpuScore: null, running: 0, maxThreads: c.maxThreads ?? null, draining: !!s.db.meta(`drain:${name}`), reservedFor: s.db.meta(`reserve:${name}`) ?? null, schedule: s.schedule(name), agentVersion: null, claudeVersion: null, loginExpiresAt: null, loginError: null,
         piVersion: null, piOk: false, piError: null, accounts: [], lastSeenAt: null, doctorFailed, doctorPending, ...why };
     }
     const { row, hb } = slot, p = hb.probe;
     return { name, os: p.os, state: row.state as HostState, reason: row.reason, labels: hb.labels ?? c.labels ?? [], cores: p.cores,
-      memTotalMb: p.memTotalMb, memAvailMb: p.memAvailMb, diskFreePct: p.diskFreePct, load1: p.load1 ?? 0, loadLimit: +(p.cores * s.cfg.floors.loadPerCore).toFixed(1), cpuBusyPct: p.cpuBusyPct ?? null, cpuPressure: p.cpuPressure ?? null, paused: slot.paused, cpuRequested: slot.cpu, cpuScore: p.cpuScore ?? null,
+      memTotalMb: p.memTotalMb, memAvailMb: p.memAvailMb, diskFreePct: p.diskFreePct, diskFreeGb: p.diskFreeBytes == null ? null : +(p.diskFreeBytes / 1e9).toFixed(1), load1: p.load1 ?? 0, loadLimit: +(p.cores * s.cfg.floors.loadPerCore).toFixed(1), cpuBusyPct: p.cpuBusyPct ?? null, cpuPressure: p.cpuPressure ?? null, paused: slot.paused, cpuRequested: slot.cpu, cpuScore: p.cpuScore ?? null,
       running: slot.run, maxThreads: slot.max, draining: slot.drain, reservedFor: slot.reserve, schedule: s.schedule(name),
       agentVersion: hb.agentVersion ?? null, claudeVersion: p.claudeVersion, loginExpiresAt: p.loginExpiresAt, loginError: p.loginOk ? null : p.loginError,
       piVersion: p.piVersion ?? null, piOk: p.piOk ?? false, piError: p.piError ?? null, accounts: hb.accounts ?? [], lastSeenAt: row.seen, doctorFailed, doctorPending, ...why };

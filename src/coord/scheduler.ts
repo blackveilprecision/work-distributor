@@ -662,7 +662,14 @@ export class Scheduler {
     if (doc && !doc.ok) return `doctor failed: ${doc.output.trim().split("\n").pop()!.slice(0, 160)}`;
     // Checked whatever back is, so a thread waiting only for a quieter host holds none.
     if (t.max_load != null && (p.load1 ?? 0) > t.max_load) return `load ${+(p.load1 ?? 0).toFixed(1)} > ${t.max_load}`;
-    if (p.diskFreePct < f.diskFreePct) return `disk ${p.diskFreePct}% free, floor ${f.diskFreePct}%`;   // before full: it won't clear
+    // The floor is the larger of a fixed size and a share of the disk, so a big disk keeps no more than it needs.
+    // shortcut: an agent before 0.4.76 reports no bytes, so it is held to the percentage alone; agents update themselves, drop this then.
+    if (p.diskFreeBytes == null || !p.diskTotalBytes) {
+      if (p.diskFreePct < f.diskFreePct) return `disk ${p.diskFreePct}% free, floor ${f.diskFreePct}%`;
+    } else {
+      const floorGb = Math.max(f.diskFreeGb, p.diskTotalBytes / 1e9 * f.diskFreePct / 100), freeGb = p.diskFreeBytes / 1e9;
+      if (freeGb < floorGb) return `disk ${+freeGb.toFixed(1)} GB free, floor ${+floorGb.toFixed(1)} GB`;   // before full: it won't clear
+    }
     if (s.max !== null && s.run >= s.max) return `full ${s.run}/${s.max}`;
     // Memory promised to running turns and not used yet (their estimate less their peak so far) is not free, whatever
     // the last probe says: a build that peaks twenty minutes in must not find its memory handed to another thread.

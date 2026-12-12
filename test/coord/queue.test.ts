@@ -40,15 +40,32 @@ describe("GET /queue", () => {
     h.agent.doctorOk.set("b|o/app", false);
     await ready(h, ["a"], { memAvailMb: 3000 });
     await ready(h, ["b"]);
-    await ready(h, ["c"], { diskFreePct: 5 });
+    await ready(h, ["c"], { diskFreeGb: 5 });
     h.sched.onHeartbeat(hb("a", { memAvailMb: 3000 }));
     const id = submit(h);
     const gpu = submit(h, { requires: ["gpu"] });
     const q = queue(h);
-    expect(q.queued.find((t) => t.id === id)!.waiting).toBe("a: memory 3000 MB free, needs 2048+2048; b: doctor failed: missing tool; c: disk 5% free, floor 15%");
+    expect(q.queued.find((t) => t.id === id)!.waiting).toBe("a: memory 3000 MB free, needs 2048+2048; b: doctor failed: missing tool; c: disk 5 GB free, floor 25 GB");
     expect(q.queued.find((t) => t.id === gpu)!.waiting).toMatch(/^a: lacks label gpu; b: lacks label gpu; c: lacks label gpu$/);
     h.sched.onHeartbeat(hb("a", { memAvailMb: 9000 }));
     expect(queue(h).queued.find((t) => t.id === id)!.waiting).toBeNull();
+  });
+
+  test("the disk floor is the larger of floors.diskFreeGb and floors.diskFreePct of the disk", async () => {
+    const h = harness();
+    const why = () => { const id = submit(h); return queue(h).queued.find((t) => t.id === id)!.waiting; };
+    await ready(h, ["a"], { diskFreeGb: 24 });   // 500 GB disk: 5% is 25 GB
+    expect(why()).toBe("a: disk 24 GB free, floor 25 GB");
+    h.sched.onHeartbeat(hb("a", { diskFreeGb: 26 }));
+    expect(why()).toBeNull();
+    const small = { ...hb("a", { diskFreeGb: 19 }) };   // 100 GB disk: 5% is 5 GB, the fixed 20 GB wins
+    small.probe = { ...small.probe, diskTotalBytes: 100e9, diskFreePct: 19 };
+    h.sched.onHeartbeat(small);
+    expect(why()).toBe("a: disk 19 GB free, floor 20 GB");
+    h.sched.onHeartbeat(hb("a", { diskFreePct: 4 }));   // an agent that reports only the percentage
+    expect(why()).toBe("a: disk 4% free, floor 5%");
+    h.sched.onHeartbeat(hb("a", { diskFreePct: 6 }));
+    expect(why()).toBeNull();
   });
 
   test("a usage-limit hold and an empty fleet are the reason", async () => {
@@ -98,7 +115,7 @@ describe("GET /queue", () => {
     const text = queueText(body);
     expect(text).toContain(`queued (1)\n  ${q2}  o/app  -  orch:x`);
     expect(text).toContain("a: full 1/1");
-    expect(text).toMatch(new RegExp(`  a  ok  1/1  requested=1/8 load=0\\.0  mem=16768/32768MB  disk=50% free\\n    ${id}  o/app  T  orch:x  turn 1  `));
+    expect(text).toMatch(new RegExp(`  a  ok  1/1  requested=1/8 load=0\\.0  mem=16768/32768MB  disk=250 GB \\(50% free\\)\\n    ${id}  o/app  T  orch:x  turn 1  `));
   });
 
   test("what a click opens: each host's eligibility per repo, a follow-up's waiting text, a queued prompt, and idle threads", async () => {

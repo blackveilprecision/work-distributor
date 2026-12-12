@@ -177,12 +177,12 @@ describe("placement", () => {
 
   test("a thread queued over 15 min gets one report saying why", async () => {
     const h = harness();
-    await ready(h, ["a"], { diskFreePct: 10 });
+    await ready(h, ["a"], { diskFreeGb: 10 });
     const id = submit(h);
     await h.sched.tick();
     expect(h.reports.pending(null)).toHaveLength(0);
     h.advance(16 * 60_000);
-    h.sched.onHeartbeat(hb("a", { diskFreePct: 10 }));
+    h.sched.onHeartbeat(hb("a", { diskFreeGb: 10 }));
     await h.sched.tick();
     await h.sched.tick();
     const r = h.reports.pending(null);
@@ -204,11 +204,11 @@ describe("placement", () => {
     expect(h.sched.queue(hostViews(h.sched)).queued[0].waiting).toBe("a: full 1/1; b: lacks label a");
     expect(h.reports.pending(null).filter((r) => r.thread === id)).toHaveLength(0);
     // Once nothing can clear by itself (a now under the disk floor too), the report comes.
-    h.sched.onHeartbeat(hb("a", { maxThreads: 1, diskFreePct: 10 }));
+    h.sched.onHeartbeat(hb("a", { maxThreads: 1, diskFreeGb: 10 }));
     await h.sched.tick();
     const r = h.reports.pending(null).filter((x) => x.thread === id);
     expect(r).toHaveLength(1);
-    expect(r[0].reason).toMatch(/^queued 16 min: a: disk 10% free, floor 15%; b: lacks label a/);
+    expect(r[0].reason).toMatch(/^queued 16 min: a: disk 10 GB free, floor 25 GB; b: lacks label a/);
   });
 
   test("a thread no host has the label for gets the queue-wait report", async () => {

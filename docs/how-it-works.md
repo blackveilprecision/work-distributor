@@ -37,7 +37,7 @@ The scheduler ticks every `tickMs` (default 5 s). It considers queued threads wi
 - it has every label the thread `requires` (a host's own name counts as a label, so `requires: ["gpu-box"]` pins a thread to gpu-box);
 - the repo's `doctor` command passed on it. The coordinator asks the agent to run the doctor when the host first appears, again after 24 h, and after 10 min if it failed. The doctor runs with the same PATH as the turns (see Running a turn);
 - if it sets `maxThreads` (an optional cap; there is none by default), its running turns are fewer;
-- its free disk is at least `floors.diskFreePct` (default 15%);
+- its free disk is at least the larger of `floors.diskFreeGb` (default 20) GB and `floors.diskFreePct` (default 5) % of the disk (`disk 12.3 GB free, floor 20 GB`). An agent before 0.4.76 reports no sizes and is held to the percentage alone;
 - its available memory, minus reservations, covers the memory estimate plus `floors.memReserveMb` (default 2048);
 - its cores cover the thread's CPU request beside the requests of the turns there, paused ones included (see Estimate);
 - CPU (see Overload below): on a Linux host, no turn of its is paused, its CPU pressure over the last 10 s is under `floors.pressureStart` (default 40%) or its cores were under 90% busy over the last heartbeat, and a heartbeat has arrived since its last start. A host that reports no pressure (macOS) instead needs its 1-minute load average at most `floors.loadPerCore` (default 1.5) times its cores;
@@ -149,7 +149,7 @@ Reports stay until acknowledged. `GET /queue` lists in `silentCallers` (`wd queu
 
 ## Host checks
 Every heartbeat (15 s) carries the agent's probe:
-- OS, cores, total and available memory, free disk (below `diskMinPct`, default 5%, the host is refused);
+- OS, cores, total and available memory, free disk, in bytes and as a percentage (below `diskMinPct`, default 5%, the host is refused);
 - `claude --version`;
 - a headless login check (and pi's, when configured), cached for an hour; a failing one is rechecked after 2, 4, 8 … minutes, at most hourly. On a host with account tokens it runs with the first account's token, the credential its session-billed claude turns use, so such a host needs no login of its own; its error then starts `account <name>:`. A failing check refuses only a host without accounts; `wd hosts` shows it as `login: …` either way. A usage-limit answer counts as a working login (the usage-limit hold covers it), so a limited subscription is neither probed again soon nor refused for api-billed turns. Each is a real model call of up to 120 s, so a heartbeat waits for one at most 5 s and otherwise carries the last result while the check finishes in the background: a slow check under load must not silence the host, or the coordinator declares it lost. `GET /probe` (doctor, install) waits for the real result;
 - on Linux, lingering and cgroup v2.
@@ -201,7 +201,7 @@ Hosts and repos can be listed in `coord.json` or registered through the caller A
 | `callerToken` | required | token for submitters |
 | `hosts.<name>` | | `{url, token, labels?, maxThreads?}`; labels and `maxThreads` normally come from the agent. Optional: hosts can be registered through the API |
 | `repos.<owner/name>` | | `{url, defaultRef, doctor?, requires?}`. Optional: repos can be registered through the API |
-| `floors` | `{diskFreePct: 15, memReserveMb: 2048, loadPerCore: 1.5, pressureStart: 40, pressurePause: 80, pacingSec: 60}` | placement floors and overload control |
+| `floors` | `{diskFreeGb: 20, diskFreePct: 5, memReserveMb: 2048, loadPerCore: 1.5, pressureStart: 40, pressurePause: 80, pacingSec: 60}` | placement floors and overload control |
 | `tickMs`, `lostAfterSec`, `asleepLostSec`, `stallMin`, `runtimeMaxSec` | 5000, 120, 21600, 20, 14400 | timings |
 
 **Agent:** `~/.config/wd/agent.json`, the path in `WD_AGENT_CONFIG`, or `wd agent --config <file>`.
