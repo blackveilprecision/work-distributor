@@ -41,7 +41,7 @@ export function ensureMirror(cfg: AgentConfig, repoId: string, url: string): Pro
   return exclusive(dir, async () => {
     if (!existsSync(dir)) {
       mkdirSync(join(cfg.dataDir, "repos"), { recursive: true });
-      const c = await git(cfg, cfg.dataDir, ["clone", "--mirror", url, dir], true);
+      const c = await git(cfg, cfg.dataDir, ["clone", "--mirror", url, dir], true, 900_000);   // 277 MB took 5 min over wifi
       if (!c.ok) throw new Error(`clone ${url} failed: ${c.err}`);
       // A mirror config would make every push a mirror push and every fetch overwrite the work branches; keep the
       // origin branches under refs/remotes/origin so the push lease has something to compare with.
@@ -81,7 +81,28 @@ export async function prepareWorktree(cfg: AgentConfig, s: StartTurn): Promise<s
   mkdirSync(dirname(ex), { recursive: true });
   const cur = existsSync(ex) ? readFileSync(ex, "utf8") : "";   // shared by every worktree of the mirror: add the line once
   if (!cur.split("\n").includes(".wd-tmp")) writeFileSync(ex, cur + (cur && !cur.endsWith("\n") ? "\n" : "") + ".wd-tmp\n");
+  await initSubmodules(cfg, wt);
   return wt;
+}
+
+// Each submodule is cloned with the host's mirror of its repo (named and fetched as a thread's repo is) as reference, so
+// a thread downloads only what the mirror lacks, and the agent, which has the credentials, does the download. A failure
+// is only logged: the worker can still init the submodule itself.
+async function initSubmodules(cfg: AgentConfig, wt: string) {
+  if (!existsSync(join(wt, ".gitmodules"))) return;
+  const urls = (await git(cfg, wt, ["config", "-f", ".gitmodules", "--get-regexp", "^submodule\\..*\\.url$"])).out;
+  for (const [, name, url] of urls.matchAll(/^submodule\.(.+)\.url (.+)$/gm)) {
+    // shortcut: a relative url (../x.git) is left to the worker; resolve it against the repo's url once a repo uses one.
+    if (url!.startsWith(".")) continue;
+    try {
+      const mirror = await ensureMirror(cfg, url!.replace(/\.git\/?$/, "").split(/[/:]/).slice(-2).join("/"), url!);
+      const path = (await git(cfg, wt, ["config", "-f", ".gitmodules", `submodule.${name}.path`])).out;
+      const u = await git(cfg, wt, ["submodule", "update", "--init", "--reference", mirror, "--", path], true, 900_000);
+      if (!u.ok) throw new Error(u.err);
+    } catch (e) {
+      console.error(`submodule ${name} of ${wt} left to the worker: ${(e as Error).message}`);
+    }
+  }
 }
 
 export interface Pushed { head: string | null; pushed: boolean; pushError: string | null; skipped?: string }

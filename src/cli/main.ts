@@ -132,8 +132,9 @@ const submit = defineCommand({
     priority: { type: "boolean", description: "Place before threads without it" },
     ttl: { type: "string", valueHint: "hours", description: "Keep the worktree this long after the last turn for follow-ups (default 6)" },
     tag: { type: "string", valueHint: "text", description: "Your own label, echoed in every report" },
-    "max-per-host": { type: "string", valueHint: "n", description: "Start only while this caller has fewer than n running turns on the host (counting all its threads)" },
-    "max-running": { type: "string", valueHint: "n", description: "Start only while this caller has fewer than n running turns in all" },
+    // shortcut: declared only so callers that still pass them do not get their value read as prompt words; delete once they stop.
+    "max-per-host": { type: "string", valueHint: "n", description: "Ignored: per-caller limits were removed" },
+    "max-running": { type: "string", valueHint: "n", description: "Ignored: per-caller limits were removed" },
     "max-load": { type: "string", valueHint: "load", description: "Start only on a host whose 1-minute load average (load= in wd hosts) is at most this" },
     ...caller,
   },
@@ -144,7 +145,7 @@ const submit = defineCommand({
     const r: SubmitResponse = await call(cfg, "POST", "/threads", {
       caller: cfg.caller, repo: args.repo, prompt, ref: args.ref, model: args.model, effort: args.effort as Effort | undefined, runner: args.runner, billing: args.billing, requires: requires.length ? requires : undefined, size: args.size,
       priority: args.priority || undefined, ttlHours: num(args.ttl), tag: args.tag, branch: args.branch,
-      maxPerHost: num(args["max-per-host"]), maxRunning: num(args["max-running"]), maxLoad: num(args["max-load"]),
+      maxLoad: num(args["max-load"]),
     });
     json(r);
     if (r.listening === false) console.error(`wd: warning: nothing is listening for caller ${cfg.caller} (no wd session's report stream, no webhook); thread ${r.id}'s reports will wait unread in that inbox. Pass --caller <your session's caller> or set WD_CALLER; \`wd reports --caller ${cfg.caller}\` reads them.`);

@@ -2,7 +2,7 @@
 // to what the coordinator committed, so events are applied exactly once across agent restarts and coordinator outages.
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { EventsAck, EventsBatch, StartTurn, TurnEnd } from "../shared/types";
+import { type EventsAck, type EventsBatch, type StartTurn, STALL_CPU, type TurnEnd } from "../shared/types";
 import { type AgentConfig, lastChars, post, sleep } from "./config";
 import { closeInput, endOf, status, stopTurn, sweep, type TurnMeta } from "./launch";
 import { noteTurnResult } from "./probe";
@@ -122,11 +122,15 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
   let resultAt: number | null = seen.result ? Date.now() : null;
   const acked = new Set<string>(seen.acked), open = new Set<string>(seen.open);
   const closedAt = () => (existsSync(closed) ? statSync(closed).mtimeMs : null);
+  // The coordinator's stall clock, as near as the agent sees it: lines other than tool_progress, CPU use and a pause restart it.
+  let quietAt = Date.now(), cpuSeen = a.cpuMs, cpuAt = Date.now();
 
   if (!existsSync(sentFile)) for (;;) {
     if (ctx.closed) return;
     if (a.stale) break;   // stopped for a dead epoch: nothing more is sent
-    const st = await status(meta);
+    const st = await status(meta), now = Date.now();
+    if (st.paused || st.cpuMs - cpuSeen >= STALL_CPU * (now - cpuAt)) quietAt = now;
+    cpuSeen = st.cpuMs; cpuAt = now;
     a.running = st.running; a.cpuMs = st.cpuMs; a.paused = st.paused; a.cpuQuota = st.cpuQuota; a.memPeakMb = Math.max(a.memPeakMb, st.memMb);
     if (st.running && Date.now() - meta.startedAt > s.runtimeMaxSec * 1000) await stopTurn(meta, "timeout");
     // A stream-json run waits for input after each result. Its input is closed once a result is 2 tail periods old, no
@@ -136,7 +140,10 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     const done = st.running && resultAt !== null && !open.size;
     if (done && existsSync(input) && closedAt() === null && Date.now() - resultAt! >= 2 * cfg.tailMs
       && readFileSync(input, "utf8").split("\n").filter(Boolean).every((l) => !acked.size || acked.has(JSON.parse(l).uuid))) closeInput(dir);
-    if (done && (Date.now() - resultAt! > cfg.doneQuietSec * 1000 || Date.now() - (closedAt() ?? Infinity) > 30_000)) { resultAt = null; await stopTurn(meta, "finished"); }
+    // A session that answered and waits only on background tasks with no events and no CPU (a backgrounded command left
+    // open) would be stopped as stalled with its answer: it ends as finished at 90% of the coordinator's stall window.
+    const idle = st.running && resultAt !== null && open.size > 0 && !!s.stallSec && now - quietAt > s.stallSec * 900;
+    if (idle || done && (now - resultAt! > cfg.doneQuietSec * 1000 || now - (closedAt() ?? Infinity) > 30_000)) { resultAt = null; await stopTurn(meta, "finished"); }
     if (st.running && !pushing && Date.now() - lastPush > cfg.pushEverySec * 1000) {
       lastPush = Date.now();
       pushing = pushWork(cfg, s.thread, s.branch, false).then((w) => { if (w.pushed && w.head) a.pushed = w.head; }).finally(() => { pushing = null; });
@@ -145,6 +152,7 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     const { lines, next } = readLines(out, offset.v, !st.running);
     for (const l of lines) {
       const j = l.result ? parse(l.result) : l.head ?? parse(l.text);
+      if (j?.type !== "tool_progress") quietAt = Date.now();
       if (l.result) { writeFileSync(join(dir, "result.json"), l.result); resultAt = Date.now(); for (const u of j?.user_message_uuids ?? []) acked.add(u); continue; }
       // claude writes these after a result while it waits for input; they are not more work
       const neutral = j?.type === "tool_progress" || j?.type === "command_lifecycle" || (j?.type === "system" && !["init", "task_started", "task_notification"].includes(j.subtype));

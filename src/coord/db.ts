@@ -7,7 +7,7 @@ import type { Load, ThreadState, ThreadView } from "../shared/types";
 export interface ThreadRow {
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;
   prompt: string; model: string | null; runner: "claude" | "pi" | null; billing: "api" | "session" | null; effort: string | null; account: string | null; requires: string; size: string | null; priority: number; ttl_hours: number | null;
-  max_per_host: number | null; max_running: number | null; max_load: number | null;
+  max_load: number | null;   // the max_per_host and max_running columns are unused
   state: ThreadState; host: string | null; epoch: number; turns: number; head: string | null; cost: number;
   last_message: string | null; reason: string | null; session_id: string; released: number;
   created: number; updated: number; idle_at: number | null; final_at: number | null;

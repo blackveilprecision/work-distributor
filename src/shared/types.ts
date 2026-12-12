@@ -3,6 +3,7 @@
 
 export type ThreadState = "queued" | "running" | "idle" | "done" | "failed" | "lost" | "stalled" | "cancelled";
 export const FINAL: ThreadState[] = ["done", "failed", "lost", "stalled", "cancelled"];
+export const STALL_CPU = 0.05;   // cores; below this a turn is idle, not working
 
 export type HostState = "ok" | "refused" | "asleep" | "lost" | "closed";
 
@@ -26,8 +27,6 @@ export interface SubmitRequest {
   ttlHours?: number;         // worktree kept this long after the last turn, default 6
   tag?: string;              // caller's own label, echoed in every report
   branch?: string;           // default "wd/<thread id>"
-  maxPerHost?: number;       // start only while this caller has fewer running turns on the host (any of its threads)
-  maxRunning?: number;       // start only while this caller has fewer running turns in all
   maxLoad?: number;          // start only on a host whose load1 is at most this
 }
 // listening: a report stream or webhook is there for the caller; false means reports wait until someone asks for them.
@@ -125,6 +124,7 @@ export interface StartTurn {
   billing?: "api" | "session";         // session drops *_API_KEY and uses the stored login; api: the envFile's keys bill the turn (absent: session; agents before 0.4.11 read absent as api)
   account?: string;                    // a session-billed claude turn's account: its token, not the host's login, pays (absent: the host's login)
   memoryMaxMb: number; runtimeMaxSec: number;
+  stallSec?: number;   // the coordinator's stall window: a turn that answered and waits only on quiet background tasks ends before it (absent: never)
   cpuQuota?: number;   // cores the turn may use (systemd CPUQuota); absent: no limit
   cpuWeight?: number;  // the unit's systemd CPUWeight, its share under contention, restored on resume; absent (coordinators before 0.4.66): 100
 }
