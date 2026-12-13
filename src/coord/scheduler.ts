@@ -489,13 +489,15 @@ export class Scheduler {
       `SELECT u.mem_peak FROM turns u JOIN threads x ON x.id=u.thread
        WHERE x.repo=? AND COALESCE(x.size,'small')=? AND u.ended IS NOT NULL AND u.mem_peak>0 ORDER BY u.started DESC LIMIT 20`, t.repo, size);
     const floor = size === "heavy" && rows.length >= HEAVY_SEEN ? DEFAULT_MB.small : DEFAULT_MB[size];
-    // CPU as Kubernetes requests and limits, in half cores. The request (what a host reserves) is the median of each turn's
+    // CPU as Kubernetes requests and limits, in half cores. The request (what a host reserves) is the median of each thread's
     // average use: an agent turn mostly waits on the model, so its builds' bursts are short, and a request sized for
     // them would leave hosts idle. The p90 did that: heavy turns in one repo reserved 8.5 cores for a median use
     // of 5.5, and follow-ups waited on half-idle hosts. launch() turns the request into the turn's limit and share.
+    // One sample per thread (CPU time over its turns' run time, last 20 threads): per turn, one thread's idle follow-ups
+    // (6 of that repo's last 20 heavy turns, at 0.01-0.07 cores) pulled the median down.
     const cpu = this.db.all<{ avg: number }>(
-      `SELECT u.cpu_ms*1.0/MAX(u.ended-u.started,1) avg FROM turns u JOIN threads x ON x.id=u.thread
-       WHERE x.repo=? AND COALESCE(x.size,'small')=? AND u.ended IS NOT NULL AND u.cpu_ms>0 ORDER BY u.started DESC LIMIT 20`, t.repo, size);
+      `SELECT SUM(u.cpu_ms)*1.0/SUM(MAX(u.ended-u.started,1)) avg FROM turns u JOIN threads x ON x.id=u.thread
+       WHERE x.repo=? AND COALESCE(x.size,'small')=? AND u.ended IS NOT NULL AND u.cpu_ms>0 GROUP BY u.thread ORDER BY MAX(u.started) DESC LIMIT 20`, t.repo, size);
     const half = (n: number) => Math.max(0.5, Math.ceil(n * 2) / 2);
     return { mb: Math.max(p90(rows.map((r) => r.mem_peak)), floor), cpu: cpu.length >= HEAVY_SEEN ? half(median(cpu.map((r) => r.avg))) : DEFAULT_CPU[size] };
   }
@@ -515,7 +517,10 @@ export class Scheduler {
     // CPU: a hard cap of twice the request (never more than the host's cores), so one turn's build cannot take the host; and a
     // share by request (CPUWeight, request x 100), so under contention turns split the CPU by what they asked for while idle
     // cores stay usable. The weight stays above 1, the pause weight. Unmeasured turns are capped at twice the default request.
-    const full = probe.cores ? Math.min(2 * est.cpu, probe.cores) : 2 * est.cpu, quota = this.held(host, this.live(host), now) ? Math.min(est.cpu, full) : full;
+    // A heavy turn's cap is never below twice the heavy default: a cap of 2x a low request kept heavy builds at 1-2 cores on
+    // idle hosts, and what they used there became the next request.
+    const burst = Math.max(2 * est.cpu, t.size === "heavy" ? 2 * DEFAULT_CPU.heavy : 0);
+    const full = probe.cores ? Math.min(burst, probe.cores) : burst, quota = this.held(host, this.live(host), now) ? Math.min(est.cpu, full) : full;
     const weight = Math.min(10_000, Math.max(2, Math.round(est.cpu * 100)));
     const account = this.account(t, s.hb.accounts) || "";
     const claimed = this.db.tx(() => {

@@ -7,6 +7,12 @@ import { reportText } from "../../src/cli/client";
 import { agrees, harness, hb, ready, submit, turnEnd, type H } from "./helpers";
 
 const state = (h: ReturnType<typeof harness>, id: string) => h.db.thread(id)!.state;
+// Ended threads of o/app, one per entry, each a list of its turns' average cores over 1000 ms runs.
+const history = (h: ReturnType<typeof harness>, size: string | null, threads: number[][]) => threads.forEach((turns, i) => {
+  h.db.run("INSERT INTO threads(id, caller, repo, size, state) VALUES(?, 'c', 'o/app', ?, 'done')", `old${size}${i}`, size);
+  turns.forEach((avg, n) => h.db.run("INSERT INTO turns(thread, n, epoch, host, started, ended, cpu_ms) VALUES(?, ?, 1, 'a', ?, ?, ?)",
+    `old${size}${i}`, n + 1, i * 100_000 + n * 1000, i * 100_000 + n * 1000 + 1000, avg * 1000));
+});
 
 describe("placement", () => {
   test("places on a host after its doctor passes, with epoch and turn numbers", async () => {
@@ -253,10 +259,8 @@ describe("placement", () => {
     const ids = [submit(h, { size: "heavy" }), submit(h, { size: "heavy" })];
     await agrees(h);
     expect(h.db.turn(ids[0], 1)!.est_cpu).toBe(4);   // no history: heavy requests 4
-    // Five heavy turns of the repo end that averaged 6 cores: the request is 6 now.
-    h.db.run("INSERT INTO threads(id, caller, repo, size, state) VALUES('old', 'c', 'o/app', 'heavy', 'done')");
-    for (let n = 1; n <= 5; n++)
-      h.db.run("INSERT INTO turns(thread, n, epoch, host, started, ended, cpu_ms) VALUES('old', ?, 1, 'a', 0, 1000, 6000)", n);
+    // Five heavy threads of the repo end that averaged 6 cores: the request is 6 now.
+    history(h, "heavy", Array(5).fill([6]));
     expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).cpu).toBe(6);
     const requested = () => hostViews(h.sched)[0].cpuRequested;
     expect(requested()).toBe(8);
@@ -288,12 +292,38 @@ describe("placement", () => {
   test("a turn's quota is at most the host's cores", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 100_000, cores: 8 });
-    h.db.run("INSERT INTO threads(id, caller, repo, size, state) VALUES('old', 'c', 'o/app', 'heavy', 'done')");
-    for (let n = 1; n <= 5; n++)
-      h.db.run("INSERT INTO turns(thread, n, epoch, host, started, ended, cpu_ms) VALUES('old', ?, 1, 'a', 0, 1000, 5500)", n);
+    history(h, "heavy", Array(5).fill([5.5]));
     submit(h, { size: "heavy" });
     await h.sched.tick();
     expect(h.agent.started.at(-1)!.b).toMatchObject({ cpuQuota: 8, cpuWeight: 550 });   // 2 x 5.5 is 11, over the 8 cores
+  });
+
+  test("a heavy turn's quota is at least twice the heavy default, at most the host's cores; request and weight stay measured", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 100_000, cores: 12 });
+    history(h, "heavy", Array(5).fill([1]));
+    history(h, null, Array(5).fill([1]));
+    const heavy = submit(h, { size: "heavy" }), small = submit(h);
+    await h.sched.tick();
+    expect(h.agent.started.map((s) => s.b)).toMatchObject([{ cpuQuota: 8, cpuWeight: 100 }, { cpuQuota: 2, cpuWeight: 100 }]);   // small: 2x its 1
+    expect(h.db.turn(heavy, 1)).toMatchObject({ est_cpu: 1, cpu_max: 8 });
+    expect(h.db.turn(small, 1)).toMatchObject({ est_cpu: 1, cpu_max: 2 });
+    expect(hostViews(h.sched)[0].cpuRequested).toBe(2);   // admission counts the requests, not the quota
+    const h6 = harness();
+    await ready(h6, ["a"], { memAvailMb: 100_000, cores: 6 });
+    submit(h6, { size: "heavy" });
+    await h6.sched.tick();
+    expect(h6.agent.started[0].b).toMatchObject({ cpuQuota: 6, cpuWeight: 400 });
+  });
+
+  test("a CPU request takes one sample per thread, so one thread's idle follow-ups do not set the median", async () => {
+    const h = harness();
+    const idle = Array(10).fill(0.02);
+    history(h, "heavy", [[4, ...idle], [4], [4], [4]]);
+    expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).cpu).toBe(4);   // 4 threads: still the default
+    history(h, null, [[4, ...idle], [4], [3, 5], [4], [0.4]]);
+    // Per turn the median of 15 turns would be 0.02; per thread (CPU time over run time) it is 3.5, 4, 4, 4, 0.4 -> 4.
+    expect(h.sched.estimate({ repo: "o/app", size: null }).cpu).toBe(4);
   });
 
   test("an even count of turns takes the mean of the middle two as the median request", async () => {
@@ -852,13 +882,15 @@ describe("overload: pressure needs a busy host; long pauses tighten quotas", () 
   });
 
   // Three small turns on 12 cores (request 1, quota 2); `lo` is paused once the pressure is high on a busy host.
-  async function held() {
-    const h = harness();
+  // With heavy, the turns are heavy ones measured at 1 core: request 1, quota the heavy floor of 8.
+  async function held(size?: "heavy") {
+    const h = harness(), full = size ? 8 : 2;
     await ready(h, ["a"], { memAvailMb: 30000, cores: 12 });
-    const lo = submit(h), b = submit(h, { priority: true }), c = submit(h, { priority: true });
+    if (size) history(h, size, Array(5).fill([1]));
+    const lo = submit(h, { size }), b = submit(h, { priority: true, size }), c = submit(h, { priority: true, size });
     await h.sched.tick();
-    expect(h.agent.started.map((s) => s.b.cpuQuota)).toEqual([2, 2, 2]);
-    let q: Record<string, number> = { [lo]: 2, [b]: 2, [c]: 2 }, ms = 0;
+    expect(h.agent.started.map((s) => s.b.cpuQuota)).toEqual([full, full, full]);
+    let q: Record<string, number> = { [lo]: full, [b]: full, [c]: full }, ms = 0;
     const beat = (p: ReturnType<typeof P>, busy: number, paused: string[] = []) => {
       ms += 60_000;
       const r = h.sched.onHeartbeat(hb("a", { pressure: p, busy, cores: 12, memAvailMb: 30000, units: [lo, b, c].map((t) => unit(t, ms, { paused: paused.includes(t), cpuQuota: q[t] })) }));
@@ -893,6 +925,16 @@ describe("overload: pressure needs a busy host; long pauses tighten quotas", () 
     expect(beat(P(10), 50).quota).toEqual([]);           // 9 min since a turn was last seen paused
     h.advance(60_000);
     expect(beat(P(10), 50).quota).toEqual([{ thread: lo, epoch: 1, cores: 2 }, { thread: b, epoch: 1, cores: 2 }, { thread: c, epoch: 1, cores: 2 }]);
+  });
+
+  test("a hold clamps heavy turns to their request and gives back the heavy floor they started with", async () => {
+    const { h, lo, b, c, beat } = await held("heavy");
+    h.advance(11 * 60_000);
+    expect(beat(P(70), 100, [lo]).quota).toEqual([lo, b, c].map((thread) => ({ thread, epoch: 1, cores: 1 })));
+    h.advance(60_000);
+    expect(beat(P(10), 50, [lo]).resume).toEqual([{ thread: lo, epoch: 1 }]);
+    h.advance(10 * 60_000);
+    expect(beat(P(10), 50).quota).toEqual([lo, b, c].map((thread) => ({ thread, epoch: 1, cores: 8 })));
   });
 
   test("a pause during the hold extends it; the paused turn ending does not end it", async () => {
