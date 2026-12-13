@@ -25,7 +25,7 @@ Before a change is done, run `bun test`, `bunx tsc --noEmit` and `bun run build`
 - **The coordinator is the only writer to SQLite.** The agent keeps its state as files in its data dir.
 - **Host tools:** the binary may rely only on `git`, `claude`, `systemd-run`/`systemctl` on Linux, `ps`/`kill` on macOS, and the user's bash or zsh, run once at start as an interactive login shell to read its PATH. No `flock`, `timeout`, GNU-only flags or `chmod --`, because macOS hosts don't have them. The installers run POSIX shell, `bash -l` (and the login shell with `-lic` to find `claude`), `curl` and, when present, `tailscale` and `gh` on the target; keep their commands to that.
 - **Epochs:** every message between agent and coordinator carries the epoch, and stale ones are refused. Don't add a path that pushes or reports without it.
-- **Workers:** worker sessions get a fixed environment with no GitHub credentials and no wd plugin. Only the agent pushes.
+- **Workers:** worker sessions get a fixed environment with no GitHub tokens and no wd plugin. git and gh still use the host user's own login (`~/.gitconfig`, gh's config), where the host has one; that is host setup, not wd. The agent pushes the thread's branch; workers don't. Work that needs GitHub is targeted with a label (`requires`) and checks `gh auth status` first.
 - **Tests:**
   - Never run a real `claude` and never call GitHub. Use `test/fake-claude.ts` and a local bare repo as origin.
   - The fake must keep the real CLI's output shape. Real `claude` writes `"type"` late in its `result` line, and its `duration_ms` leaves out tool time.

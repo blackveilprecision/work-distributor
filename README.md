@@ -221,9 +221,9 @@ Reports are then POSTed to it and acknowledged when it returns a 2xx. You can al
 ## What a worker session gets
 - Its own worktree on branch `wd/<thread>`, created from the requested ref.
 - `--dangerously-skip-permissions`, with only user settings and no MCP servers.
-- A fixed environment with GitHub credentials removed.
+- A fixed environment with no GitHub tokens.
 
-Only the agent pushes, after the turn. This keeps credentials out of the worker's environment, but it is not a sandbox: the worker runs as the host user.
+wd pushes the thread's branch; the worker doesn't. The worker runs as the host user, so git and `gh` use that user's own GitHub login where the host has one (host setup, not wd). Send work that needs GitHub (tags, releases, `gh` calls) to hosts with a label for it (`requires`); the worker checks `gh auth status` and reports a failure. This is not a sandbox.
 
 ## Herdr panel
 [contrib/herdr](contrib/herdr/README.md) has a panel for the [Herdr](https://herdr.dev) app that shows `wd queue` live: what waits and why, what each host is running and doing, and what is idle.

@@ -145,7 +145,7 @@ wd_submit {
 }
 ```
 
-- `requires` limits it to hosts with that label (`wd hosts` lists the labels).
+- `requires` limits it to hosts with that label (`wd hosts` lists the labels). Use it for work that needs the host's own GitHub login (tags, releases, `gh` calls) too: workers have no GitHub token in their environment, but git and `gh` use the host user's login where there is one.
 - `priority` places it before threads without it. To raise a thread that's already queued, use
   `wd_priority {"thread": "...", "priority": true}`.
 
