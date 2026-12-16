@@ -112,7 +112,7 @@ describe("reports delivery", () => {
   test("submit says whether anything listens for the caller: a report stream or a webhook", async () => {
     const { h, handle, call } = api();
     await ready(h, ["a"]);
-    expect((await call("POST", "/threads", { caller: "host:shop-notes", repo: "o/app", prompt: "p" })).body.listening).toBe(false);
+    expect((await call("POST", "/threads", { caller: "host:shop-app", repo: "o/app", prompt: "p" })).body.listening).toBe(false);
     const res = await handle(new Request("http://x/reports/stream?caller=host:proj", { headers: { authorization: "Bearer ct" } }));
     expect((await call("POST", "/threads", { caller: "host:proj", repo: "o/app", prompt: "p" })).body.listening).toBe(true);
     await res.body!.cancel();
