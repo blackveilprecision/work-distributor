@@ -17,3 +17,6 @@ export function parseResult(raw: string): TurnEnd["result"] {
     return { isError: j.is_error === true, text: typeof j.result === "string" ? j.result : null, totalCostUsd: Number(j.total_cost_usd) || 0, durationMs: Number(j.duration_ms) || 0 };
   } catch { return null; }
 }
+
+// claude's error text when an account's usage limit stopped it ("Claude AI usage limit reached", "You've hit your limit").
+export const USAGE_LIMIT = /usage limit|limit reached|hit your .*limit/i;

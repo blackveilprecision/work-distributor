@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS callers(name TEXT PRIMARY KEY, webhook TEXT);
 CREATE TABLE IF NOT EXISTS reg_hosts(name TEXT PRIMARY KEY, url TEXT, token TEXT);
 CREATE TABLE IF NOT EXISTS reg_repos(id TEXT PRIMARY KEY, spec TEXT);
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+-- wd usage: once a minute, the hosts that did not take the first waiting queued thread, by reason category (Scheduler.sample).
+CREATE TABLE IF NOT EXISTS usage(at INTEGER PRIMARY KEY, why TEXT);
 -- Covering indexes for estimate(), which place() runs for every queued thread each tick: read from the tables, its
 -- columns sit behind each thread's prompt and each turn's result, and it read megabytes a call.
 CREATE INDEX IF NOT EXISTS threads_repo ON threads(repo, size, id);

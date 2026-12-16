@@ -1,13 +1,14 @@
 import { type Effort, EFFORTS, FINAL, STALL_CPU } from "../shared/types";
 import type {
   Probe, Deliver, DoctorRequest, DoctorResult, EventsAck, EventsBatch, Heartbeat, HeartbeatReply, Release, Report, StartTurn,
-  StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, UnitStatus, HostView, QueueView, Schedule,
+  StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, UnitStatus, HostView, QueueView, Schedule, AccountState,
 } from "../shared/types";
 import type { Config, HostCfg, RepoCfg } from "./config";
 import { Db, loadOf, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
 import { MESSAGE_MAX, type Reports } from "./reports";
 import { steps } from "./steps";
-import { parseResult } from "../shared/result";
+import { parseResult, USAGE_LIMIT } from "../shared/result";
+import { category, SAMPLE_MS } from "./usage";
 import { VERSION } from "../shared/version";
 
 export class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
@@ -53,7 +54,7 @@ const EVENTS_KEEP = 3 * DAY;
 // A thread still queued after this long gets one report saying why, unless some host it could run on is only busy.
 const QUEUE_WAIT_MS = 15 * 60_000, SILENT_MS = 30 * 60_000;
 // fit() reasons that clear by themselves as turns end or a check runs; any other reason needs someone to act.
-const BUSY = /^(full \d|memory |cpu |load [\d.]+ > |\d+ paused turns? resume|waiting for a heartbeat|held for |doctor not run yet$)/;
+export const BUSY = /^(full \d|memory |cpu |load [\d.]+ > |\d+ paused turns? resume|waiting for a heartbeat|held for |doctor not run yet$)/;
 // The host-login hold keeps its pre-account key, so a hold armed before an upgrade still holds after it.
 export const holdKey = (account: string) => (account ? `hold:${account}` : "hold_until");
 const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
@@ -252,9 +253,45 @@ export class Scheduler {
       this.db.run("UPDATE turns SET mem_peak=MAX(mem_peak,?), cpu_ms=?, cpu_rate=?, cpu_at=?, frozen=?, last_activity=? WHERE thread=? AND n=?",
         u.memPeakMb, u.cpuMs, rate, now, u.paused ? 1 : 0, rate >= STALL_CPU || (cur.frozen && !u.paused) ? now : cur.last_activity, u.thread, u.turn);
     }
+    this.accountDrift(hb);
     const l = p.load1;   // every unended turn here sees this heartbeat's load: the load its report gives
     if (l !== undefined) this.db.run("UPDATE turns SET load_min=MIN(IFNULL(load_min,?),?), load_max=MAX(IFNULL(load_max,?),?), load_sum=load_sum+?, load_n=load_n+1 WHERE host=? AND ended IS NULL", l, l, l, l, l, hb.host);
     return { stop, version: VERSION, ...(state === "ok" ? this.pace(hb.host, p, hb.units) : {}) };
+  }
+
+  // Every account name any host has reported (a token or a .token.disabled), kept so an account gone from every host is
+  // still expected there.
+  expected(): string[] { return JSON.parse(this.db.meta("accounts") ?? "[]"); }
+
+  // How this host has each expected account. A host with no tokens at all bills its own login and has none to drift.
+  // The agent's login check uses only its first account, so only that one can show unhealthy.
+  accountStates(hb: Heartbeat): AccountState[] {
+    const have = hb.accounts ?? [], off = hb.disabledAccounts ?? [], now = this.now();
+    if (!have.length && !off.length) return [];
+    const bad = hb.probe.loginOk ? null : /^account ([\w.-]+): ([^]*)/.exec(hb.probe.loginError ?? "");
+    return this.expected().map((name): AccountState => {
+      if (!have.includes(name)) return { name, state: off.includes(name) ? "disabled" : "absent" };
+      if (bad?.[1] === name) return { name, state: "unhealthy", error: bad[2].slice(0, 300) };
+      const until = this.holdOf(name);
+      return until > now ? { name, state: "held", until } : { name, state: "ok" };
+    });
+  }
+
+  // An account that becomes absent or unhealthy on a host is reported once to each caller with work that could go there:
+  // its newest queued thread, or one running or idle on that host. Names and the login check's error only, never a token.
+  private accountDrift(hb: Heartbeat) {
+    const seen = this.expected(), all = [...new Set([...seen, ...(hb.accounts ?? []), ...(hb.disabledAccounts ?? [])])].sort();
+    if (all.length !== seen.length) this.db.setMeta("accounts", JSON.stringify(all));
+    for (const a of this.accountStates(hb)) {
+      const key = `acct:${hb.host}:${a.name}`;
+      if (this.db.meta(key) === a.state) continue;
+      this.db.setMeta(key, a.state);
+      if (a.state !== "absent" && a.state !== "unhealthy") continue;
+      const why = a.state === "absent" ? `no ${a.name}.token there (other hosts have it)` : `its login check fails: ${a.error}`;
+      for (const t of this.db.all<{ id: string }>(
+        "SELECT id, MAX(created) FROM threads WHERE state='queued' OR (host=? AND state IN ('running','idle')) GROUP BY caller", hb.host))
+        this.reports.add(t.id, "turn", { reason: `account ${a.name} on ${hb.host}: ${a.state}, ${why}; wd hosts shows it` });
+    }
   }
 
   private live(host: string) {
@@ -385,9 +422,9 @@ export class Scheduler {
       if (!at) at = this.now() + 300_000;
       else if (at < 1e12) at *= 1000;
       const a = t.account ?? "";
+      this.db.setThread(t.id, { reason: `rate-limit hold until ${new Date(Math.max(at, this.holdOf(a))).toISOString()}` });   // marks the turn: see onTurnEnd
       if (at <= this.holdOf(a)) return;
       this.db.setMeta(holdKey(a), String(at));
-      this.db.setThread(t.id, { reason: `rate-limit hold until ${new Date(at).toISOString()}` });
       this.reports.add(t.id, "turn", { reason: `rate-limit: ${a ? `account ${a}` : "session-billed starts with the host's login"} held until ${new Date(at).toISOString()}` });
     } catch { /* a truncated line is not worth a crash */ }
   }
@@ -417,10 +454,11 @@ export class Scheduler {
       return true;
     }
     if (b.kind === "exited" && r) {
-      const reason = r.isError ? (tail || "claude reported is_error") : b.pushError ? `push failed: ${b.pushError}` : null;
+      const limit = r.isError && (t.reason?.startsWith("rate-limit hold") || USAGE_LIMIT.test(r.text ?? "")) ? this.limitNote(t) : null;
+      const reason = limit ? limit.reason : r.isError ? (tail || "claude reported is_error") : b.pushError ? `push failed: ${b.pushError}` : null;
       this.db.setThread(b.thread, { state: "idle", idle_at: now, reason });
       const left = b.skippedNote ? `left out of the end-of-turn commit (cache directory or file over 50 MB): ${b.skippedNote}` : null;
-      this.reports.add(b.thread, "turn", { ...o, isError: r.isError, reason: reason ?? left });
+      this.reports.add(b.thread, "turn", { ...o, isError: r.isError, reason: reason ?? left, ...(limit ? { usageLimit: limit.usageLimit } : {}) });
       return true;
     }
     // The cap is per turn, so an oom says nothing about the host's free memory; name the cap and what was running.
@@ -436,6 +474,21 @@ export class Scheduler {
     const [state, reason] = fail[b.kind] ?? ["failed", b.kind];
     this.finish(b.thread, state, reason, o);
     return true;
+  }
+
+  // A turn that stopped on a usage limit: say so, and when a send to it could start on its host.
+  private limitNote(t: ThreadRow): { reason: string; usageLimit: NonNullable<Report["usageLimit"]> } {
+    const now = this.now(), a = t.account ?? "", iso = (x: number) => new Date(x).toISOString();
+    const accounts = t.host ? (JSON.parse(this.db.host(t.host)?.hb ?? "{}") as Heartbeat).accounts ?? [] : [];
+    const next = this.account({ ...t, account: null }, accounts), resetsAt = this.holdOf(a) > now ? this.holdOf(a) : null;
+    const held = (t.runner !== "pi" && accounts.length ? accounts : [""]).map((x) => this.holdOf(x)).filter((x) => x > now);
+    const nextFreeAt = next !== null ? now : held.length ? Math.min(...held) : null;
+    const where = next ? `account ${next}, free now` : next === "" ? "the host's login, free now" : nextFreeAt ? `the first account to free up, at ${iso(nextFreeAt)}` : "a free account";
+    return {
+      reason: `usage limit: the turn stopped because ${a ? `account ${a}` : "the host's login"} hit its usage limit${resetsAt ? ` (resets ${iso(resetsAt)})` : ""}. `
+        + `A send continues the same session on ${t.host} on ${where}; wd does not retry by itself.`,
+      usageLimit: { account: a || null, resetsAt, nextFreeAt },
+    };
   }
 
   // ---- state helpers ----
@@ -563,7 +616,7 @@ export class Scheduler {
     if (this.busy) return;
     this.busy = true;
     try {
-      for (const step of [this.hosts, this.stalls, this.doctors, this.deliveries, this.place, this.waits, this.cleanup, () => this.reports.retry()])
+      for (const step of [this.hosts, this.stalls, this.doctors, this.deliveries, this.place, this.waits, this.sample, this.cleanup, () => this.reports.retry()])
         try { await step.call(this); } catch (e) { console.error("tick step failed:", e); }
     } finally { this.busy = false; }
   }
@@ -786,6 +839,7 @@ export class Scheduler {
        AND (state='done' OR (state IN ('failed','lost','stalled','cancelled') AND final_at<?))`, now - DAY)) {
       if (this.db.host(t.host!)?.state === "ok") await this.free(t);
     }
+    this.db.run("DELETE FROM usage WHERE at<?", now - 30 * DAY);
     if (this.db.run("DELETE FROM events WHERE thread IN (SELECT id FROM threads WHERE final_at<?)", now - EVENTS_KEEP).changes)
       this.db.raw.exec("PRAGMA incremental_vacuum");
   }
@@ -798,6 +852,18 @@ export class Scheduler {
     // host is just busy, others that lack a label or sit under the disk floor do not matter, since the busy one will take it.
     for (const { t, why } of this.plan().queued.filter((p) => !p.host && late.some((l) => l.id === p.t.id)))
       if (!Object.values(why).some((w) => BUSY.test(w))) this.reports.add(t.id, "turn", { reason: `queued ${Math.round((now - t.created) / 60_000)} min: ${whyText(why)}` });
+  }
+
+  // Once a minute, for `wd usage`: the hosts that did not take the first queued thread that waits, by the category of their
+  // reason (account hold, host state, floor, ...). A host only busy with running turns is left out: that is capacity used.
+  // why NULL: nothing queued waits.
+  private sample() {
+    const now = this.now(), last = this.db.get<{ at: number | null }>("SELECT MAX(at) at FROM usage")!.at ?? 0;
+    if (now - last < SAMPLE_MS) return;
+    const base = this.snapshot(), wait = this.plan(base).queued.find((p) => !p.host);
+    const why = wait && Object.fromEntries(Object.entries(wait.why)
+      .filter(([h, w]) => !(BUSY.test(w) && base.get(h)!.run > 0)).map(([h, w]) => [h, category(w)]));
+    this.db.run("INSERT OR REPLACE INTO usage(at,why) VALUES(?,?)", now, why ? JSON.stringify(why) : null);
   }
 
   // Read-only: the plan the next tick follows, phrased as why each waiting entry has not started.

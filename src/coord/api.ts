@@ -7,6 +7,7 @@ import { TOOLS, toolRoute } from "./tools";
 import { VERSION } from "../shared/version";
 import type { Reports } from "./reports";
 import { HttpError, parseSchedule, type Scheduler } from "./scheduler";
+import { usage } from "./usage";
 
 const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const json = (v: unknown, status = 200) => Response.json(v, { status });
@@ -21,14 +22,14 @@ export function hostViews(s: Scheduler, repo?: string): HostView[] {
     if (!slot) {
       return { name, os: "linux", state: "lost" as HostState, reason: "never seen", labels: c.labels ?? [], cores: 0, memTotalMb: 0, memAvailMb: 0,
         diskFreePct: 0, diskFreeGb: null, load1: 0, loadLimit: 0, cpuBusyPct: null, cpuPressure: null, paused: 0, cpuRequested: 0, cpuScore: null, running: 0, maxThreads: c.maxThreads ?? null, draining: !!s.db.meta(`drain:${name}`), reservedFor: s.db.meta(`reserve:${name}`) ?? null, schedule: s.schedule(name), agentVersion: null, claudeVersion: null, loginExpiresAt: null, loginError: null,
-        piVersion: null, piOk: false, piError: null, accounts: [], lastSeenAt: null, doctorFailed, doctorPending, ...why };
+        piVersion: null, piOk: false, piError: null, accounts: [], accountStates: [], lastSeenAt: null, doctorFailed, doctorPending, ...why };
     }
     const { row, hb } = slot, p = hb.probe;
     return { name, os: p.os, state: row.state as HostState, reason: row.reason, labels: hb.labels ?? c.labels ?? [], cores: p.cores,
       memTotalMb: p.memTotalMb, memAvailMb: p.memAvailMb, diskFreePct: p.diskFreePct, diskFreeGb: p.diskFreeBytes == null ? null : +(p.diskFreeBytes / 1e9).toFixed(1), load1: p.load1 ?? 0, loadLimit: +(p.cores * s.cfg.floors.loadPerCore).toFixed(1), cpuBusyPct: p.cpuBusyPct ?? null, cpuPressure: p.cpuPressure ?? null, paused: slot.paused, cpuRequested: slot.cpu, cpuScore: p.cpuScore ?? null,
       running: slot.run, maxThreads: slot.max, draining: slot.drain, reservedFor: slot.reserve, schedule: s.schedule(name),
       agentVersion: hb.agentVersion ?? null, claudeVersion: p.claudeVersion, loginExpiresAt: p.loginExpiresAt, loginError: p.loginOk ? null : p.loginError,
-      piVersion: p.piVersion ?? null, piOk: p.piOk ?? false, piError: p.piError ?? null, accounts: hb.accounts ?? [], lastSeenAt: row.seen, doctorFailed, doctorPending, ...why };
+      piVersion: p.piVersion ?? null, piOk: p.piOk ?? false, piError: p.piError ?? null, accounts: hb.accounts ?? [], accountStates: s.accountStates(hb), lastSeenAt: row.seen, doctorFailed, doctorPending, ...why };
   });
 }
 
@@ -122,6 +123,11 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       return json(hostViews(s, repo));
     }
     if (method === "GET" && path === "/queue") return json(s.queue(hostViews(s)));
+    if (method === "GET" && path === "/usage") {
+      const since = Number(url.searchParams.get("since") ?? new Date().setHours(0, 0, 0, 0));
+      if (!Number.isFinite(since) || since >= s.now()) throw new HttpError(400, "since is a time in ms, before now");
+      return json(usage(s.db, since, s.now(), s.expected()));
+    }
     // A usage-limit hold ends at the reset time Claude gave; limits reset early (by the owner) are all cleared here.
     if (method === "DELETE" && path === "/hold") {
       const was = s.db.get<{ m: number | null }>("SELECT MAX(CAST(v AS INTEGER)) m FROM meta WHERE k='hold_until' OR k LIKE 'hold:%'")!.m || null;

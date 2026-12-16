@@ -187,11 +187,12 @@ describe("run script and environment", () => {
   test("accountNames: non-empty <name>.token files in accountsDir, which defaults to beside agent.json", () => {
     const d = tmp(), acc = join(d, "accounts");
     mkdirSync(acc);
-    for (const [f, v] of [["work.token", "t"], ["home.token", "t"], ["empty.token", ""], ["notes.txt", "x"], ["-bad.token", "t"]]) writeFileSync(join(acc, f), v);
+    for (const [f, v] of [["work.token", "t"], ["home.token", "t"], ["empty.token", ""], ["notes.txt", "x"], ["-bad.token", "t"], ["old.token.disabled", ""]]) writeFileSync(join(acc, f), v);
     writeFileSync(join(d, "agent.json"), JSON.stringify({ name: "h", coordUrl: "http://c", token: "t" }));
     const cfg = loadConfig(join(d, "agent.json"));
     expect(cfg.accountsDir).toBe(acc);
     expect(accountNames(cfg)).toEqual(["home", "work"]);
+    expect(accountNames(cfg, ".token.disabled")).toEqual(["old"]);   // set aside by the owner: listed by name, never billed
     expect(accountNames({ ...cfg, accountsDir: join(d, "none") })).toEqual([]);
   });
 

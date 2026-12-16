@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Probe } from "../shared/types";
 import { type AgentConfig, envFromFile, run } from "./config";
 import { accountNames } from "./launch";
+import { USAGE_LIMIT } from "../shared/result";
 
 interface Login { at: number; ok: boolean; error: string | null; expires: number | null; claude: string; account: string; fails: number }
 // A good check is kept for an hour. A failing one is retried after 2, 4, 8 ... minutes, at most hourly: a host whose
@@ -66,7 +67,7 @@ export async function loginCheck(cfg: AgentConfig): Promise<Login> {
   let error: string | null = null;
   // A usage limit is no broken login: the login works, and holding starts is the coordinator's usage-limit hold.
   // Counted good, it is rechecked hourly, and the host is not refused for api-billed turns.
-  const limited = !!res?.is_error && /usage limit|limit reached|hit your .*limit/i.test(String(res.result));
+  const limited = !!res?.is_error && USAGE_LIMIT.test(String(res.result));
   if (!res) error = `claude -p gave no result (exit ${r.code}): ${(r.err || r.out).slice(0, 300)}`;
   else if ((res.is_error && !limited) || /not logged in/i.test(String(res.result))) error = String(res.result ?? "is_error").slice(0, 300);
   if (error && account) error = `account ${account}: ${error}`;

@@ -57,6 +57,9 @@ export interface Report {
   turnCostUsd: number; turnSeconds: number;
   load?: Load | null;          // the host's load during the turn (absent on reports without a turn, and from older coordinators)
   reason: string | null;       // for failures: launch stderr tail, "oom", "host lost", "stalled", "cap: ..."; a turn report also names paths the end-of-turn commit left out
+  // The turn stopped on a usage limit: the account (null: the host's login), when it resets, and when the thread's host next has
+  // a free account (now, when one is free). A send continues the same session there; wd does not retry by itself.
+  usageLimit?: { account: string | null; resetsAt: number | null; nextFreeAt: number | null };   // null: not known
   createdAt: number;
 }
 
@@ -83,10 +86,23 @@ export interface HostView {
   loginError: string | null;   // the host's own claude login check fails; threads on account tokens still run there
   piVersion: string | null; piOk: boolean; piError: string | null;   // the pi runner's readiness (nulls before 0.4.8)
   accounts: string[];          // the Claude accounts whose tokens the host has (see Heartbeat.accounts)
+  accountStates: AccountState[];   // every account the coordinator expects, as this host has it
   doctorFailed: string[];      // repos whose doctor fails here: none of their threads go to this host
   doctorPending?: string[];    // repos whose doctor has not run here yet
   why?: string | null;         // GET /hosts?repo=: why a thread of that repo cannot start here now; null when it can
 }
+
+// One Claude account on one host. Expected accounts are every name any host has reported. ok: the token is there and
+// usable; held: a usage limit until `until`; unhealthy: the login check fails with it (the check uses the host's first
+// account only); absent: expected but no token on this host; disabled: the owner left a <name>.token.disabled there.
+export interface AccountState { name: string; state: "ok" | "held" | "unhealthy" | "absent" | "disabled"; until?: number; error?: string }
+
+// GET /usage?since=<ms>: spans since then where ready work (queued threads) waited while no turn or fewer turns ran, and why.
+// Reasons: "account hold", "host lost|asleep|refused|draining|reserved|off-window", "floor: disk|memory|cpu", "no ready work",
+// "other", and "unknown" where the records cannot tell. A span with several reasons counts toward each.
+// holds: accounts a rate-limit report held during the span.
+export interface UsageSpan { from: number; to: number; kind: "zero" | "reduced"; queued: number; running: number; reasons: string[]; holds: string[] }
+export interface UsageView { since: number; until: number; recordedFrom: number | null; spans: UsageSpan[]; totals: Record<string, number>; lostSec: number; notes: string[] }
 
 // GET /queue: what waits for a host and what runs where, across every caller.
 // `waiting` says why an entry has not started; null means it starts on the next scheduler tick.
@@ -157,7 +173,8 @@ export interface UnitStatus { thread: string; epoch: number; turn: number; runni
 
 // labels and maxThreads come from the agent's own config (agent.json); the coordinator falls back to coord.json if absent.
 // accounts: names of the Claude subscription tokens in the agent's accountsDir (<name>.token, from `claude setup-token`).
-export interface Heartbeat { host: string; agentVersion: string; probe: Probe; units: UnitStatus[]; labels?: string[]; maxThreads?: number; accounts?: string[] }
+// disabledAccounts: names with a <name>.token.disabled file there, set aside by the owner; wd never re-enables them.
+export interface Heartbeat { host: string; agentVersion: string; probe: Probe; units: UnitStatus[]; labels?: string[]; maxThreads?: number; accounts?: string[]; disabledAccounts?: string[] }
 // Coordinator answers a heartbeat with units to stop (stale epochs, cancelled threads).
 // pause/resume: lower these turns to the least CPU weight or restore their own; quota: set these turns' CPUQuota to `cores`.
 // Each is sent until the agent reports the turn so.

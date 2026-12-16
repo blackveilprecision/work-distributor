@@ -83,12 +83,13 @@ export function piArgs(s: StartTurn, apiKey?: string): string[] {
 // the turn. Only a thread submitted with billing "api" gets them.
 export const sessionEnv = (env: Record<string, string>) => Object.fromEntries(Object.entries(env).filter(([k]) => !k.endsWith("_API_KEY")));
 
-// The accounts this host can bill: a non-empty <name>.token in accountsDir.
+// The accounts this host can bill: a non-empty <name>.token in accountsDir. With ".token.disabled", the ones the owner set
+// aside (only the names are read; wd never renames these files).
 export const ACCOUNT = /^\w[\w.-]*$/;
-export function accountNames(cfg: AgentConfig): string[] {
+export function accountNames(cfg: AgentConfig, ext = ".token"): string[] {
   const d = cfg.accountsDir;
   if (!d || !existsSync(d)) return [];
-  return readdirSync(d).filter((f) => f.endsWith(".token") && statSync(join(d, f)).size > 0).map((f) => f.slice(0, -6)).filter((n) => ACCOUNT.test(n)).sort();
+  return readdirSync(d).filter((f) => f.endsWith(ext) && (ext !== ".token" || statSync(join(d, f)).size > 0)).map((f) => f.slice(0, -ext.length)).filter((n) => ACCOUNT.test(n)).sort();
 }
 
 // Every word is quoted here and the file is started by path, because systemd rewrites ${NAME} and $$ in a unit's own

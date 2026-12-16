@@ -3,7 +3,7 @@
 import { appendFileSync } from "node:fs";
 import { defineCommand, renderUsage, runCommand, type ArgsDef, type CommandDef, type ParsedArgs } from "citty";
 import { ack, call, loadCfg, qs, reportText, type Cfg } from "./client.ts";
-import { type Effort, EFFORTS, type HostView, type QueueView, type Report, type Steps, type SubmitResponse, type ThreadView } from "../shared/types.ts";
+import { type Effort, EFFORTS, type HostView, type QueueView, type Report, type Steps, type SubmitResponse, type ThreadView, type UsageView } from "../shared/types.ts";
 import { VERSION } from "../shared/version.ts";
 
 const json = (v: unknown) => console.log(JSON.stringify(v));
@@ -79,6 +79,11 @@ const runs = (h: HostView) => `${h.running}${h.maxThreads === null ? "" : `/${h.
 const cpu = (h: HostView) => `requested=${h.cpuRequested}/${h.cores}${h.cpuBusyPct !== null ? ` cpu=${h.cpuBusyPct}%` : ""} load=${h.load1.toFixed(1)}${h.paused ? ` paused=${h.paused}` : ""}${h.cpuScore ? ` speed=${h.cpuScore}` : ""}`;
 const offText = (h: HostView) => `off=${h.schedule!.off} ${h.schedule!.tz} margin=${h.schedule!.marginMin}m`;
 const disk = (h: HostView) => h.diskFreeGb == null ? `disk=${h.diskFreePct}% free` : `disk=${h.diskFreeGb} GB (${h.diskFreePct}% free)`;
+// Each expected account, with its state when it is not ok: accounts=x,y(held until 14:00:00),z(absent).
+const accountsText = (h: HostView) => {
+  const st = h.accountStates ?? h.accounts?.map((name) => ({ name, state: "ok" as const }));
+  return st?.length ? `accounts=${st.map((a) => a.state === "ok" ? a.name : `${a.name}(${a.state}${a.until ? ` until ${clock(a.until)}` : ""})`).join(",")}` : "";
+};
 const mem = (h: HostView) => `mem=${h.memTotalMb - h.memAvailMb}/${h.memTotalMb}MB`;
 
 // The hook must never block the user's prompt: any failure prints nothing and exits 0.
@@ -231,7 +236,7 @@ const hosts = defineCommand({
     const all = (await call(cfgOf(args), "GET", `/hosts${args.repo ? qs({ repo: args.repo }) : ""}`)) as HostView[];
     if (args.json) return json(all);
     for (const h of all)
-      console.log([h.name, h.state, h.draining ? "draining" : "", h.reservedFor ? `reserved=${h.reservedFor}` : "", h.schedule ? offText(h) : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), disk(h), h.accounts?.length ? `accounts=${h.accounts.join(",")}` : "",
+      console.log([h.name, h.state, h.draining ? "draining" : "", h.reservedFor ? `reserved=${h.reservedFor}` : "", h.schedule ? offText(h) : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), disk(h), accountsText(h),
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
         h.reason ?? "", h.loginError && !h.reason?.includes(h.loginError) ? `login: ${h.loginError}` : "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
   },
@@ -254,6 +259,25 @@ const hold = defineCommand({
     const q = (await call(cfgOf(args), "GET", "/queue")) as QueueView;
     const held = [...(q.holdUntil ? [["host login", q.holdUntil] as const] : []), ...Object.entries(q.accountHolds ?? {})];
     console.log(held.length ? held.map(([a, at]) => `${a} held until ${new Date(at).toISOString()}`).concat("(wd hold --clear ends them)").join("\n") : "no hold");
+  },
+});
+
+const usageCmd = defineCommand({
+  meta: { name: "usage", description: "Spans where queued threads waited while no turn (zero) or fewer turns (reduced) ran, with the reason (account hold, host lost/asleep/draining/reserved/off-window, floor: disk/memory/cpu, no ready work, unknown) and the seconds per reason. Read-only, from the coordinator's records." },
+  args: { since: { type: "string", valueHint: "YYYY-MM-DD HH:MM", description: "Start, in this machine's local time; default today's midnight" },
+    json: { type: "boolean", description: "Print GET /usage as JSON" }, ...caller },
+  async run({ args }) {
+    const since = args.since ? new Date(args.since.trim().replace(" ", "T")).getTime() : new Date().setHours(0, 0, 0, 0);
+    if (!Number.isFinite(since)) throw new Error(`--since: not a time: ${args.since}`);
+    const u: UsageView = await call(cfgOf(args), "GET", `/usage${qs({ since })}`);
+    if (args.json) return json(u);
+    const t = (x: number) => new Date(x).toLocaleString("sv-SE").slice(0, 16), d = (s: number) => `${Math.floor(s / 3600)}h${String(Math.floor(s / 60) % 60).padStart(2, "0")}m${String(Math.round(s) % 60).padStart(2, "0")}s`;
+    console.log(`${t(u.since)} to ${t(u.until)} (local time)`);
+    for (const s of u.spans) console.log(`  ${t(s.from)}  ${d((s.to - s.from) / 1000)}  ${s.kind}  queued=${s.queued} running=${s.running}  ${s.reasons.join(", ")}${s.holds.length ? `  (held: ${s.holds.join(",")})` : ""}`);
+    console.log("totals");
+    for (const [k, v] of Object.entries(u.totals).sort((a, b) => b[1] - a[1])) console.log(`  ${k.padEnd(16)} ${d(v)}  ${v}s`);
+    console.log(`  waiting, not counting no ready work: ${d(u.lostSec)}  ${u.lostSec}s`);
+    for (const n of u.notes) console.log(`note: ${n}`);
   },
 });
 
@@ -412,7 +436,7 @@ export const main = defineCommand({
     description: "Queue Claude Code threads, run them on your hosts, and get reports back. The coordinator's address and token come from WD_URL and WD_TOKEN, or ~/.config/wd/client.json (WD_CLIENT_CONFIG names another file).",
   },
   subCommands: {
-    submit, ls, status, send, priority, billing, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, hosts, repo,
+    submit, ls, status, send, priority, billing, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, usage: usageCmd, hosts, repo,
     coord, host, agent, mcp, "init-local": initLocal,
   },
 });
