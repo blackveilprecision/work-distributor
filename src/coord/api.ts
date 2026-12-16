@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { AgentThreads, EventsBatch, Heartbeat, HostState, HostView, Report, SubmitRequest, TurnEnd } from "../shared/types";
 import { parseRepo, type Config } from "./config";
-import { loadOf, threadView } from "./db";
+import { loadOf, pausesOf, threadView } from "./db";
 import { threadSteps } from "./steps";
 import { TOOLS, toolRoute } from "./tools";
 import { VERSION } from "../shared/version";
@@ -89,7 +89,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
         return json(r);
       }
       if (method === "GET" && !act) {
-        const t = s.get(id), v = { ...threadView(t), load: loadOf(s.db.turn(id, t.turns)) };
+        const t = s.get(id), v = { ...threadView(t), load: loadOf(s.db.turn(id, t.turns)), ...pausesOf(s.db, id, t.turns) };
         // last_message and reports are cut at 16000 chars; the turn keeps the whole text.
         if (url.searchParams.get("full")) {
           v.messages = s.db.all<{ n: number; result: string }>("SELECT n, result FROM turns WHERE thread=? AND result IS NOT NULL ORDER BY n", id).map((u) => ({ turn: u.n, text: u.result }));

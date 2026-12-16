@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { hostViews } from "../../src/coord/api";
+import { hostViews, makeHandler } from "../../src/coord/api";
 import { join } from "node:path";
 import { userLine } from "../../src/agent/launch";
 import { offWhy } from "../../src/coord/scheduler";
@@ -858,6 +858,55 @@ describe("overload: CPU pressure", () => {
     expect(beat(P(30), [40_000, 30_000, 170_000, 70_000], pz).resume).toEqual([]);   // 2.5 + 1 in use: a 1-core request does not fit
     h.advance(60_000);
     expect(beat(P(30), [40_000, 30_000, 230_000, 130_000], pz).resume).toEqual([{ thread: ids[0], epoch: 1 }]);   // 1 + 1
+  });
+});
+
+describe("overload: pause log", () => {
+  const P = (avg10: number, avg60 = avg10) => ({ avg10, avg60 });
+  const unit = (t: string, cpu: number, paused = false) => ({ thread: t, epoch: 1, turn: 1, running: true, cpuMs: cpu, memPeakMb: 10, paused });
+  // Two turns on host a; `busy` uses more CPU, so sustained pressure pauses it.
+  async function two() {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 30000 });
+    const calm = submit(h), busy = submit(h);
+    await h.sched.tick();
+    const beat = (p: ReturnType<typeof P>, cpu: number, paused: string[] = []) =>
+      h.sched.onHeartbeat(hb("a", { pressure: p, memAvailMb: 30000, units: [unit(calm, cpu), unit(busy, 3 * cpu)].map((u) => ({ ...u, paused: paused.includes(u.thread) })) }));
+    beat(P(10), 0);
+    h.advance(10_000);
+    expect(beat(P(95, 90), 10_000).pause).toEqual([{ thread: busy, epoch: 1 }]);
+    return { h, calm, busy, beat, status: async (id: string) => (await (await makeHandler(h.sched, h.reports)(new Request(`http://x/threads/${id}`, { headers: { authorization: "Bearer ct" } }))).json()) as any };
+  }
+
+  test("pause then resume: the turn report and the thread's status carry each interval and the total", async () => {
+    const { h, calm, busy, beat, status } = await two();
+    const t0 = h.clock.t;
+    expect(await status(busy)).toMatchObject({ pausedSec: 0, pauses: [{ start: t0, end: t0 }] });   // open: ends now
+    h.advance(90_000);
+    expect(beat(P(10), 20_000, [busy]).resume).toEqual([{ thread: busy, epoch: 1 }]);
+    const t1 = h.clock.t;
+    h.advance(60_000);
+    h.sched.onTurnEnd(turnEnd("a", busy, 1, 1));
+    const r = h.reports.pending("orch:x").find((x) => x.thread === busy)!;
+    expect(r).toMatchObject({ kind: "turn", pausedSec: 90, pauses: [{ start: t0, end: t1 }] });
+    expect(reportText(r)).toContain("paused=90s");
+    h.advance(600_000);
+    expect(await status(busy)).toMatchObject({ pausedSec: 90, pauses: [{ start: t0, end: t1 }] });
+    h.sched.onTurnEnd(turnEnd("a", calm, 1, 1));
+    const c = h.reports.pending("orch:x").find((x) => x.thread === calm)!;
+    expect([c.pausedSec, c.pauses, (await status(calm)).pauses]).toEqual([undefined, undefined, undefined]);   // never paused
+  });
+
+  test("a pause still open when the turn ends is closed at the end, in the report and afterwards", async () => {
+    const { h, busy, status } = await two();
+    const t0 = h.clock.t;
+    h.advance(120_000);
+    await h.sched.cancel(busy);
+    const r = h.reports.pending("orch:x").find((x) => x.thread === busy)!;
+    expect(r).toMatchObject({ kind: "final", state: "cancelled", pausedSec: 120, pauses: [{ start: t0, end: t0 + 120_000 }] });
+    h.advance(600_000);
+    expect(await status(busy)).toMatchObject({ pausedSec: 120, pauses: [{ start: t0, end: t0 + 120_000 }] });
+    expect(h.db.get<{ n: number }>("SELECT COUNT(*) n FROM pauses WHERE ended IS NULL")!.n).toBe(0);
   });
 });
 

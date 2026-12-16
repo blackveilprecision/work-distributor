@@ -41,11 +41,15 @@ export interface ThreadView {
   head: string | null; costUsd: number; lastMessage: string | null; reason: string | null;
   createdAt: number; updatedAt: number;
   load?: Load | null;          // GET /threads/:id: the host's load over the latest turn
+  pausedSec?: number; pauses?: Pause[];   // GET /threads/:id: the latest turn's overload pauses, as in a report
   messages?: { turn: number; text: string }[];   // ?full=1: every turn's whole result text, oldest first
 }
 
 // The host's 1-minute load average over a turn, from the heartbeats that arrived while it ran; null: none arrived.
 export interface Load { min: number; mean: number; max: number }
+// An interval in which the coordinator held a turn at the least CPU weight because its host was overloaded (epoch ms).
+// One still open ends at the time it is read, or when the turn ended.
+export interface Pause { start: number; end: number }
 
 export type ReportKind = "turn" | "final";
 export interface Report {
@@ -56,6 +60,7 @@ export interface Report {
   branch: string; head: string | null; pushed: boolean;
   turnCostUsd: number; turnSeconds: number;
   load?: Load | null;          // the host's load during the turn (absent on reports without a turn, and from older coordinators)
+  pausedSec?: number; pauses?: Pause[];   // the turn's overload pauses, oldest first, and their total; absent when it was never paused
   reason: string | null;       // for failures: launch stderr tail, "oom", "host lost", "stalled", "cap: ..."; a turn report also names paths the end-of-turn commit left out
   // The turn stopped on a usage limit: the account (null: the host's login), when it resets, and when the thread's host next has
   // a free account (now, when one is free). A send continues the same session there; wd does not retry by itself.

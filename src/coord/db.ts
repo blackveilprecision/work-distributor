@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { RepoCfg } from "./config";
-import type { Load, ThreadState, ThreadView } from "../shared/types";
+import type { Load, Pause, ThreadState, ThreadView } from "../shared/types";
 
 export interface ThreadRow {
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;
@@ -38,6 +38,11 @@ CREATE TABLE IF NOT EXISTS turns(thread TEXT, n INTEGER, epoch INTEGER, host TEX
   cpu_ms INTEGER DEFAULT 0, committed INTEGER DEFAULT 0, cpu_rate REAL DEFAULT 0, cpu_at INTEGER,
   paused_at INTEGER, frozen INTEGER DEFAULT 0, cpu_max REAL DEFAULT 0, calls TEXT, est_cpu REAL,
   load_min REAL, load_max REAL, load_sum REAL DEFAULT 0, load_n INTEGER DEFAULT 0, PRIMARY KEY(thread, n));
+-- Overload pauses (Scheduler.pace), one row per interval, ended NULL while paused; the turn's end closes an open one.
+CREATE TABLE IF NOT EXISTS pauses(thread TEXT, turn INTEGER, started INTEGER, ended INTEGER);
+CREATE INDEX IF NOT EXISTS pauses_turn ON pauses(thread, turn);
+CREATE TRIGGER IF NOT EXISTS pauses_end AFTER UPDATE OF ended ON turns WHEN NEW.ended IS NOT NULL AND OLD.ended IS NULL
+  BEGIN UPDATE pauses SET ended=NEW.ended WHERE thread=NEW.thread AND turn=NEW.n AND ended IS NULL; END;
 CREATE TABLE IF NOT EXISTS events(thread TEXT, turn INTEGER, "offset" INTEGER, next_offset INTEGER, line TEXT, at INTEGER,
   PRIMARY KEY(thread, turn, "offset"));
 CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, caller TEXT, thread TEXT, body TEXT, created INTEGER,
@@ -112,3 +117,8 @@ export function threadView(t: ThreadRow): ThreadView {
 const tenth = (n: number) => Math.round(n * 10) / 10;
 export const loadOf = (u: Pick<TurnRow, "load_min" | "load_max" | "load_sum" | "load_n"> | null): Load | null =>
   u?.load_n ? { min: tenth(u.load_min!), mean: tenth(u.load_sum / u.load_n), max: tenth(u.load_max!) } : null;
+export function pausesOf(db: Db, thread: string, turn: number): { pausedSec?: number; pauses?: Pause[] } {
+  const pauses = db.all<{ start: number; end: number | null }>(`SELECT started start, ended "end" FROM pauses WHERE thread=? AND turn=? ORDER BY started`, thread, turn)
+    .map((p) => ({ start: p.start, end: p.end ?? db.now() }));
+  return pauses.length ? { pausedSec: pauses.reduce((s, p) => s + p.end - p.start, 0) / 1000, pauses } : {};
+}

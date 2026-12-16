@@ -4,7 +4,7 @@ import type {
   StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, UnitStatus, HostView, QueueView, Schedule, AccountState,
 } from "../shared/types";
 import type { Config, HostCfg, RepoCfg } from "./config";
-import { Db, loadOf, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
+import { Db, loadOf, pausesOf, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
 import { MESSAGE_MAX, type Reports } from "./reports";
 import { steps } from "./steps";
 import { parseResult, USAGE_LIMIT } from "../shared/result";
@@ -194,7 +194,7 @@ export class Scheduler {
     const t = this.get(id);
     if (ISFINAL(t.state)) return t;
     if (t.state === "running") await this.kill(t, "killed");
-    this.finish(id, "cancelled", "cancelled by caller");
+    this.finish(id, "cancelled", "cancelled by caller", t.state === "running" ? pausesOf(this.db, id, t.turns) : {});
     return this.get(id);
   }
 
@@ -365,6 +365,8 @@ export class Scheduler {
       }
       for (const u of picks) {
         this.db.run("UPDATE turns SET paused_at=?, last_activity=? WHERE thread=? AND n=?", at, now, u.thread, u.n);
+        if (at) this.db.run("INSERT INTO pauses(thread,turn,started) VALUES(?,?,?)", u.thread, u.n, at);
+        else this.db.run("UPDATE pauses SET ended=? WHERE thread=? AND turn=? AND ended IS NULL", now, u.thread, u.n);
         u.paused_at = at;
       }
       if (picks.length) this.db.setMeta(key, String(now));
@@ -441,7 +443,7 @@ export class Scheduler {
     this.db.run("UPDATE turns SET ended=?, kind=?, cost=?, mem_peak=?, result=? WHERE thread=? AND n=?",
       now, b.kind, cost, b.kind === "oom" ? Math.max(b.memPeakMb, u.mem_max) : b.memPeakMb, r?.text ?? null, b.thread, b.turn);
     this.db.setThread(b.thread, { head: b.head ?? t.head, cost: total, last_message: r?.text ? r.text.slice(0, MESSAGE_MAX) : t.last_message });
-    const o: Partial<Report> = { message: r?.text ?? null, pushed: b.pushed, head: b.head ?? t.head, turnCostUsd: cost, turnSeconds: secs, load: loadOf(u) };
+    const o: Partial<Report> = { message: r?.text ?? null, pushed: b.pushed, head: b.head ?? t.head, turnCostUsd: cost, turnSeconds: secs, load: loadOf(u), ...pausesOf(this.db, u.thread, u.n) };
     const tail = b.stderrTail.slice(-1000);
     if (b.kind === "lost") {
       // The process vanished without an exit file (host reboot), and the epoch is current, so this is not an agent restart
@@ -506,7 +508,7 @@ export class Scheduler {
     const total = Math.max(t.cost, r?.totalCostUsd ?? 0), cost = total - t.cost, head = pushed ?? t.head;
     this.db.run("UPDATE turns SET cost=?, result=? WHERE thread=? AND n=?", cost, r?.text ?? null, t.id, t.turns);
     this.db.setThread(t.id, { head, cost: total, last_message: r?.text ? r.text.slice(0, MESSAGE_MAX) : t.last_message });
-    return { message: r?.text ?? null, head, pushed: !!pushed, turnCostUsd: cost, turnSeconds: (this.now() - u.started) / 1000, load: loadOf(u) };
+    return { message: r?.text ?? null, head, pushed: !!pushed, turnCostUsd: cost, turnSeconds: (this.now() - u.started) / 1000, load: loadOf(u), ...pausesOf(this.db, u.thread, u.n) };
   }
   private finish(id: string, state: ThreadState, reason: string | null, o: Partial<Report> = {}, report = true) {
     // A message delivered to a turn that never read it is lost with the thread: say so, so the caller can send it again.
@@ -637,7 +639,7 @@ export class Scheduler {
     for (const t of this.db.all<ThreadRow>("SELECT * FROM threads WHERE state='running' AND host IN (SELECT name FROM hosts WHERE state='lost')")) {
       this.db.run("UPDATE turns SET ended=?, kind='lost' WHERE thread=? AND ended IS NULL", now, t.id);
       this.db.setThread(t.id, { epoch: t.epoch + 1 });   // a reconnecting agent now holds a stale epoch and is told to stop
-      this.finish(t.id, "lost", "host lost", { load: loadOf(this.db.turn(t.id, t.turns)) });
+      this.finish(t.id, "lost", "host lost", { load: loadOf(this.db.turn(t.id, t.turns)), ...pausesOf(this.db, t.id, t.turns) });
     }
     for (const t of this.db.all<ThreadRow>(
       "SELECT * FROM threads WHERE state='running' AND IFNULL(reason,'')<>'host-asleep' AND host IN (SELECT name FROM hosts WHERE state='asleep')")) {

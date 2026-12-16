@@ -162,7 +162,7 @@ wd submit acme/shop "Redesign the order sync." --model opus --effort high   # --
 wd submit acme/shop "Port the parser." --max-load 8
                             # start only on a host whose load= is at most 8; wd queue says "worker-a: load 12 > 8"
 wd ls                       # this caller's threads
-wd status <id> [--full]     # --full: every turn's whole message (reports cut them at 16,000 chars); load: the host's load over the latest turn
+wd status <id> [--full]     # --full: every turn's whole message (reports cut them at 16,000 chars); load: the host's load over the latest turn; pausedSec, pauses: its overload pauses
 wd send <id> "Also add a regression test."   # or `wd send <id> -` to read it from stdin
 wd reports --pending        # unacknowledged reports
 wd reports --wait           # block until there is one, print it, exit 0
