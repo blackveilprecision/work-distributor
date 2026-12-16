@@ -69,6 +69,7 @@ describe("wd usage", () => {
     h.advance(60_000);
     h.db.setMeta("drain:a", "1");
     const t1 = submit(h, { billing: "session" });
+    submit(h, { billing: "session", requires: ["gpu"] });   // no host has the label: not counted against a
     for (let i = 0; i < 3; i++) { h.sched.onHeartbeat(hb("a", { accounts: ["x"] })); await h.sched.tick(); h.advance(60_000); }
     h.db.run("DELETE FROM meta WHERE k='drain:a'");
     h.sched.onHeartbeat(hb("a", { accounts: ["x"] }));

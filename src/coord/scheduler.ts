@@ -855,14 +855,15 @@ export class Scheduler {
   }
 
   // Once a minute, for `wd usage`: the hosts that did not take the first queued thread that waits, by the category of their
-  // reason (account hold, host state, floor, ...). A host only busy with running turns is left out: that is capacity used.
+  // reason (account hold, host state, floor, ...). A host only busy with running turns is left out: that is capacity used;
+  // so is one the thread could never run on (it lacks a required label).
   // why NULL: nothing queued waits.
   private sample() {
     const now = this.now(), last = this.db.get<{ at: number | null }>("SELECT MAX(at) at FROM usage")!.at ?? 0;
     if (now - last < SAMPLE_MS) return;
     const base = this.snapshot(), wait = this.plan(base).queued.find((p) => !p.host);
     const why = wait && Object.fromEntries(Object.entries(wait.why)
-      .filter(([h, w]) => !(BUSY.test(w) && base.get(h)!.run > 0)).map(([h, w]) => [h, category(w)]));
+      .filter(([h, w]) => !/^lacks label/.test(w) && !(BUSY.test(w) && base.get(h)!.run > 0)).map(([h, w]) => [h, category(w)]));
     this.db.run("INSERT OR REPLACE INTO usage(at,why) VALUES(?,?)", now, why ? JSON.stringify(why) : null);
   }
 
