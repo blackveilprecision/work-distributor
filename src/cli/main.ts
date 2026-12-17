@@ -176,6 +176,8 @@ const status = apiCmd("status", "Print one thread as JSON. Its lastMessage, like
 const billing = apiCmd("billing", "Change who pays for a thread's turns from its next one: api (the envFile's keys) or session (the stored subscription login). Prints the thread.",
   { ...thread, billing: { type: "positional", required: true, valueHint: "api|session", description: "api or session" } }, (a) => ["POST", `/threads/${a.id}/billing`, { billing: a.billing }]);
 
+const revive = apiCmd("revive", "Make a lost thread whose worktree was not released idle again, with its session and branch; send to it to go on. Prints the thread.",
+  thread, (a) => ["POST", `/threads/${a.id}/revive`]);
 const priority = apiCmd("priority", "Give a thread priority: placed before threads without it, and paused last on an overloaded host. Keeps its queued follow-ups. Prints the thread.",
   { ...thread, off: { type: "boolean", description: "Take the priority away instead" } }, (a) => ["POST", `/threads/${a.id}/priority`, { priority: !a.off }]);
 
@@ -455,7 +457,7 @@ export const main = defineCommand({
     description: "Queue Claude Code threads, run them on your hosts, and get reports back. The coordinator's address and token come from WD_URL and WD_TOKEN, or ~/.config/wd/client.json (WD_CLIENT_CONFIG names another file).",
   },
   subCommands: {
-    submit, ls, status, send, priority, billing, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, freeze, usage: usageCmd, hosts, repo,
+    submit, ls, status, send, revive, priority, billing, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, freeze, usage: usageCmd, hosts, repo,
     coord, host, agent, mcp, "init-local": initLocal,
   },
 });

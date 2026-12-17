@@ -117,6 +117,37 @@ describe("wd freeze", () => {
     expect(h.sched.liveThreads("a")).toContain(id);   // and the list, once unfrozen, still names it until it is released
   });
 
+  test("revive: a lost thread not released is idle again with its epoch and session, and resumes on the next send", async () => {
+    const { h, call } = await frozen();
+    const id = submit(h), done = submit(h);
+    await h.sched.tick();
+    h.sched.onTurnEnd(turnEnd("a", id, 1, 1)); h.sched.onTurnEnd(turnEnd("a", done, 1, 1));
+    await h.sched.send(id, "more");
+    h.advance(200_000); await h.sched.tick();
+    const lost = h.db.thread(id)!;
+    expect(lost).toMatchObject({ state: "lost", released: 0 });
+    expect((await call("POST", `/threads/${done}/revive`)).status).toBe(409);   // idle, not lost
+    expect((await call("POST", `/threads/${id}/revive`)).body).toMatchObject({ state: "idle", epoch: lost.epoch, turns: 1 });
+    expect(h.db.thread(id)).toMatchObject({ final_at: null, session_id: lost.session_id, branch: lost.branch });
+    await ready(h, ["a"]); await h.sched.send(id, "again"); await h.sched.tick();
+    expect(h.agent.started.at(-1)!.b).toMatchObject({ thread: id, turn: 2 });
+    expect(state(h, id)).toBe("running");
+    h.db.setThread(done, { state: "lost", released: 1 });
+    expect((await call("POST", `/threads/${done}/revive`)).status).toBe(409);
+  });
+
+  test("revive: a thread whose running turn its host lost (plain host lost) resumes its session on the next send", async () => {
+    const { h, call } = await frozen();
+    const id = submit(h);
+    await h.sched.tick();
+    h.advance(200_000); await h.sched.tick();
+    const lost = h.db.thread(id)!;
+    expect(lost).toMatchObject({ state: "lost", reason: "host lost", released: 0 });
+    expect((await call("POST", `/threads/${id}/revive`)).body).toMatchObject({ state: "idle", epoch: lost.epoch });
+    await ready(h, ["a"]); await h.sched.send(id, "go on"); await h.sched.tick();
+    expect(h.agent.started.at(-1)!.b).toMatchObject({ thread: id, turn: 2, resume: true, sessionId: lost.session_id, branch: lost.branch });
+  });
+
   test("agents: the heartbeat says frozen, an older agent gets no disk floor (it would empty .wd-tmp), and the orphan sweep gets no list", async () => {
     const { call, freeze, thaw } = await frozen();
     const beat = async (agentVersion: string) => (await call("POST", "/agent/heartbeat", { ...hb("a"), agentVersion }, "ta")).body;

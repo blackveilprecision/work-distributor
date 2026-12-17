@@ -169,6 +169,7 @@ wd reports --wait           # block until there is one, print it, exit 0
 wd ack <report id>
 wd release <id>             # remove the worktree; the branch stays pushed; no report (you asked for it)
 wd cancel <id>
+wd revive <id>              # a lost thread whose worktree was not released: idle again with its session; send to go on
 wd priority <id> [--off]    # move a queued thread ahead (or back) without losing its queued follow-ups; a running one is paused last on an overloaded host
 wd billing <id> api|session # switch who pays for a thread's next turns
 wd hosts [--repo <owner/name>]   # --repo: per host, why a thread of that repo would not start there

@@ -82,7 +82,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
     }
     if (method === "POST" && path === "/threads") return json({ ...s.submit(body as SubmitRequest), listening: reports.listening(body.caller) }, 201);
     if (method === "GET" && path === "/threads") return json(s.views(caller));
-    if ((m = path.match(/^\/threads\/([\w-]+)(?:\/(send|cancel|release|steps|priority|billing))?$/))) {
+    if ((m = path.match(/^\/threads\/([\w-]+)(?:\/(send|cancel|release|steps|priority|billing|revive))?$/))) {
       const [, id, act] = m;
       if (method === "GET" && act === "steps") {
         const num = (k: string) => (url.searchParams.has(k) ? Number(url.searchParams.get(k)) : undefined);
@@ -105,6 +105,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
         if (body?.billing !== "api" && body?.billing !== "session") return json({ error: "billing must be api or session" }, 400);
         return json(threadView(s.setBilling(id, body.billing)));
       }
+      if (method === "POST" && act === "revive") return json(threadView(s.revive(id)));
       if (method === "POST" && act === "priority") return json(threadView(s.setPriority(id, body?.priority !== false)));
       if (method === "POST" && act === "release") return json(threadView(await s.release(id)));
     }

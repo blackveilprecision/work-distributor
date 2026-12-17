@@ -203,6 +203,15 @@ export class Scheduler {
     return this.get(id);
   }
 
+  // Undo a lost end whose worktree is still there: the thread is idle again with its session, branch and epoch, and the
+  // next send resumes it. Its follow-ups went when it ended, so they have to be sent again.
+  revive(id: string) {
+    const t = this.get(id);
+    if (t.state !== "lost" || t.released) throw new HttpError(409, `only a lost thread that is not released can be revived (this one is ${t.state}${t.released ? ", released" : ""})`);
+    this.db.setThread(id, { state: "idle", idle_at: this.now(), final_at: null, reason: "revived by caller" });
+    return this.get(id);
+  }
+
   // Priority orders the queue and which turns an overloaded host pauses last, so it can change until the thread ends.
   setPriority(id: string, on: boolean) {
     const t = this.get(id);
