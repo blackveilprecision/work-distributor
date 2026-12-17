@@ -5,7 +5,7 @@ import type { Deliver, DoctorRequest, DoctorResult, Heartbeat, HeartbeatReply, R
 import { type AgentConfig, lastChars, loginPath, post, run } from "./config";
 import { accountNames, launch, readMeta, stopTurn, turnDir, turnKey, userLine, quotaArgs, weightArgs } from "./launch";
 import { probe } from "./probe";
-import { SWEEP_EVERY_MS, sweepOrphans } from "./sweep";
+import { SWEEP_EVERY_MS, sweepOrphans, trimCaches, trimming } from "./sweep";
 import { type Active, type Ctx, deliverTurnEnd, tailTurn } from "./tail";
 import { ensureMirror, git, prepareWorktree, releaseWorktree, wtPath } from "./workspace";
 
@@ -33,6 +33,7 @@ async function start(ctx: Ctx, s: StartTurn): Promise<void> {
   ctx.preparing.set(key, s);
   void (async () => {
     try {
+      await trimming.get(s.thread);
       const wt = await prepareWorktree(cfg, s);
       track(ctx, await launch(cfg, s, wt));
     } catch (e) {
@@ -117,6 +118,7 @@ async function beat(ctx: Ctx) {
   set(reply?.pause, (a) => weightArgs(a.meta.unit!, true, a.meta.s.cpuWeight));
   set(reply?.resume, (a) => weightArgs(a.meta.unit!, false, a.meta.s.cpuWeight));
   set(reply?.quota, (a, st) => quotaArgs(a.meta.unit!, st.cores));
+  if (reply?.diskFloorBytes && !trim) trim = trimCaches(ctx, reply.diskFloorBytes).catch((e) => console.error("wd agent: cache trim:", e)).finally(() => { trim = null; });
   // In the background: heartbeats go on while the binary downloads, or a slow download gets the host marked lost.
   if (!updating && !ctx.preparing.size && wantUpdate(reply?.version, cfg.autoUpdate)) {   // not while a worktree is being set up for a start
     const v = reply!.version!;
@@ -127,7 +129,7 @@ async function beat(ctx: Ctx) {
     }, (e) => console.error(`wd agent: update to ${v} failed (retrying in 10 minutes):`, (e as Error).message)).finally(() => { updating = null; });
   }
 }
-let updating: Promise<void> | null = null;
+let updating: Promise<void> | null = null, trim: Promise<unknown> | null = null;
 
 export async function startAgent(cfg: AgentConfig) {
   mkdirSync(cfg.dataDir, { recursive: true });

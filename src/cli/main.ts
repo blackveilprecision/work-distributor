@@ -238,7 +238,7 @@ const hosts = defineCommand({
     for (const h of all)
       console.log([h.name, h.state, h.draining ? "draining" : "", h.reservedFor ? `reserved=${h.reservedFor}` : "", h.schedule ? offText(h) : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), disk(h), accountsText(h),
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
-        h.reason ?? "", h.loginError && !h.reason?.includes(h.loginError) ? `login: ${h.loginError}` : "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : ""].filter(Boolean).join("\t"));
+        h.reason ?? "", h.loginError && !h.reason?.includes(h.loginError) ? `login: ${h.loginError}` : "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : "", h.releaseFailed?.length ? `release failed: ${h.releaseFailed.join("; ")}` : ""].filter(Boolean).join("\t"));
   },
 });
 

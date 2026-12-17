@@ -172,11 +172,28 @@ export async function pushWork(cfg: AgentConfig, thread: string, branch: string,
   return { head, pushed: false, pushError: `HEAD ${why}; HEAD ${q.ok ? `was pushed to ${branch}-head` : `failed to push: ${q.err.slice(-800)}`}`, skipped: note };
 }
 
+// Unique work goes to the thread's branch before a worktree is removed, as at the end of a turn: leftovers outside cache
+// directories are committed, and commits no origin branch has are pushed (a stalled turn left 4 edited files behind).
+// Work that cannot be saved keeps the worktree: this throws, and the release fails visibly and is retried.
+async function saveWork(cfg: AgentConfig, thread: string, wt: string) {
+  await commitLeftovers(cfg, wt, "wd: uncommitted work at release");
+  if ((await git(cfg, wt, ["status", "--porcelain", "--untracked-files=no"])).out) throw new Error(`kept ${wt}: uncommitted changes could not be committed`);
+  // Commits since the worktree's base: one rewritten out of origin's history is not the thread's work.
+  const base = existsSync(wt + ".base") ? [readFileSync(wt + ".base", "utf8").trim()] : [];
+  const unpushed = async () => Number((await git(cfg, wt, ["rev-list", "--count", "HEAD", "--not", "--remotes=origin", ...base])).out || 0);
+  if (!(await unpushed())) return;
+  // A detached HEAD goes to the default branch name; pushWork never rewinds a branch.
+  const p = await pushWork(cfg, thread, (await git(cfg, wt, ["symbolic-ref", "-q", "--short", "HEAD"])).out || `wd/${thread}`, false);
+  const n = await unpushed();
+  if (n) throw new Error(`kept ${wt}: ${n} commit(s) not on origin: ${p.pushError ?? "not pushed"}`);
+}
+
 export async function releaseWorktree(cfg: AgentConfig, thread: string): Promise<void> {
   const wt = wtPath(cfg, thread);
   // The worktree knows its mirror, so a release needs no repo id.
   const common = existsSync(wt) ? (await git(cfg, wt, ["rev-parse", "--git-common-dir"])).out : "";
   const mirror = common ? resolve(wt, common) : null;
+  if (mirror) await saveWork(cfg, thread, wt);
   if (mirror) await git(cfg, mirror, ["worktree", "remove", "--force", wt]);
   rmSync(wt, { recursive: true, force: true });
   rmSync(wt + ".base", { force: true });

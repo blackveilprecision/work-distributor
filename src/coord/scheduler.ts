@@ -51,6 +51,7 @@ const DAY = 86_400_000;
 const TTL_HOURS = 6;   // an idle thread keeps its worktree (with its build output, often 8-28 GB) this long
 // Events (the step log behind `wd tail`) are kept this long after a thread ends; the report keeps the result.
 const EVENTS_KEEP = 3 * DAY;
+const RELEASE_RETRY_MS = 10 * 60_000;   // a failed release waits this long before cleanup tries it again
 // A thread still queued after this long gets one report saying why, unless some host it could run on is only busy.
 const QUEUE_WAIT_MS = 15 * 60_000, SILENT_MS = 30 * 60_000;
 // fit() reasons that clear by themselves as turns end or a check runs; any other reason needs someone to act.
@@ -63,6 +64,8 @@ const DEFAULT_CPU = { small: 1, heavy: 4 };
 // CPU pressure is overload only while the host is also this busy (%): tasks throttled at their unit's quota count as
 // waiting, so a host with idle cores read 65-81% pressure.
 const BUSY_PCT = 90;
+// The disk floor in bytes: the larger of a fixed size and a share of the disk, so a big disk keeps no more than it needs.
+const diskFloor = (p: Probe, f: Config["floors"]) => Math.max(f.diskFreeGb * 1e9, (p.diskTotalBytes ?? 0) * f.diskFreePct / 100);
 const overloaded = (p: Probe, avg: number, floor: number) => avg >= floor && (p.cpuBusyPct ?? 100) >= BUSY_PCT;
 // Once a turn on a host has been paused this long, every turn there gets a quota of its request instead of twice it, so the
 // pressure can drop and the paused turns resume: two turns using their 2x on 12 cores kept four paused for good.
@@ -116,6 +119,8 @@ export class Scheduler {
   // Send id -> the turn ("epoch-turn") it was offered to, and whether that turn took it. Lost on a restart, which only
   // offers each send again: the agent adds a uuid to a turn's input once.
   private offered = new Map<number, { turn: string; ok: boolean }>();
+  // Thread -> its last failed release, until one goes through. Lost on a restart, which only means an earlier retry.
+  private releaseFailed = new Map<string, { host: string; error: string; at: number }>();
   constructor(public db: Db, public cfg: Config, public agent: AgentClient, public reports: Reports, public now: () => number = Date.now) { this.started = now(); }
 
   // Hosts and repos: coord.json entries plus the ones registered through the API. Read on every use, so a registration takes effect at once; coord.json wins on a clash.
@@ -256,7 +261,7 @@ export class Scheduler {
     this.accountDrift(hb);
     const l = p.load1;   // every unended turn here sees this heartbeat's load: the load its report gives
     if (l !== undefined) this.db.run("UPDATE turns SET load_min=MIN(IFNULL(load_min,?),?), load_max=MAX(IFNULL(load_max,?),?), load_sum=load_sum+?, load_n=load_n+1 WHERE host=? AND ended IS NULL", l, l, l, l, l, hb.host);
-    return { stop, version: VERSION, ...(state === "ok" ? this.pace(hb.host, p, hb.units) : {}) };
+    return { stop, version: VERSION, ...(p.diskTotalBytes ? { diskFloorBytes: diskFloor(p, this.cfg.floors) } : {}), ...(state === "ok" ? this.pace(hb.host, p, hb.units) : {}) };
   }
 
   // Every account name any host has reported (a token or a .token.disabled), kept so an account gone from every host is
@@ -531,8 +536,14 @@ export class Scheduler {
     try {
       await this.agent.release(t.host, { thread: t.id });
       this.db.setThread(t.id, { released: 1 });
-    } catch { /* retried by cleanup */ }
+      this.releaseFailed.delete(t.id);
+    } catch (e) {
+      const error = (e as Error).message.slice(0, 300);
+      this.releaseFailed.set(t.id, { host: t.host, error, at: this.now() });
+      console.error(`wd coord: release of ${t.id} on ${t.host} failed, retried in 10 min: ${error}`);
+    }
   }
+  releaseFailures(host: string) { return [...this.releaseFailed].filter(([, f]) => f.host === host).map(([id, f]) => `${id}: ${f.error}`); }
 
   // p90 of the last 20 turns of the repo's threads of the same size. Sizes keep their own history, so a read-only review
   // (small) is not sized like the builds (heavy) of the same repo, and light turns cannot shrink a heavy thread's estimate.
@@ -722,12 +733,11 @@ export class Scheduler {
     if (doc && !doc.ok) return `doctor failed: ${doc.output.trim().split("\n").pop()!.slice(0, 160)}`;
     // Checked whatever back is, so a thread waiting only for a quieter host holds none.
     if (t.max_load != null && (p.load1 ?? 0) > t.max_load) return `load ${+(p.load1 ?? 0).toFixed(1)} > ${t.max_load}`;
-    // The floor is the larger of a fixed size and a share of the disk, so a big disk keeps no more than it needs.
     // shortcut: an agent before 0.4.76 reports no bytes, so it is held to the percentage alone; agents update themselves, drop this then.
     if (p.diskFreeBytes == null || !p.diskTotalBytes) {
       if (p.diskFreePct < f.diskFreePct) return `disk ${p.diskFreePct}% free, floor ${f.diskFreePct}%`;
     } else {
-      const floorGb = Math.max(f.diskFreeGb, p.diskTotalBytes / 1e9 * f.diskFreePct / 100), freeGb = p.diskFreeBytes / 1e9;
+      const floorGb = diskFloor(p, f) / 1e9, freeGb = p.diskFreeBytes / 1e9;
       if (freeGb < floorGb) return `disk ${+freeGb.toFixed(1)} GB free, floor ${+floorGb.toFixed(1)} GB`;   // before full: it won't clear
     }
     if (s.max !== null && s.run >= s.max) return `full ${s.run}/${s.max}`;
@@ -836,10 +846,13 @@ export class Scheduler {
     for (const t of this.db.all<ThreadRow>(
       "SELECT * FROM threads WHERE state='idle' AND idle_at+COALESCE(ttl_hours,?)*3600000<? AND NOT EXISTS(SELECT 1 FROM sends WHERE thread=threads.id)", TTL_HOURS, now))
       this.finish(t.id, "done", "ttl");
+    // Every final thread is released at once: the agent pushes its unique work first or keeps the worktree, so a wait
+    // (24 h, once) saved nothing and kept a lost thread's 8 GB. Any host that heartbeats takes a release, one refused
+    // for a full disk most of all; normal admission stays with fit().
     for (const t of this.db.all<ThreadRow>(
-      `SELECT * FROM threads WHERE released=0 AND host IS NOT NULL
-       AND (state='done' OR (state IN ('failed','lost','stalled','cancelled') AND final_at<?))`, now - DAY)) {
-      if (this.db.host(t.host!)?.state === "ok") await this.free(t);
+      "SELECT * FROM threads WHERE released=0 AND host IS NOT NULL AND state IN ('done','failed','lost','stalled','cancelled')")) {
+      const f = this.releaseFailed.get(t.id), st = this.db.host(t.host!)?.state;
+      if ((st === "ok" || st === "refused") && !(f && now - f.at < RELEASE_RETRY_MS)) await this.free(t);
     }
     this.db.run("DELETE FROM usage WHERE at<?", now - 30 * DAY);
     if (this.db.run("DELETE FROM events WHERE thread IN (SELECT id FROM threads WHERE final_at<?)", now - EVENTS_KEEP).changes)

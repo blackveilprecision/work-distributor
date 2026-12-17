@@ -1153,26 +1153,62 @@ describe("sends and cleanup", () => {
     expect(h.db.thread(id)).toMatchObject({ state: "done", released: 0 });
     h.agent.down.clear();
     await h.sched.tick();
+    expect(h.agent.released).toEqual([]);   // a failed release is tried again 10 min later
+    h.advance(10 * 60_000); h.sched.onHeartbeat(hb("a"));
+    await h.sched.tick();
     expect(h.agent.released).toEqual([{ host: "a", b: { thread: id } }]);
     expect(h.db.thread(id)!.released).toBe(1);
     expect(h.reports.pending("orch:x").map((r) => r.kind)).toEqual(["turn"]);
     expect(() => h.sched.release("nope")).toThrow();
   });
 
-  test("ttl: an idle thread past ttlHours becomes done and is released; final threads are released after 24 h", async () => {
+  test("ttl: an idle thread past ttlHours becomes done and is released; failed, stalled, lost and cancelled threads at once", async () => {
+    const h = harness();
+    await ready(h, ["a"]);
+    const id = submit(h, { ttlHours: 1 }), f = submit(h), c = submit(h);
+    await h.sched.tick();
+    h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
+    h.sched.onTurnEnd(turnEnd("a", f, 1, 1, { kind: "launch-failed", result: null }));
+    await h.sched.cancel(c);
+    await h.sched.tick();
+    expect(h.agent.released.map((r) => r.b.thread).sort()).toEqual([c, f].sort());
+    h.advance(3_700_000); h.sched.onHeartbeat(hb("a"));
+    await h.sched.tick();
+    expect(state(h, id)).toBe("done");
+    expect(h.agent.released.map((r) => r.b.thread).slice(2)).toEqual([id]);
+  });
+
+  test("a host refused for a full disk still gets its releases, a failed one is retried after 10 min and shown; new threads wait", async () => {
     const h = harness();
     await ready(h, ["a"]);
     const id = submit(h, { ttlHours: 1 }), f = submit(h);
     await h.sched.tick();
     h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
-    h.sched.onTurnEnd(turnEnd("a", f, 1, 1, { kind: "launch-failed", result: null }));
-    h.advance(3_700_000); h.sched.onHeartbeat(hb("a"));
+    const full = { diskFreeGb: 10, problems: ["disk almost full (2% free)"] };   // as the agent's probe reports it under diskMinPct
+    h.advance(3_700_000);
+    expect(h.sched.onHeartbeat(hb("a", full)).diskFloorBytes).toBe(25e9);   // 5% of the 500 GB disk is over 20 GB
+    expect(h.db.host("a")!.state).toBe("refused");
+    h.agent.down.add("a");
     await h.sched.tick();
     expect(state(h, id)).toBe("done");
+    expect(h.db.thread(id)!.released).toBe(0);
+    expect(hostViews(h.sched).find((x) => x.name === "a")!.releaseFailed).toEqual([`${id}: unreachable`]);
+    h.agent.down.clear();
+    const later = submit(h);
+    await h.sched.tick();
+    expect(h.agent.released).toEqual([]);   // not before 10 min
+    h.advance(10 * 60_000); h.sched.onHeartbeat(hb("a", full));
+    await h.sched.tick();
     expect(h.agent.released.map((r) => r.b.thread)).toEqual([id]);
-    h.advance(24 * 3600_000); h.sched.onHeartbeat(hb("a"));
+    expect(h.db.thread(id)!.released).toBe(1);
+    expect(hostViews(h.sched).find((x) => x.name === "a")!.releaseFailed).toEqual([]);
+    h.sched.onTurnEnd(turnEnd("a", f, 1, 1, { kind: "launch-failed", result: null }));   // failed: released at once
+    h.sched.onHeartbeat(hb("a", { diskFreeGb: 22 }));   // back over diskMinPct, still under the floor
     await h.sched.tick();
     expect(h.agent.released.map((r) => r.b.thread)).toEqual([id, f]);
+    expect(state(h, later)).toBe("queued");
+    expect(h.agent.started).toHaveLength(2);
+    expect(h.sched.eligibility("o/app")).toEqual({ a: "disk 22 GB free, floor 25 GB" });
   });
 
   test("ttl: without ttlHours an idle thread lives 6 h; an explicit ttlHours still holds", async () => {

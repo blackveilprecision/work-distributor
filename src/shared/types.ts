@@ -94,6 +94,7 @@ export interface HostView {
   accountStates: AccountState[];   // every account the coordinator expects, as this host has it
   doctorFailed: string[];      // repos whose doctor fails here: none of their threads go to this host
   doctorPending?: string[];    // repos whose doctor has not run here yet
+  releaseFailed?: string[];    // "<thread>: <error>" for worktrees whose last release failed here; retried every 10 min
   why?: string | null;         // GET /hosts?repo=: why a thread of that repo cannot start here now; null when it can
 }
 
@@ -155,7 +156,8 @@ export interface StopTurn { thread: string; epoch: number }
 // added twice; a result's user_message_uuids lists it once claude has taken it. 409: the turn will not take it (stale,
 // ending, pi, under 10% of its runtime left), so it waits for a follow-up turn.
 export interface Deliver { thread: string; epoch: number; turn: number; uuid: string; text: string }
-export interface Release { thread: string }       // remove worktree + tmp, release lane
+// Remove worktree + tmp, release lane. The agent first commits and pushes unique work; one it cannot push keeps the worktree and fails the release.
+export interface Release { thread: string }
 export interface DoctorRequest { repoId: string; repoUrl: string; command: string }
 export interface DoctorResult { ok: boolean; output: string }   // output tail, 4000 chars
 
@@ -182,8 +184,9 @@ export interface UnitStatus { thread: string; epoch: number; turn: number; runni
 export interface Heartbeat { host: string; agentVersion: string; probe: Probe; units: UnitStatus[]; labels?: string[]; maxThreads?: number; accounts?: string[]; disabledAccounts?: string[] }
 // Coordinator answers a heartbeat with units to stop (stale epochs, cancelled threads).
 // pause/resume: lower these turns to the least CPU weight or restore their own; quota: set these turns' CPUQuota to `cores`.
-// Each is sent until the agent reports the turn so.
-export interface HeartbeatReply { stop: StopTurn[]; version?: string; pause?: StopTurn[]; resume?: StopTurn[]; quota?: (StopTurn & { cores: number })[] }   // version: the coordinator's; an older agent updates itself to it
+// Each is sent until the agent reports the turn so. version: the coordinator's; an older agent updates itself to it.
+// diskFloorBytes: the disk floor; under it the agent trims the build caches of worktrees without a turn.
+export interface HeartbeatReply { stop: StopTurn[]; version?: string; pause?: StopTurn[]; resume?: StopTurn[]; quota?: (StopTurn & { cores: number })[]; diskFloorBytes?: number }
 
 export interface EventsBatch {
   host: string; thread: string; epoch: number; turn: number;

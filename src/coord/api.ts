@@ -29,7 +29,7 @@ export function hostViews(s: Scheduler, repo?: string): HostView[] {
       memTotalMb: p.memTotalMb, memAvailMb: p.memAvailMb, diskFreePct: p.diskFreePct, diskFreeGb: p.diskFreeBytes == null ? null : +(p.diskFreeBytes / 1e9).toFixed(1), load1: p.load1 ?? 0, loadLimit: +(p.cores * s.cfg.floors.loadPerCore).toFixed(1), cpuBusyPct: p.cpuBusyPct ?? null, cpuPressure: p.cpuPressure ?? null, paused: slot.paused, cpuRequested: slot.cpu, cpuScore: p.cpuScore ?? null,
       running: slot.run, maxThreads: slot.max, draining: slot.drain, reservedFor: slot.reserve, schedule: s.schedule(name),
       agentVersion: hb.agentVersion ?? null, claudeVersion: p.claudeVersion, loginExpiresAt: p.loginExpiresAt, loginError: p.loginOk ? null : p.loginError,
-      piVersion: p.piVersion ?? null, piOk: p.piOk ?? false, piError: p.piError ?? null, accounts: hb.accounts ?? [], accountStates: s.accountStates(hb), lastSeenAt: row.seen, doctorFailed, doctorPending, ...why };
+      piVersion: p.piVersion ?? null, piOk: p.piOk ?? false, piError: p.piError ?? null, accounts: hb.accounts ?? [], accountStates: s.accountStates(hb), lastSeenAt: row.seen, doctorFailed, doctorPending, releaseFailed: s.releaseFailures(name), ...why };
   });
 }
 

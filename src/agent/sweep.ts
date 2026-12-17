@@ -2,7 +2,8 @@
 // lost with its host, an agent that crashed mid-turn). The coordinator's list is the only authority: without it, nothing
 // is removed. A thread with a turn that may still run is never touched, and neither is anything younger than a day, which
 // also covers a start the coordinator has claimed but this agent has not been told about yet.
-import { existsSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, statfsSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { AgentThreads } from "../shared/types";
 import { get } from "./config";
@@ -14,11 +15,14 @@ export const SWEEP_EVERY_MS = 6 * 3600_000;
 const OLD_MS = 24 * 3600_000;
 const ls = (dir: string) => (existsSync(dir) ? readdirSync(dir) : []);
 const threadOf = (turnKey: string) => turnKey.replace(/-\d+-\d+$/, "");
-const old = (p: string) => { try { return Date.now() - statSync(p).mtimeMs > OLD_MS; } catch { return false; } };
+const mtime = (p: string) => { try { return statSync(p).mtimeMs; } catch { return 0; } };
+const old = (p: string) => { const m = mtime(p); return m > 0 && Date.now() - m > OLD_MS; };
 
 // True when a turn of this thread is tailed, being prepared, or has a live process (an unreadable meta counts as live).
+const claimed = (ctx: Ctx, thread: string) =>
+  [...ctx.active.values()].some((a) => a.meta.s.thread === thread) || [...ctx.preparing.values()].some((s) => s.thread === thread);
 async function busy(ctx: Ctx, thread: string): Promise<boolean> {
-  if ([...ctx.active.values()].some((a) => a.meta.s.thread === thread) || [...ctx.preparing.values()].some((s) => s.thread === thread)) return true;
+  if (claimed(ctx, thread)) return true;
   const turns = join(ctx.cfg.dataDir, "turns");
   for (const n of ls(turns)) {
     const dir = join(turns, n);
@@ -80,7 +84,7 @@ export async function sweepOrphans(ctx: Ctx): Promise<string[]> {
     if (n.endsWith(".base") && existsSync(path.slice(0, -5))) continue;   // goes with its worktree
     const thread = n.endsWith(".base") ? n.slice(0, -5) : n;
     if (!(await orphan(thread, path))) continue;
-    await releaseWorktree(cfg, thread);   // also removes a lone .base file
+    try { await releaseWorktree(cfg, thread); } catch (e) { console.error(`wd agent: orphan sweep: ${(e as Error).message}`); continue; }   // also removes a lone .base file
     did(`worktree ${thread}`);
   }
   const turns = join(cfg.dataDir, "turns");
@@ -95,5 +99,33 @@ export async function sweepOrphans(ctx: Ctx): Promise<string[]> {
     await sweepAgentWorktrees(ctx, join(repos, n), did);
     await git(cfg, join(repos, n), ["worktree", "prune"]);
   }
+  return removed;
+}
+
+// A start of a thread whose caches are being trimmed waits for the trim (server.ts), so no build runs in a target/ being removed.
+export const trimming = new Map<string, Promise<unknown>>();
+const TRIM_AT = 1.1, TRIM_TO = 1.5;   // trim near the coordinator's disk floor, until this far over it
+
+// Under (or near) the disk floor, the build caches (untracked directories with a CACHEDIR.TAG, such as cargo's target/) and
+// the $TMPDIR scratch (.wd-tmp) of worktrees with no turn go, least recently used first, until the disk is well over the
+// floor. Sources, commits and the branch stay, so a follow-up still resumes there and only builds cold. Returns what it removed, one line each (also logged).
+export async function trimCaches(ctx: Ctx, floor: number): Promise<string[]> {
+  const { cfg } = ctx, wt = join(cfg.dataDir, "wt"), removed: string[] = [];
+  const free = () => { const f = statfsSync(cfg.dataDir); return f.bavail * f.bsize; };
+  if (free() >= floor * TRIM_AT) return removed;
+  const used = (thread: string) => Math.max(mtime(join(wt, thread)), ...ls(join(cfg.dataDir, "turns")).filter((n) => threadOf(n) === thread).map((n) => mtime(join(cfg.dataDir, "turns", n))));
+  for (const thread of ls(wt).filter((n) => !n.endsWith(".base")).sort((a, b) => used(a) - used(b))) {
+    if (free() >= floor * TRIM_TO) break;
+    if ((await busy(ctx, thread)) || claimed(ctx, thread)) continue;   // claimed again: a start may have come in meanwhile
+    const dir = join(wt, thread), work = (async () => {
+      // shortcut: only wholly untracked directories that carry the tag themselves are found; walk them if a cache hides deeper.
+      for (const p of (await git(cfg, dir, ["ls-files", "-o", "--directory", "-z"])).out.split("\0"))
+        if (p.endsWith("/") && existsSync(join(dir, p, "CACHEDIR.TAG"))) { await rm(join(dir, p), { recursive: true, force: true }); removed.push(`${thread}/${p}`); }
+      if (ls(join(dir, ".wd-tmp")).length) { await rm(join(dir, ".wd-tmp"), { recursive: true, force: true }); mkdirSync(join(dir, ".wd-tmp")); removed.push(`${thread}/.wd-tmp/`); }
+    })();
+    trimming.set(thread, work);
+    try { await work; } finally { trimming.delete(thread); }
+  }
+  if (removed.length) console.log(`wd agent: disk under the floor, removed build caches: ${removed.join(", ")}`);
   return removed;
 }

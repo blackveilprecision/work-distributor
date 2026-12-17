@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { harness, sh, until } from "./harness";
-import { sweepOrphans } from "../../src/agent/sweep";
+import { sweepOrphans, trimCaches } from "../../src/agent/sweep";
 import { claudeArgs, envScript, runScript, turnEnv } from "../../src/agent/launch";
 
 setDefaultTimeout(45_000);
@@ -497,6 +497,28 @@ describe("release, doctor, probe", () => {
     expect(h.originHead("wd/t1")).not.toBeNull();
   });
 
+  test("release saves unique work first: leftovers outside caches are committed and pushed; work it cannot push keeps the worktree", async () => {
+    await h.call("/start", h.turn({ prompt: "x" }));
+    await endOf();
+    const wt = join(h.cfg.dataDir, "wt/t1");
+    writeFileSync(join(wt, "README"), "edited\n");                // a stalled turn's edit
+    sh(wt, "git", "commit", "-q", "--allow-empty", "-m", "local");   // a commit never pushed
+    mkdirSync(join(wt, "target"));
+    writeFileSync(join(wt, "target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+    writeFileSync(join(wt, "target/big.o"), "build output\n");
+    renameSync(h.origin, h.origin + ".away");                        // origin unreachable: the push fails
+    const r = await h.call("/release", { thread: "t1" });
+    expect(r.status).toBe(500);
+    expect(r.body.error).toMatch(/^kept .*wt\/t1: 2 commit\(s\) not on origin/);
+    expect(readFileSync(join(wt, "README"), "utf8")).toBe("edited\n");
+    renameSync(h.origin + ".away", h.origin);
+    expect((await h.call("/release", { thread: "t1" })).body.ok).toBe(true);
+    expect(existsSync(wt)).toBe(false);
+    expect(sh(h.origin, "git", "show", "wd/t1:README")).toBe("edited");
+    expect(sh(h.origin, "git", "log", "--format=%s", "wd/t1")).toStartWith("wd: uncommitted work at release\nlocal");
+    expect(sh(h.origin, "git", "ls-tree", "-r", "--name-only", "wd/t1")).not.toContain("target/");
+  }, 60_000);
+
   test("release of a running thread stops it first", async () => {
     const t = h.turn({ prompt: "SLEEP:60" });
     await h.call("/start", t);
@@ -650,6 +672,31 @@ describe("orphan sweep", () => {
     expect(sh(mirror, "git", "worktree", "list")).not.toContain("wf_1-1");
     expect(sh(mirror, "git", "show", "worktree-wf_1-1:edit.txt")).toBe("agent work");
     expect(sh(mirror, "git", "ls-tree", "-r", "--name-only", "worktree-wf_1-1")).not.toContain("target/");
+  });
+
+  test("under the disk floor the build caches and scratch of worktrees without a turn go, least recently used first; sources stay", async () => {
+    const D = h.cfg.dataDir, t = (thread: string, prompt: string) => h.turn({ thread, branch: `wd/${thread}`, prompt });
+    for (const th of ["t2", "t1"]) { await h.call("/start", t(th, "x")); await endOf(th); }
+    await h.call("/start", t("t3", "SLEEP:60"));
+    await until(() => [...h.agent.ctx.active.values()].find((a) => a.meta.s.thread === "t3" && a.running), 5000);
+    for (const th of ["t1", "t2", "t3"]) {
+      mkdirSync(join(D, "wt", th, "target"));
+      writeFileSync(join(D, "wt", th, "target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+      mkdirSync(join(D, "wt", th, "notcache"));
+      writeFileSync(join(D, "wt", th, "notcache/f"), "x\n");
+    }
+    writeFileSync(join(D, "wt/t1/.wd-tmp/scratch"), "x\n");
+    for (const p of [join(D, "wt/t1"), join(D, "turns/t1-1-1")]) age(p, 30);   // t1 last used before t2
+    for (const p of [join(D, "wt/t2"), join(D, "turns/t2-1-1")]) age(p, 2);
+    expect(await trimCaches(h.agent.ctx, 1)).toEqual([]);   // over the floor: nothing goes
+    expect(await trimCaches(h.agent.ctx, Number.MAX_SAFE_INTEGER)).toEqual(["t1/target/", "t1/.wd-tmp/", "t2/target/", "t2/.wd-tmp/"]);
+    for (const th of ["t1", "t2"]) {
+      expect(existsSync(join(D, "wt", th, "target"))).toBe(false);
+      for (const p of ["README", "notcache/f", ".wd-tmp"]) expect(existsSync(join(D, "wt", th, p))).toBe(true);
+    }
+    expect(readdirSync(join(D, "wt/t1/.wd-tmp"))).toEqual([]);
+    expect(existsSync(join(D, "wt/t3/target/CACHEDIR.TAG"))).toBe(true);   // its turn runs
+    await h.call("/stop", { thread: "t3", epoch: 1 });
   });
 
   test("it runs when the agent starts", async () => {
