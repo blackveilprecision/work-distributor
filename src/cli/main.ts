@@ -3,7 +3,7 @@
 import { appendFileSync } from "node:fs";
 import { defineCommand, renderUsage, runCommand, type ArgsDef, type CommandDef, type ParsedArgs } from "citty";
 import { ack, call, loadCfg, qs, reportText, type Cfg } from "./client.ts";
-import { type Effort, EFFORTS, type HostView, type QueueView, type Report, type Steps, type SubmitResponse, type ThreadView, type UsageView } from "../shared/types.ts";
+import { type Effort, EFFORTS, type Freeze, type HostView, type QueueView, type Report, type Steps, type SubmitResponse, type ThreadView, type UsageView } from "../shared/types.ts";
 import { VERSION } from "../shared/version.ts";
 
 const json = (v: unknown) => console.log(JSON.stringify(v));
@@ -52,6 +52,7 @@ async function tail(cfg: Cfg, id: string, v: { n?: string; turn?: string; follow
 
 export function queueText(q: QueueView): string {
   const out: string[] = [];
+  if (q.freeze) out.push(freezeText(q.freeze));
   if (q.holdUntil) out.push(`usage-limit hold (host login) until ${new Date(q.holdUntil).toISOString()}`);
   for (const [a, at] of Object.entries(q.accountHolds ?? {})) out.push(`usage-limit hold on account ${a} until ${new Date(at).toISOString()}`);
   out.push(`queued (${q.queued.length})`);
@@ -77,6 +78,7 @@ const runs = (h: HostView) => `${h.running}${h.maxThreads === null ? "" : `/${h.
 // Cores requested by running turns (what placement counts), % of the cores busy, the load average, turns paused for
 // CPU pressure, and the agent's single-core benchmark. Pressure itself is in `wd hosts --json`.
 const cpu = (h: HostView) => `requested=${h.cpuRequested}/${h.cores}${h.cpuBusyPct !== null ? ` cpu=${h.cpuBusyPct}%` : ""} load=${h.load1.toFixed(1)}${h.paused ? ` paused=${h.paused}` : ""}${h.cpuScore ? ` speed=${h.cpuScore}` : ""}`;
+const freezeText = (f: Freeze) => `frozen since ${new Date(f.since).toISOString()}, allowed: ${f.allow.join(",") || "none"}${f.note ? ` (${f.note})` : ""}`;
 const offText = (h: HostView) => `off=${h.schedule!.off} ${h.schedule!.tz} margin=${h.schedule!.marginMin}m`;
 const disk = (h: HostView) => h.diskFreeGb == null ? `disk=${h.diskFreePct}% free` : `disk=${h.diskFreeGb} GB (${h.diskFreePct}% free)`;
 // Each expected account, with its state when it is not ok: accounts=x,y(held until 14:00:00),z(absent).
@@ -235,6 +237,8 @@ const hosts = defineCommand({
   async run({ args }) {
     const all = (await call(cfgOf(args), "GET", `/hosts${args.repo ? qs({ repo: args.repo }) : ""}`)) as HostView[];
     if (args.json) return json(all);
+    const f = (await call(cfgOf(args), "GET", "/freeze").catch(() => null)) as Freeze | null;   // null too from coordinators before 0.4.82
+    if (f) console.log(freezeText(f));
     for (const h of all)
       console.log([h.name, h.state, h.draining ? "draining" : "", h.reservedFor ? `reserved=${h.reservedFor}` : "", h.schedule ? offText(h) : "", h.agentVersion && `wd=${h.agentVersion}`, `run=${runs(h)}`, cpu(h), mem(h), disk(h), accountsText(h),
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
@@ -259,6 +263,21 @@ const hold = defineCommand({
     const q = (await call(cfgOf(args), "GET", "/queue")) as QueueView;
     const held = [...(q.holdUntil ? [["host login", q.holdUntil] as const] : []), ...Object.entries(q.accountHolds ?? {})];
     console.log(held.length ? held.map(([a, at]) => `${a} held until ${new Date(at).toISOString()}`).concat("(wd hold --clear ends them)").join("\n") : "no hold");
+  },
+});
+
+const freeze = defineCommand({
+  meta: { name: "freeze", description: "Keep everything as it is until the owner says otherwise: threads not allowed start no turn (queued ones and follow-ups wait, shown as frozen in wd queue), idle threads do not end on their ttl nor quiet turns as stalled, and no thread is released, allowed ones neither, so every worktree and its .wd-tmp stays; agents keep .wd-tmp under the disk floor and sweep no orphans. Running turns go on. Without flags it prints the freeze; it never ends by itself." },
+  args: { allow: { type: "string", valueHint: "id,id,...", description: "Set the freeze, replacing its allow-list with these thread ids (\"\" allows none): they start turns as usual" },
+    note: { type: "string", valueHint: "text", description: "Why, shown with the freeze" },
+    undo: { type: "boolean", description: "End the freeze: placement, ttl and releases resume (final threads are released at the next tick)" }, ...caller },
+  async run({ args }) {
+    const cfg = cfgOf(args);
+    if (args.undo) return void (await call(cfg, "DELETE", "/freeze"), console.log("not frozen"));
+    const f = (args.allow !== undefined
+      ? await call(cfg, "PUT", "/freeze", { allow: args.allow.split(",").map((x) => x.trim()).filter(Boolean), note: args.note })
+      : await call(cfg, "GET", "/freeze")) as Freeze | null;
+    console.log(f ? freezeText(f) : "not frozen");
   },
 });
 
@@ -436,7 +455,7 @@ export const main = defineCommand({
     description: "Queue Claude Code threads, run them on your hosts, and get reports back. The coordinator's address and token come from WD_URL and WD_TOKEN, or ~/.config/wd/client.json (WD_CLIENT_CONFIG names another file).",
   },
   subCommands: {
-    submit, ls, status, send, priority, billing, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, usage: usageCmd, hosts, repo,
+    submit, ls, status, send, priority, billing, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, freeze, usage: usageCmd, hosts, repo,
     coord, host, agent, mcp, "init-local": initLocal,
   },
 });

@@ -1,7 +1,7 @@
 import { type Effort, EFFORTS, FINAL, STALL_CPU } from "../shared/types";
 import type {
   Probe, Deliver, DoctorRequest, DoctorResult, EventsAck, EventsBatch, Heartbeat, HeartbeatReply, Release, Report, StartTurn,
-  StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, UnitStatus, HostView, QueueView, Schedule, AccountState,
+  StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, UnitStatus, HostView, QueueView, Schedule, AccountState, Freeze,
 } from "../shared/types";
 import type { Config, HostCfg, RepoCfg } from "./config";
 import { Db, loadOf, pausesOf, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
@@ -9,7 +9,7 @@ import { MESSAGE_MAX, type Reports } from "./reports";
 import { steps } from "./steps";
 import { parseResult, USAGE_LIMIT } from "../shared/result";
 import { category, SAMPLE_MS } from "./usage";
-import { VERSION } from "../shared/version";
+import { newer, VERSION } from "../shared/version";
 
 export class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 
@@ -55,7 +55,7 @@ const RELEASE_RETRY_MS = 10 * 60_000;   // a failed release waits this long befo
 // A thread still queued after this long gets one report saying why, unless some host it could run on is only busy.
 const QUEUE_WAIT_MS = 15 * 60_000, SILENT_MS = 30 * 60_000;
 // fit() reasons that clear by themselves as turns end or a check runs; any other reason needs someone to act.
-export const BUSY = /^(full \d|memory |cpu |load [\d.]+ > |\d+ paused turns? resume|waiting for a heartbeat|held for |doctor not run yet$)/;
+export const BUSY = /^(full \d|memory |cpu |load [\d.]+ > |\d+ paused turns? resume|waiting for a heartbeat|held for |doctor not run yet$|frozen$)/;
 // The host-login hold keeps its pre-account key, so a hold armed before an upgrade still holds after it.
 export const holdKey = (account: string) => (account ? `hold:${account}` : "hold_until");
 const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
@@ -220,11 +220,16 @@ export class Scheduler {
 
   async release(id: string) {
     const t = this.get(id);
+    if (this.freeze()) throw new HttpError(409, "frozen: nothing is released until wd freeze --undo");
     if (t.state === "queued" || t.state === "running") throw new HttpError(409, `cancel a ${t.state} thread instead`);
     if (t.state === "idle") this.finish(id, "done", null, {}, false);   // the caller asked for it: no report to ack
     await this.free(this.get(id));
     return this.get(id);
   }
+
+  freeze(): Freeze | null { const v = this.db.meta("freeze"); return v ? JSON.parse(v) : null; }
+  // A frozen thread neither starts a turn nor ends by itself until the freeze ends.
+  frozen(id: string) { const f = this.freeze(); return !!f && !f.allow.includes(id); }
 
   // ---- agent operations ----
   // What the agent's orphan sweep must keep: every thread that is not final whatever its host (a queued one may start here
@@ -261,7 +266,10 @@ export class Scheduler {
     this.accountDrift(hb);
     const l = p.load1;   // every unended turn here sees this heartbeat's load: the load its report gives
     if (l !== undefined) this.db.run("UPDATE turns SET load_min=MIN(IFNULL(load_min,?),?), load_max=MAX(IFNULL(load_max,?),?), load_sum=load_sum+?, load_n=load_n+1 WHERE host=? AND ended IS NULL", l, l, l, l, l, hb.host);
-    return { stop, version: VERSION, ...(p.diskTotalBytes ? { diskFloorBytes: diskFloor(p, this.cfg.floors) } : {}), ...(state === "ok" ? this.pace(hb.host, p, hb.units) : {}) };
+    // An agent older than this coordinator may not know `frozen` and would empty .wd-tmp under the floor: no trim for it.
+    const frozen = !!this.freeze(), trim = p.diskTotalBytes && !(frozen && newer(VERSION, hb.agentVersion ?? "0"));
+    return { stop, version: VERSION, ...(trim ? { diskFloorBytes: diskFloor(p, this.cfg.floors) } : {}), ...(frozen ? { frozen } : {}),
+      ...(state === "ok" ? this.pace(hb.host, p, hb.units) : {}) };
   }
 
   // Every account name any host has reported (a token or a .token.disabled), kept so an account gone from every host is
@@ -532,7 +540,7 @@ export class Scheduler {
   }
 
   private async free(t: ThreadRow) {
-    if (t.released || !t.host) return;
+    if (t.released || !t.host || this.freeze()) return;
     try {
       await this.agent.release(t.host, { thread: t.id });
       this.db.setThread(t.id, { released: 1 });
@@ -687,6 +695,7 @@ export class Scheduler {
       `SELECT t.* FROM threads t JOIN turns u ON u.thread=t.id AND u.n=t.turns
        WHERE t.state='running' AND u.ended IS NULL AND u.paused_at IS NULL AND u.frozen=0 AND u.last_activity<?
          AND NOT EXISTS (SELECT 1 FROM json_each(u.calls) WHERE value>=?) AND t.host IN (SELECT name FROM hosts WHERE state='ok')`, cut, cut)) {
+      if (this.frozen(t.id)) continue;   // frozen: its session stays resumable; the agent's runtime limit still ends it
       await this.kill(t, "stalled");
       this.finish(t.id, "stalled", `stalled: no events and no CPU for ${this.cfg.stallMin} min`, this.stoppedTurn(t));
     }
@@ -790,10 +799,11 @@ export class Scheduler {
     const est = this.estimates(), slots = [...(base ?? this.snapshot(est)).values()].map((s) => ({ ...s })), now = this.now();
     let hold: Hold | null = null;
     const step = (t: ThreadRow, only?: string | null): Placed => {
-      const e = est(t), why: Record<string, string> = {};
+      const e = est(t), why: Record<string, string> = {}, frozen = this.frozen(t.id);
       let best: (Fit & { s: Slot }) | null = null;
       for (const s of slots) {
         if (only !== undefined && s.row.name !== only) continue;
+        if (frozen) { why[s.row.name] = "frozen"; continue; }
         const f = this.fit(t, e, s);
         if (typeof f === "string" || (s.row.name === hold?.host && e.mb > hold.spare)) { why[s.row.name] = typeof f === "string" ? f : `held for ${hold!.thread}`; continue; }
         const near = best && Math.abs(f.score - best.score) <= 0.05 * Math.max(f.score, best.score);
@@ -808,7 +818,7 @@ export class Scheduler {
     const followUps = this.db.all<ThreadRow>(
       "SELECT t.* FROM sends s JOIN threads t ON t.id=s.thread WHERE t.state='idle' GROUP BY s.thread ORDER BY MIN(s.id)").map((t) => step(t, t.host));
     // The first queued thread that fits nowhere holds a host (see holdFor), from the next thread on.
-    const queued = this.queued().map((t) => { const p = step(t); if (!p.host && !hold) p.holds = (hold = this.holdFor(t, p.est, slots))?.host ?? null; return p; });
+    const queued = this.queued().map((t) => { const p = step(t); if (!p.host && !hold && !this.frozen(t.id)) p.holds = (hold = this.holdFor(t, p.est, slots))?.host ?? null; return p; });
     return { followUps, queued };
   }
 
@@ -827,7 +837,7 @@ export class Scheduler {
 
   private async place() {
     for (const t of this.db.all<ThreadRow>(`SELECT * FROM threads t WHERE state='idle' AND EXISTS(SELECT 1 FROM sends WHERE thread=t.id)
-        AND (host IS NULL OR host NOT IN (SELECT name FROM hosts WHERE state<>'lost'))`)) this.finish(t.id, "lost", "host lost before the follow-up could start");
+        AND (host IS NULL OR host NOT IN (SELECT name FROM hosts WHERE state<>'lost'))`)) if (!this.frozen(t.id)) this.finish(t.id, "lost", "host lost before the follow-up could start");
     // The whole plan is made before the first launch; a start that fails keeps its room until the next tick's snapshot.
     const p = this.plan(), retried = new Set<string>();
     for (const { t, est, host: s } of [...p.followUps, ...p.queued]) {
@@ -845,7 +855,7 @@ export class Scheduler {
     const now = this.now();
     for (const t of this.db.all<ThreadRow>(
       "SELECT * FROM threads WHERE state='idle' AND idle_at+COALESCE(ttl_hours,?)*3600000<? AND NOT EXISTS(SELECT 1 FROM sends WHERE thread=threads.id)", TTL_HOURS, now))
-      this.finish(t.id, "done", "ttl");
+      if (!this.frozen(t.id)) this.finish(t.id, "done", "ttl");
     // Every final thread is released at once: the agent pushes its unique work first or keeps the worktree, so a wait
     // (24 h, once) saved nothing and kept a lost thread's 8 GB. Any host that heartbeats takes a release, one refused
     // for a full disk most of all; normal admission stays with fit().
@@ -907,7 +917,7 @@ export class Scheduler {
     const running = this.db.all<ThreadRow & { started: number; cpu_rate: number; mem_peak: number; paused_at: number | null }>(
       "SELECT t.*, u.started, u.cpu_rate, u.mem_peak, u.paused_at FROM threads t JOIN turns u ON u.thread=t.id AND u.n=t.turns WHERE t.state='running' ORDER BY u.started");
     return {
-      holdUntil: now < until ? until : null, accountHolds, queued, followUps, idle, silentCallers,
+      freeze: this.freeze(), holdUntil: now < until ? until : null, accountHolds, queued, followUps, idle, silentCallers,
       hosts: hosts.map((h) => ({ ...h, threads: running.filter((t) => t.host === h.name)
         .map((t) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, turn: t.turns, startedAt: t.started,
           activity: steps(this.db, t.id, t.turns, { n: 1, results: false }).steps[0] ?? null,

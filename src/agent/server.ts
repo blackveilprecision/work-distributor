@@ -118,7 +118,7 @@ async function beat(ctx: Ctx) {
   set(reply?.pause, (a) => weightArgs(a.meta.unit!, true, a.meta.s.cpuWeight));
   set(reply?.resume, (a) => weightArgs(a.meta.unit!, false, a.meta.s.cpuWeight));
   set(reply?.quota, (a, st) => quotaArgs(a.meta.unit!, st.cores));
-  if (reply?.diskFloorBytes && !trim) trim = trimCaches(ctx, reply.diskFloorBytes).catch((e) => console.error("wd agent: cache trim:", e)).finally(() => { trim = null; });
+  if (reply?.diskFloorBytes && !trim) trim = trimCaches(ctx, reply.diskFloorBytes, !!reply.frozen).catch((e) => console.error("wd agent: cache trim:", e)).finally(() => { trim = null; });
   // In the background: heartbeats go on while the binary downloads, or a slow download gets the host marked lost.
   if (!updating && !ctx.preparing.size && wantUpdate(reply?.version, cfg.autoUpdate)) {   // not while a worktree is being set up for a start
     const v = reply!.version!;

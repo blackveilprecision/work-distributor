@@ -108,8 +108,9 @@ const TRIM_AT = 1.1, TRIM_TO = 1.5;   // trim near the coordinator's disk floor,
 
 // Under (or near) the disk floor, the build caches (untracked directories with a CACHEDIR.TAG, such as cargo's target/) and
 // the $TMPDIR scratch (.wd-tmp) of worktrees with no turn go, least recently used first, until the disk is well over the
-// floor. Sources, commits and the branch stay, so a follow-up still resumes there and only builds cold. Returns what it removed, one line each (also logged).
-export async function trimCaches(ctx: Ctx, floor: number): Promise<string[]> {
+// floor. Sources, commits and the branch stay, so a follow-up still resumes there and only builds cold. Frozen (wd freeze):
+// .wd-tmp stays, it may hold a turn's only logs. Returns what it removed, one line each (also logged).
+export async function trimCaches(ctx: Ctx, floor: number, frozen = false): Promise<string[]> {
   const { cfg } = ctx, wt = join(cfg.dataDir, "wt"), removed: string[] = [];
   const free = () => { const f = statfsSync(cfg.dataDir); return f.bavail * f.bsize; };
   if (free() >= floor * TRIM_AT) return removed;
@@ -121,7 +122,7 @@ export async function trimCaches(ctx: Ctx, floor: number): Promise<string[]> {
       // shortcut: only wholly untracked directories that carry the tag themselves are found; walk them if a cache hides deeper.
       for (const p of (await git(cfg, dir, ["ls-files", "-o", "--directory", "-z"])).out.split("\0"))
         if (p.endsWith("/") && existsSync(join(dir, p, "CACHEDIR.TAG"))) { await rm(join(dir, p), { recursive: true, force: true }); removed.push(`${thread}/${p}`); }
-      if (ls(join(dir, ".wd-tmp")).length) { await rm(join(dir, ".wd-tmp"), { recursive: true, force: true }); mkdirSync(join(dir, ".wd-tmp")); removed.push(`${thread}/.wd-tmp/`); }
+      if (!frozen && ls(join(dir, ".wd-tmp")).length) { await rm(join(dir, ".wd-tmp"), { recursive: true, force: true }); mkdirSync(join(dir, ".wd-tmp")); removed.push(`${thread}/.wd-tmp/`); }
     })();
     trimming.set(thread, work);
     try { await work; } finally { trimming.delete(thread); }

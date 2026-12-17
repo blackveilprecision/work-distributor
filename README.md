@@ -173,6 +173,7 @@ wd priority <id> [--off]    # move a queued thread ahead (or back) without losin
 wd billing <id> api|session # switch who pays for a thread's next turns
 wd hosts [--repo <owner/name>]   # --repo: per host, why a thread of that repo would not start there
 wd host drain <host> [--undo]    # start no new turn there (before a reboot); wait for run=0
+wd freeze --allow <id,...>       # hold everything: only these threads start turns; no ttl, stall stop or release; --undo ends it
 wd host reserve <host> --caller <caller> [--undo]   # start only that caller's threads there
 wd host schedule <host> --off 21:00-07:00 [--tz Europe/Berlin] [--margin 60] [--undo]
                                  # a daily off-window: no new turn inside it, nor within --margin minutes before it

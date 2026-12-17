@@ -110,10 +110,16 @@ export interface AccountState { name: string; state: "ok" | "held" | "unhealthy"
 export interface UsageSpan { from: number; to: number; kind: "zero" | "reduced"; queued: number; running: number; reasons: string[]; holds: string[] }
 export interface UsageView { since: number; until: number; recordedFrom: number | null; spans: UsageSpan[]; totals: Record<string, number>; lostSec: number; notes: string[] }
 
+// GET/PUT/DELETE /freeze (wd freeze): while set, no thread outside `allow` starts a turn, queued or follow-up, or ends
+// by itself (ttl, host lost before its follow-up), and no thread is released, allowed ones neither, so every worktree
+// with its .wd-tmp stays. Only DELETE /freeze ends it. GET answers null when not frozen.
+export interface Freeze { allow: string[]; since: number; note?: string }
+
 // GET /queue: what waits for a host and what runs where, across every caller.
 // `waiting` says why an entry has not started; null means it starts on the next scheduler tick.
 export interface QueueEntry { id: string; caller: string; repo: string; tag: string | null; host: string | null; since: number; waiting: string | null }
 export interface QueueView {
+  freeze?: Freeze | null;                                      // absent from coordinators before 0.4.82
   holdUntil: number | null;                                    // usage-limit hold on session-billed starts with a host's own login
   accountHolds: Record<string, number>;                        // accounts held by a usage limit, each until its reset time
   queued: (QueueEntry & { priority: boolean; estimateMb: number; holds: string | null; prompt: string })[];   // holds: the host kept for it   // in placement order; prompt cut at 500 chars
@@ -186,7 +192,9 @@ export interface Heartbeat { host: string; agentVersion: string; probe: Probe; u
 // pause/resume: lower these turns to the least CPU weight or restore their own; quota: set these turns' CPUQuota to `cores`.
 // Each is sent until the agent reports the turn so. version: the coordinator's; an older agent updates itself to it.
 // diskFloorBytes: the disk floor; under it the agent trims the build caches of worktrees without a turn.
-export interface HeartbeatReply { stop: StopTurn[]; version?: string; pause?: StopTurn[]; resume?: StopTurn[]; quota?: (StopTurn & { cores: number })[]; diskFloorBytes?: number }
+// frozen: wd freeze is on; the agent keeps every .wd-tmp (it still trims build caches). Agents before 0.4.82 ignore it, so
+// a frozen coordinator sends them no diskFloorBytes.
+export interface HeartbeatReply { stop: StopTurn[]; version?: string; pause?: StopTurn[]; resume?: StopTurn[]; quota?: (StopTurn & { cores: number })[]; diskFloorBytes?: number; frozen?: boolean }
 
 export interface EventsBatch {
   host: string; thread: string; epoch: number; turn: number;
@@ -208,7 +216,7 @@ export interface TurnEnd {
 }
 
 // GET /agent/threads?host=<name>: ids of the threads the coordinator still holds on that host (not final, or final but not
-// yet released). The agent's orphan sweep removes the leftovers of every other thread.
+// yet released). The agent's orphan sweep removes the leftovers of every other thread. 409 while frozen: the sweep removes nothing.
 export interface AgentThreads { threads: string[] }
 
 export const AGENT_PORT = 7781;

@@ -689,7 +689,10 @@ describe("orphan sweep", () => {
     for (const p of [join(D, "wt/t1"), join(D, "turns/t1-1-1")]) age(p, 30);   // t1 last used before t2
     for (const p of [join(D, "wt/t2"), join(D, "turns/t2-1-1")]) age(p, 2);
     expect(await trimCaches(h.agent.ctx, 1)).toEqual([]);   // over the floor: nothing goes
-    expect(await trimCaches(h.agent.ctx, Number.MAX_SAFE_INTEGER)).toEqual(["t1/target/", "t1/.wd-tmp/", "t2/target/", "t2/.wd-tmp/"]);
+    // Frozen (wd freeze): the build caches go, every .wd-tmp stays; unfrozen, .wd-tmp is emptied too.
+    expect(await trimCaches(h.agent.ctx, Number.MAX_SAFE_INTEGER, true)).toEqual(["t1/target/", "t2/target/"]);
+    expect(readFileSync(join(D, "wt/t1/.wd-tmp/scratch"), "utf8")).toBe("x\n");
+    expect(await trimCaches(h.agent.ctx, Number.MAX_SAFE_INTEGER)).toEqual(["t1/.wd-tmp/", "t2/.wd-tmp/"]);
     for (const th of ["t1", "t2"]) {
       expect(existsSync(join(D, "wt", th, "target"))).toBe(false);
       for (const p of ["README", "notcache/f", ".wd-tmp"]) expect(existsSync(join(D, "wt", th, p))).toBe(true);

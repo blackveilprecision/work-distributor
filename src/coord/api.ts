@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import type { AgentThreads, EventsBatch, Heartbeat, HostState, HostView, Report, SubmitRequest, TurnEnd } from "../shared/types";
+import type { AgentThreads, EventsBatch, Freeze, Heartbeat, HostState, HostView, Report, SubmitRequest, TurnEnd } from "../shared/types";
 import { parseRepo, type Config } from "./config";
 import { loadOf, pausesOf, threadView } from "./db";
 import { threadSteps } from "./steps";
@@ -62,6 +62,8 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       return ack ? json(ack) : json({ error: "stale epoch" }, 409);
     }
     if (path === "/agent/turn-end") return s.onTurnEnd(body as TurnEnd) ? json({ ok: true }) : json({ error: "stale epoch" }, 409);
+    // Frozen: an agent's orphan sweep (old ones too) removes nothing without this list.
+    if (req.method === "GET" && path === "/agent/threads" && s.freeze()) throw new HttpError(409, "frozen");
     if (req.method === "GET" && path === "/agent/threads") return json({ threads: s.liveThreads(host!) } satisfies AgentThreads);
     throw new HttpError(404, "not found");
   }
@@ -160,6 +162,18 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       if (method === "PUT") s.db.setMeta(`reserve:${name}`, body.caller); else s.db.run("DELETE FROM meta WHERE k=?", `reserve:${name}`);
       return json(hostViews(s).find((h) => h.name === name));
     }
+    if (method === "GET" && path === "/freeze") return json(s.freeze());
+    if (method === "PUT" && path === "/freeze") {
+      const allow = body?.allow ?? [];
+      if (!Array.isArray(allow) || !allow.every((a) => typeof a === "string")) throw new HttpError(400, "allow is a list of thread ids");
+      const unknown = allow.filter((id: string) => !s.db.thread(id));
+      if (unknown.length) throw new HttpError(400, `no such thread: ${unknown.join(", ")}`);
+      if (body?.note != null && typeof body.note !== "string") throw new HttpError(400, "note is a string");
+      const f: Freeze = { allow, since: s.freeze()?.since ?? Date.now(), ...(body?.note ? { note: body.note } : {}) };
+      s.db.setMeta("freeze", JSON.stringify(f));
+      return json(f);
+    }
+    if (method === "DELETE" && path === "/freeze") { s.db.run("DELETE FROM meta WHERE k='freeze'"); return json(null); }
     // A daily off-window: inside it, and within marginMin before it, the host starts no turn; running ones go on.
     if ((method === "PUT" || method === "DELETE") && (m = path.match(/^\/hosts\/([^/]+)\/schedule$/))) {
       const name = decodeURIComponent(m[1]);

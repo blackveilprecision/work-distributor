@@ -37,6 +37,17 @@ test("send / cancel / ack hit the right routes; errors exit 1", async () => {
   expect(await cliMain(["hosts"])).toBe(1);
 });
 
+test("freeze sets the allow-list, shows the freeze and ends it", async () => {
+  expect(await cliMain(["freeze", "--allow", "a1, b2", "--note", "incident"])).toBe(0);
+  expect(coord.reqs.at(-1)).toMatchObject({ method: "PUT", path: "/freeze", body: { allow: ["a1", "b2"], note: "incident" } });
+  expect(out.at(-1)).toBe("frozen since 1970-01-01T00:00:00.000Z, allowed: a1,b2 (incident)");
+  expect(await cliMain(["freeze"])).toBe(0);
+  expect(coord.reqs.at(-1)).toMatchObject({ method: "GET", path: "/freeze" });
+  expect(out.at(-1)).toBe("not frozen");
+  expect(await cliMain(["freeze", "--undo"])).toBe(0);
+  expect(coord.reqs.at(-1)).toMatchObject({ method: "DELETE", path: "/freeze" });
+});
+
 test("send and submit read the text from stdin on a lone -", async () => {
   for (const argv of [["send", "th1", "-"], ["submit", "o/r", "-"]]) {
     const p = Bun.spawn(["bun", join(import.meta.dir, "../../src/main.ts"), ...argv], { stdin: new Blob(["line one\nline two\n"]), env: { ...process.env }, stdout: "ignore", stderr: "pipe" });
