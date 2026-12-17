@@ -240,6 +240,16 @@ export class Scheduler {
   // A frozen thread neither starts a turn nor ends by itself until the freeze ends.
   frozen(id: string) { const f = this.freeze(); return !!f && !f.allow.includes(id); }
 
+  // A turn lost with its host (a reboot, a power-off): resume once on the same host when it is back, through the sends path.
+  // A resume turn lost again means something other than a reboot is wrong. Removing the host (wd host rm) ends it lost.
+  private resumeLost(id: string, now: number, o: Partial<Report>) {
+    const t = this.get(id);
+    if (this.db.turn(id, t.turns - 1)?.kind === "lost") return this.finish(id, "lost", "lost twice", o);
+    this.db.setThread(id, { state: "idle", idle_at: now, reason: "host-restart: resuming" });
+    this.db.run("INSERT INTO sends(thread,text,created) VALUES(?,?,?)", id, RESUME_PROMPT, now);
+    this.reports.add(id, "turn", { ...o, reason: "host-restart: resuming" });
+  }
+
   // ---- agent operations ----
   // What the agent's orphan sweep must keep: every thread that is not final whatever its host (a queued one may start here
   // again, on a worktree an earlier abandoned start left behind), and this host's final threads whose release has not gone through.
@@ -471,10 +481,7 @@ export class Scheduler {
       // The process vanished without an exit file (host reboot), and the epoch is current, so this is not an agent restart
       // (units survive that). Resume once on the same host through the normal sends path, which waits for the host to be
       // ok; a vanished resume turn means something other than a reboot is wrong.
-      if (this.db.turn(b.thread, b.turn - 1)?.kind === "lost") { this.finish(b.thread, "lost", "lost twice", o); return true; }
-      this.db.setThread(b.thread, { state: "idle", idle_at: now, reason: "host-restart: resuming" });
-      this.db.run("INSERT INTO sends(thread,text,created) VALUES(?,?,?)", b.thread, RESUME_PROMPT, now);
-      this.reports.add(b.thread, "turn", { ...o, reason: "host-restart: resuming" });
+      this.resumeLost(b.thread, now, o);
       return true;
     }
     if (b.kind === "exited" && r) {
@@ -667,7 +674,7 @@ export class Scheduler {
     for (const t of this.db.all<ThreadRow>("SELECT * FROM threads WHERE state='running' AND host IN (SELECT name FROM hosts WHERE state='lost')")) {
       this.db.run("UPDATE turns SET ended=?, kind='lost' WHERE thread=? AND ended IS NULL", now, t.id);
       this.db.setThread(t.id, { epoch: t.epoch + 1 });   // a reconnecting agent now holds a stale epoch and is told to stop
-      this.finish(t.id, "lost", "host lost", { load: loadOf(this.db.turn(t.id, t.turns)), ...pausesOf(this.db, t.id, t.turns) });
+      this.resumeLost(t.id, now, { load: loadOf(this.db.turn(t.id, t.turns)), ...pausesOf(this.db, t.id, t.turns) });
     }
     for (const t of this.db.all<ThreadRow>(
       "SELECT * FROM threads WHERE state='running' AND IFNULL(reason,'')<>'host-asleep' AND host IN (SELECT name FROM hosts WHERE state='asleep')")) {
@@ -846,7 +853,7 @@ export class Scheduler {
 
   private async place() {
     for (const t of this.db.all<ThreadRow>(`SELECT * FROM threads t WHERE state='idle' AND EXISTS(SELECT 1 FROM sends WHERE thread=t.id)
-        AND (host IS NULL OR host NOT IN (SELECT name FROM hosts WHERE state<>'lost'))`)) if (!this.frozen(t.id)) this.finish(t.id, "lost", "host lost before the follow-up could start");
+        AND (host IS NULL OR host NOT IN (SELECT name FROM hosts))`)) if (!this.frozen(t.id)) this.finish(t.id, "lost", "host removed before the follow-up could start");
     // The whole plan is made before the first launch; a start that fails keeps its room until the next tick's snapshot.
     const p = this.plan(), retried = new Set<string>();
     for (const { t, est, host: s } of [...p.followUps, ...p.queued]) {

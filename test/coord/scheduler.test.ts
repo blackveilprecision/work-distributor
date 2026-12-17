@@ -723,7 +723,7 @@ describe("loss, sleep, stall", () => {
     expect(h.db.host("a")).toMatchObject({ state: "lost", reason: `no heartbeat since ${new Date(restart).toISOString()}` });
   });
 
-  test("a linux host silent past lostAfterSec: threads lost, epoch stale, reconnecting agent told to stop", async () => {
+  test("a linux host silent past lostAfterSec: its turns end, epoch stale, reconnecting agent told to stop, the thread resumes there", async () => {
     const h = harness();
     await ready(h, ["a"]);
     const id = submit(h);
@@ -731,8 +731,10 @@ describe("loss, sleep, stall", () => {
     h.advance(121_000);
     await h.sched.tick();
     expect(h.db.host("a")!.state).toBe("lost");
-    expect(h.db.thread(id)).toMatchObject({ state: "lost", epoch: 2 });
-    expect(h.reports.pending("orch:x")[0]).toMatchObject({ kind: "final", state: "lost", reason: "host lost" });
+    expect(h.db.thread(id)).toMatchObject({ state: "idle", epoch: 2 });
+    expect(h.reports.pending("orch:x")[0]).toMatchObject({ kind: "turn", state: "idle", reason: "host-restart: resuming" });
+    await h.sched.tick();
+    expect(h.agent.started).toHaveLength(1);   // the resume waits for the host
     // the host comes back still running the old epoch
     const reply = h.sched.onHeartbeat(hb("a", { units: [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 5, memPeakMb: 1 }] }));
     expect(reply.stop).toEqual([{ thread: id, epoch: 1 }]);
@@ -741,6 +743,8 @@ describe("loss, sleep, stall", () => {
     // ended and the epoch moved on: a 409, so the agent drops the turn instead of resending the same batch forever
     expect(h.sched.onEvents({ host: "a", thread: id, epoch: 1, turn: 1, offset: 0, lines: ["x"], nextOffset: 2 })).toBeNull();
     expect(h.db.host("a")!.state).toBe("ok");
+    await h.sched.tick();
+    expect(h.agent.started[1]).toMatchObject({ host: "a", b: { thread: id, epoch: 3, resume: true } });
   });
 
   test("a darwin host goes asleep, not lost: one host-asleep report, placement skips it, wake clears it", async () => {
@@ -764,14 +768,15 @@ describe("loss, sleep, stall", () => {
     expect(state(h, q)).toBe("running");
   });
 
-  test("asleep for more than 6 h becomes lost", async () => {
+  test("asleep for more than 6 h becomes lost: the turn ends and resumes when the host is back", async () => {
     const h = harness();
     await ready(h, ["a"], { os: "darwin" });
     const id = submit(h);
     await h.sched.tick();
     h.advance(6 * 3600_000 + 1000);
     await h.sched.tick();
-    expect(state(h, id)).toBe("lost");
+    expect(state(h, id)).toBe("idle");
+    expect(h.db.all("SELECT 1 FROM sends WHERE thread=?", id)).toHaveLength(1);
   });
 
   test("stall: no events and no real cpu use for stallMin; work keeps it alive", async () => {
@@ -1001,7 +1006,7 @@ describe("overload: pressure needs a busy host; long pauses tighten quotas", () 
 });
 
 describe("sends and cleanup", () => {
-  test("send on an idle thread runs on the same host; if that host is lost the thread is lost", async () => {
+  test("send on an idle thread runs on the same host; if that host is lost the follow-up waits; removed, the thread is lost", async () => {
     const h = harness();
     await ready(h, ["a", "b"], { memAvailMb: 9000 });
     h.sched.onHeartbeat(hb("b", { memAvailMb: 30000 }));
@@ -1017,7 +1022,11 @@ describe("sends and cleanup", () => {
     h.sched.send(id, "three");
     h.advance(121_000); h.sched.onHeartbeat(hb("a", { memAvailMb: 9000 }));
     await h.sched.tick();
-    expect(state(h, id)).toBe("lost");
+    expect(state(h, id)).toBe("idle");
+    expect(h.agent.started).toHaveLength(2);
+    h.db.run("DELETE FROM hosts WHERE name='b'");   // wd host rm
+    await h.sched.tick();
+    expect(h.db.thread(id)).toMatchObject({ state: "lost", reason: "host removed before the follow-up could start" });
   });
 
   test("send to a busy thread is queued; to a final thread is a 409", async () => {

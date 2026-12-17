@@ -40,10 +40,9 @@ Each agent runs `claude -p` turns in their own git worktrees and pushes the work
   - A thread is a Claude session. Its first turn runs the prompt; `send` adds follow-up turns that resume the same session on the same host.
   - After each turn the thread is `idle` with its worktree kept, until it is released.
 - **Failures are reported and never retried:**
-  - a host that stops heartbeating (`lost`);
   - a turn with no output and no CPU for 20 min (`stalled`);
   - a launch error or an out-of-memory kill (`failed`).
-  - The one exception is a turn killed by a host restart: it is resumed once on the same host.
+  - The one exception is a turn killed by a host restart or a host that stops heartbeating: it is resumed once on the same host when the host is back. Follow-ups wait for their host too; a host removed with `wd host rm` ends them `lost`.
   - Retrying anything else is the submitter's decision.
 
 The full protocol, the placement rules and the config reference are in [docs/how-it-works.md](docs/how-it-works.md).

@@ -68,7 +68,7 @@ describe("wd freeze", () => {
     await thaw();
     await h.sched.tick();
     expect(state(h, a)).toBe("done");          // ttl, now the freeze is over
-    expect(state(h, b)).toBe("lost");          // host lost before the follow-up could start
+    expect(state(h, b)).toBe("idle");          // the follow-up waits for its host
   });
 
   test("a frozen turn with no events and no CPU is not stopped as stalled; an allowed one is", async () => {
@@ -104,9 +104,8 @@ describe("wd freeze", () => {
     const id = submit(h);
     await h.sched.tick();
     h.sched.onTurnEnd(turnEnd("a", id, 1, 1));
-    await h.sched.send(id, "more");
     h.advance(200_000); await h.sched.tick();
-    expect(h.db.thread(id)).toMatchObject({ state: "lost", released: 0 });
+    h.db.setThread(id, { state: "lost", reason: "host lost before the follow-up could start", final_at: h.db.thread(id)!.updated });   // as wd before 0.4.84 left it
     await freeze();
     h.sched.onHeartbeat(hb("a"));
     await h.sched.tick(); h.advance(60_000); await h.sched.tick();
@@ -122,8 +121,8 @@ describe("wd freeze", () => {
     const id = submit(h), done = submit(h);
     await h.sched.tick();
     h.sched.onTurnEnd(turnEnd("a", id, 1, 1)); h.sched.onTurnEnd(turnEnd("a", done, 1, 1));
-    await h.sched.send(id, "more");
     h.advance(200_000); await h.sched.tick();
+    h.db.setThread(id, { state: "lost", reason: "host lost before the follow-up could start", final_at: 1 });   // as wd before 0.4.84 left it
     const lost = h.db.thread(id)!;
     expect(lost).toMatchObject({ state: "lost", released: 0 });
     expect((await call("POST", `/threads/${done}/revive`)).status).toBe(409);   // idle, not lost
@@ -141,8 +140,10 @@ describe("wd freeze", () => {
     const id = submit(h);
     await h.sched.tick();
     h.advance(200_000); await h.sched.tick();
+    h.db.run("DELETE FROM sends WHERE thread=?", id);
+    h.db.setThread(id, { state: "lost", reason: "host lost", final_at: 1 });   // as wd before 0.4.84 left it
     const lost = h.db.thread(id)!;
-    expect(lost).toMatchObject({ state: "lost", reason: "host lost", released: 0 });
+    expect(lost).toMatchObject({ released: 0 });
     expect((await call("POST", `/threads/${id}/revive`)).body).toMatchObject({ state: "idle", epoch: lost.epoch });
     await ready(h, ["a"]); await h.sched.send(id, "go on"); await h.sched.tick();
     expect(h.agent.started.at(-1)!.b).toMatchObject({ thread: id, turn: 2, resume: true, sessionId: lost.session_id, branch: lost.branch });

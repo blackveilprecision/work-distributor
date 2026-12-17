@@ -116,12 +116,13 @@ describe("resume after a host restart", () => {
     expect(k.h.db.all("SELECT 1 FROM sends")).toHaveLength(0);
   });
 
-  test("the pending resume waits like any follow-up: a lost host loses the thread, a cancel cancels it", async () => {
+  test("the pending resume waits like any follow-up: through a lost host; a cancel cancels it", async () => {
     const a = await running();
     a.h.sched.onTurnEnd(lost("a", a.id, 1, 1));
     a.h.advance(200_000);
     await a.h.sched.tick();
-    expect(a.h.db.thread(a.id)).toMatchObject({ state: "lost", reason: "host lost before the follow-up could start" });
+    expect(a.h.db.host("a")!.state).toBe("lost");
+    expect(a.h.db.thread(a.id)).toMatchObject({ state: "idle", reason: "host-restart: resuming" });
     const b = await running();
     b.h.sched.onTurnEnd(lost("a", b.id, 1, 1));
     await b.h.sched.cancel(b.id);
