@@ -1,0 +1,60 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { compiled, replaceBinary, wantUpdate } from "../../src/agent/update";
+import { newer, VERSION } from "../../src/shared/version";
+
+let stops: (() => void)[] = [];
+afterEach(() => { stops.forEach((f) => f()); stops = []; });
+
+// A release server whose "binary" is a shell script printing a version.
+function releases(prints: string) {
+  const s = Bun.serve({ port: 0, fetch: (req) => new URL(req.url).pathname === "/v9.9.9/wd-linux-x64"
+    ? new Response(`#!/bin/sh\necho ${prints}\n`) : new Response("no", { status: 404 }) });
+  stops.push(() => s.stop(true));
+  return `http://127.0.0.1:${s.port}`;
+}
+
+test("versions compare numerically", () => {
+  expect(newer("0.10.0", "0.9.9")).toBe(true);
+  expect(newer("0.2.0", "0.2.0")).toBe(false);
+  expect(newer("0.1.9", "0.2.0")).toBe(false);
+});
+
+test("only a compiled wd updates itself", () => {
+  expect(compiled("/home/u/.bun/bin/bun")).toBe(false);
+  expect(compiled("/home/u/.local/bin/wd")).toBe(true);
+});
+
+test("an agent takes the version it is told, down as well as up, and none when told none", () => {
+  const exe = "/home/u/.local/bin/wd";
+  expect(wantUpdate("999.0.0", 0, exe)).toBe(true);
+  expect(wantUpdate("0.0.1", 0, exe)).toBe(true);
+  expect(wantUpdate("0.0.1", 60_000, exe)).toBe(false);   // tried a minute ago
+  expect(wantUpdate(VERSION, 0, exe)).toBe(false);
+  expect(wantUpdate(undefined, 0, exe)).toBe(false);
+});
+
+test("the release replaces the binary only once it reports the right version", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wd-upd-")), exe = join(dir, "wd");
+  writeFileSync(exe, "old");
+  await expect(replaceBinary("9.9.9", exe, "linux", "x64", releases("9.9.8"))).rejects.toThrow("not 9.9.9");
+  expect(readFileSync(exe, "utf8")).toBe("old");
+  await expect(replaceBinary("9.9.9", exe, "darwin", "arm64", releases("9.9.9"))).rejects.toThrow("404");
+  expect(readFileSync(exe, "utf8")).toBe("old");
+  await replaceBinary("9.9.9", exe, "linux", "x64", releases("9.9.9"));
+  expect(Bun.spawnSync([exe]).stdout.toString().trim()).toBe("9.9.9");
+});
+
+test("the binary it replaces stays beside it: the way back needs no download, and one already in place needs nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wd-upd-")), exe = join(dir, "wd"), bin = (v: string) => `#!/bin/sh\necho ${v}\n`;
+  writeFileSync(exe, bin("9.9.8"), { mode: 0o755 });
+  await replaceBinary("9.9.9", exe, "linux", "x64", releases("9.9.9"));
+  expect([exe, `${exe}.prev`].map((f) => readFileSync(f, "utf8"))).toEqual([bin("9.9.9"), bin("9.9.8")]);
+  const none = "http://127.0.0.1:1";   // any download fails
+  await replaceBinary("9.9.8", exe, "linux", "x64", none);
+  expect([exe, `${exe}.prev`].map((f) => readFileSync(f, "utf8"))).toEqual([bin("9.9.8"), bin("9.9.9")]);
+  await replaceBinary("9.9.8", exe, "linux", "x64", none);
+  expect(readFileSync(`${exe}.prev`, "utf8")).toBe(bin("9.9.9"));
+});

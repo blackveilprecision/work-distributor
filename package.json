@@ -1,0 +1,21 @@
+{
+  "name": "wd",
+  "version": "0.4.89",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun build --compile src/main.ts --outfile dist/wd; s=$?; rm -f .*.bun-build; exit $s",
+    "build:linux": "bun build --compile --target=bun-linux-x64 src/main.ts --outfile dist/wd-linux-x64; s=$?; rm -f .*.bun-build; exit $s"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.20.0",
+    "citty": "0.2.2"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.6.0"
+  }
+}
