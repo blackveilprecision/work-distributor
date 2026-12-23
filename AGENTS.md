@@ -29,7 +29,7 @@ Before a change is done, run `bun test`, `bunx tsc --noEmit` and `bun run build`
 - **Tests:**
   - Never run a real `claude` and never call GitHub. Use `test/fake-claude.ts` and a local bare repo as origin.
   - The fake must keep the real CLI's output shape. Real `claude` writes `"type"` late in its `result` line, and its `duration_ms` leaves out tool time.
-  - Tests run on macOS. The systemd path is covered by argument-building tests.
+  - Tests run on macOS, where turns are process groups, and on Linux with a systemd user session, where they are units.
   - The installers (`src/cli/install.ts`) run through a `Target`; tests pass a recording fake, so nothing touches ssh, `launchctl`, `systemctl` or the real `~/.config/wd`. Client-side tests set `WD_CLIENT_CONFIG` or `HOME` to a temp location. `test/init-local.test.ts` starts a real coordinator and agent from `wd init-local` files on free ports.
 - **Tests on a shared host:** never run broad `pkill` or `tmux kill-server` there. Scope kills to the test's own temp dir or socket.
 - **Comments:** only where the why is not obvious.
@@ -41,7 +41,7 @@ On a Mac, with the change committed on `main`: `scripts/release.sh <version> --d
 3. Publishing starts `.github/workflows/release.yml` on Linux: it adds `wd-linux-{x64,arm64}` and `SHA256SUMS` to the release and commits `Formula/wd.rb` (from `scripts/formula.ts`) to `main`. The script waits for it.
 4. With `--deploy`, it runs `wd coord install <host>`, then updates one host (`wd host update`), waits until it reports the new version and runs a haiku smoke thread on this repo there (caller `release-smoke`, `--once`), which must answer `ok`; only when that ends well does it do the same with the other hosts that are ok. Draining or reserved hosts are updated without a smoke thread. Hosts not ok are named, with the command to run when they are back. It fails when a version is not there after 15 min (an agent retries a failed download after 10) or a smoke thread reports an error, does not answer or has not ended within 30 min (they are priority threads, so on a full host they take the first free slot); it then stops, leaves the hosts not reached as they are and prints the way back (`wd host update <host> --back`).
 
-CI (`.github/workflows/ci.yml`) runs tsc, the build and the coordinator and client tests on Linux; the full suite is yours to run on macOS.
+CI (`.github/workflows/ci.yml`) runs tsc, the build and the whole test suite on Linux; `scripts/release.sh` runs the suite on macOS.
 
 ## Deploying a change
 A released version: `wd coord install <host>`, then `wd host update <host>` for one host, a job there, and then the others (`src/agent/update.ts`). Agents stay on their release until told, so a coordinator must work with agents of the release before. The `wd_*` tools are served by the coordinator (`src/coord/tools.ts`), so open sessions pick them up. An unreleased build is deployed by hand:

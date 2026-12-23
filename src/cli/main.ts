@@ -3,7 +3,7 @@
 import { appendFileSync } from "node:fs";
 import { defineCommand, renderUsage, runCommand, type ArgsDef, type CommandDef, type ParsedArgs } from "citty";
 import { ack, call, loadCfg, qs, reportText, type Cfg } from "./client.ts";
-import { type Effort, EFFORTS, type Freeze, type HostView, type QueueView, type Report, type Steps, type SubmitResponse, type ThreadView, type UsageView } from "../shared/types.ts";
+import { type Effort, EFFORTS, type Freeze, type HostView, type QueueView, type Report, type Steps, type SubmitResponse, type ThreadView, type UsageView, type Runner, RUNNERS } from "../shared/types.ts";
 import { VERSION } from "../shared/version.ts";
 
 const json = (v: unknown) => console.log(JSON.stringify(v));
@@ -57,7 +57,7 @@ export function queueText(q: QueueView): string {
   out.push(...q.notices ?? []);
   if (q.freeze) out.push(freezeText(q.freeze));
   if (q.holdUntil) out.push(`usage-limit hold (host login) until ${new Date(q.holdUntil).toISOString()}`);
-  for (const [a, at] of Object.entries(q.accountHolds ?? {})) out.push(`usage-limit hold on account ${a} until ${new Date(at).toISOString()}`);
+  for (const [a, at] of Object.entries(q.accountHolds ?? {})) out.push(`usage-limit hold on ${a === "@codex" ? "Codex login" : `account ${a}`} until ${new Date(at).toISOString()}`);
   out.push(`queued (${q.queued.length})`);
   for (const t of q.queued) out.push(`  ${[t.id, t.repo, t.tag ?? "-", t.caller, ago(t.since), t.priority ? "priority" : "", t.holds ? `holds ${t.holds}` : "", t.waiting ?? "starting"].filter(Boolean).join("  ")}`);
   if (q.followUps.length) out.push(`follow-ups (${q.followUps.length})`);
@@ -129,15 +129,18 @@ export async function waitReports(cfg: Cfg, after?: string, everyMs = 2000): Pro
 const words = async (rest: string[]) => { const w = rest.slice(1).join(" "); return w === "-" ? await Bun.stdin.text() : w; };
 
 const submit = defineCommand({
-  meta: { name: "submit", description: "Queue a new thread: a Claude Code session on <repo> that runs <prompt> on a host with room. Prints {id, position}; the report arrives when the turn ends." },
+  meta: { name: "submit", description: "Queue a new thread: a Claude Code session (or --runner's) on <repo> that runs <prompt> on a host with room. Prints {id, position}; the report arrives when the turn ends." },
   args: {
     repo: { type: "positional", required: true, valueHint: "owner/name", description: "A registered repo id (see `wd repo ls`)" },
-    prompt: { type: "positional", required: true, valueHint: "prompt...", description: "The task; several words are joined. `-` reads it from stdin" },
+    prompt: { type: "positional", required: true, valueHint: "prompt...", description: "The task, or the command for --runner command; several words are joined. `-` reads it from stdin" },
     ref: { type: "string", valueHint: "ref", description: "Base ref for the work branch (default: the repo's default branch)" },
     branch: { type: "string", valueHint: "name", description: "Work branch to create and push (default: wd/<thread id>)" },
     model: { type: "string", valueHint: "model", description: "Passed to the runner's --model, e.g. sonnet, opus, haiku (claude) or deepseek/deepseek-flash (pi)" },
     effort: { type: "enum", options: [...EFFORTS], description: "Reasoning effort: claude --effort, pi --thinking (default: the host's settings for the model)" },
-    runner: { type: "enum", options: ["claude", "pi"], description: "Which agent runs the thread (default: claude); pi models are provider/id[:thinking]" },
+    runner: { type: "enum", options: [...RUNNERS], description: "What runs the thread (default: claude); pi models are provider/id[:thinking]; command runs the prompt with bash, no model" },
+    verdict: { type: "boolean", description: "claude or codex: a review whose answer is a verdict as data (approve or reject, with findings); once and no push" },
+    memory: { type: "string", valueHint: "size", description: "command only, required: what it gets and is capped at, as 16G or 512M" },
+    "max-time": { type: "string", valueHint: "time", description: "command only: its longest time, as 2h, 30m or 90s (default: the coordinator's runtimeMaxSec)" },
     billing: { type: "enum", options: ["api", "session"], description: "Who pays: session (default) drops API keys and bills the runner's stored subscription login; api uses the agent envFile's keys" },
     require: { type: "string", valueHint: "label", description: "Host label the thread needs; repeat for several" },
     size: { type: "enum", options: ["small", "heavy"], description: "Memory hint: small (2 GB) or heavy (8 GB) until 5 turns of that size are measured; a heavy turn's memory cap stays at least 16 GB" },
@@ -159,9 +162,9 @@ const submit = defineCommand({
     if (!prompt.trim()) throw new Error("submit needs a prompt");
     const cfg = cfgOf(args), requires = many(rawArgs, "require");
     const r: SubmitResponse = await call(cfg, "POST", "/threads", {
-      caller: cfg.caller, repo: args.repo, prompt, ref: args.ref, model: args.model, effort: args.effort as Effort | undefined, runner: args.runner, billing: args.billing, requires: requires.length ? requires : undefined, size: args.size,
+      caller: cfg.caller, repo: args.repo, prompt, ref: args.ref, model: args.model, effort: args.effort as Effort | undefined, runner: args.runner as Runner | undefined, verdict: args.verdict || undefined, memory: args.memory, maxTime: args["max-time"], billing: args.billing, requires: requires.length ? requires : undefined, size: args.size,
       priority: args.priority || undefined, ttlHours: num(args.ttl), tag: args.tag, branch: args.branch,
-      maxLoad: num(args["max-load"]), once: args.once || undefined, noPush: args.push === false || undefined, holdMemory: args["hold-memory"] || undefined,
+      maxLoad: num(args["max-load"]), once: args.once || args.verdict || undefined, noPush: args.push === false || args.verdict || undefined, holdMemory: args["hold-memory"] || undefined,
     });
     json(r);
     if (r.listening === false) console.error(`wd: warning: nothing is listening for caller ${cfg.caller} (no wd session's report stream, no webhook); thread ${r.id}'s reports will wait unread in that inbox. Pass --caller <your session's caller> or set WD_CALLER; \`wd reports --caller ${cfg.caller}\` reads them.`);
@@ -242,7 +245,7 @@ const ackCmd = defineCommand({
 // ---- the fleet ----
 
 const hosts = defineCommand({
-  meta: { name: "hosts", description: "Every host: state, agent version, running/max threads, CPU cores requested by running turns, % of the CPU busy, used/total memory, free disk, Claude accounts, why it is refused, and the repos whose doctor fails there." },
+  meta: { name: "hosts", description: "Every host: state, agent version, running/max threads, CPU cores requested by running turns, % of the CPU busy, used/total memory, free disk, Claude accounts, the Codex version or why Codex is not ready, why it is refused, and the repos whose doctor fails there." },
   args: { repo: { type: "string", valueHint: "owner/name", description: "Also say per host why a new thread of this repo would not start there now, or eligible" },
     json: { type: "boolean", description: "Print the host views as JSON" }, ...caller },
   async run({ args }) {
@@ -252,7 +255,7 @@ const hosts = defineCommand({
     const f = (await call(cfgOf(args), "GET", "/freeze").catch(() => null)) as Freeze | null;   // null too from coordinators before 0.4.82
     if (f) console.log(freezeText(f));
     for (const h of all)
-      console.log([h.name, h.state, h.draining ? `draining${ends(h.drainUntil)}` : "", h.reservedFor ? `reserved=${h.reservedFor}${ends(h.reservedUntil)}` : "", h.schedule ? offText(h) : "", h.agentVersion && `wd=${h.agentVersion}${h.updateTo ? ` (updating to ${h.updateTo})` : ""}`, `run=${runs(h)}`, cpu(h), mem(h), disk(h), accountsText(h),
+      console.log([h.name, h.state, h.draining ? `draining${ends(h.drainUntil)}` : "", h.reservedFor ? `reserved=${h.reservedFor}${ends(h.reservedUntil)}` : "", h.schedule ? offText(h) : "", h.agentVersion && `wd=${h.agentVersion}${h.updateTo ? ` (updating to ${h.updateTo})` : ""}`, `run=${runs(h)}`, cpu(h), mem(h), disk(h), accountsText(h), h.codexVersion && `codex=${h.codexVersion}`, h.codexError ? `codex: ${h.codexError}` : "",
         ...(args.repo ? [h.why ? `${args.repo}: ${h.why}` : `${args.repo}: eligible`] : []),
         h.reason ?? "", h.loginError && !h.reason?.includes(h.loginError) ? `login: ${h.loginError}` : "", h.doctorFailed?.length ? `doctor fails: ${h.doctorFailed.join(",")}` : "", h.releaseFailed?.length ? `release failed: ${h.releaseFailed.join("; ")}` : ""].filter(Boolean).join("\t"));
   },
@@ -268,13 +271,13 @@ const queue = defineCommand({
 });
 
 const hold = defineCommand({
-  meta: { name: "hold", description: "Show the usage-limit holds: after Claude rejects a turn for the usage limit, that account (or, without account tokens, the host login) starts no new turn until the reset time it gave." },
+  meta: { name: "hold", description: "Show the usage-limit holds: after Claude rejects a turn for the usage limit, that account (or, without account tokens, the host login; for Codex, its one login) starts no new turn until the reset time it gave." },
   args: { clear: { type: "boolean", description: "End every hold now, for limits that were reset early (DELETE /hold)" }, ...caller },
   async run({ args }) {
     if (args.clear) return json(await call(cfgOf(args), "DELETE", "/hold"));
     const q = (await call(cfgOf(args), "GET", "/queue")) as QueueView;
     const held = [...(q.holdUntil ? [["host login", q.holdUntil] as const] : []), ...Object.entries(q.accountHolds ?? {})];
-    console.log(held.length ? held.map(([a, at]) => `${a} held until ${new Date(at).toISOString()}`).concat("(wd hold --clear ends them)").join("\n") : "no hold");
+    console.log(held.length ? held.map(([a, at]) => `${a === "@codex" ? "Codex login" : a} held until ${new Date(at).toISOString()}`).concat("(wd hold --clear ends them)").join("\n") : "no hold");
   },
 });
 

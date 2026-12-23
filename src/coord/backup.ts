@@ -21,9 +21,10 @@ export function copyDb(db: Db, path: string): void {
     db.tx(() => {
       for (const [name, cols] of tables) db.raw.run(`INSERT INTO copy.${name}(${cols}) SELECT ${cols} FROM main.${name}` +
         (name === "events" ? " AS e WHERE EXISTS (SELECT 1 FROM main.threads t WHERE t.id=e.thread AND t.turns=e.turn AND t.state='running')" : ""));
-      // The ids given so far: agents know a message by its id, so a used one must not come again.
+      // Agents know a message by its id and callers a report by its, so a used one must not come again. The copy cannot know
+      // the ids given after it was made, so a coordinator started from it goes on far beyond them.
       db.raw.run("DELETE FROM copy.sqlite_sequence");
-      db.raw.run("INSERT INTO copy.sqlite_sequence SELECT * FROM main.sqlite_sequence");
+      db.raw.run("INSERT INTO copy.sqlite_sequence SELECT name, IFNULL(seq,0)+1000000 FROM main.sqlite_master LEFT JOIN main.sqlite_sequence USING(name) WHERE sql LIKE '%AUTOINCREMENT%'");
     });
   } finally { db.raw.run("DETACH copy"); }
 }

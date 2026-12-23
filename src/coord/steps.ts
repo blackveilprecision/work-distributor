@@ -24,12 +24,25 @@ export function summarize(raw: string): string[] {
   try { e = JSON.parse(raw); } catch {
     const sub = /"type":"system"/.test(raw) && /"subtype":"(task_progress|task_notification)"/.exec(raw)?.[1];
     if (sub) e = { type: "system", subtype: sub, description: field(raw, "description"), summary: field(raw, "summary"), status: field(raw, "status") };
+    else if (/^\{"type":"item\.started".{0,200}"type":"command_execution"/.test(raw)) return [one(`Bash: ${field(raw, "command") ?? "…"}`)];
     else {
       const m = /"type":"tool_use","id":"[^"]*","name":"([^"]+)","input":\{(?:"(\w+)":"((?:[^"\\]|\\.){0,300})")?/.exec(raw);
       if (!m) return [];
       return [m[2] && INPUT_KEYS.includes(m[2]) ? one(`${m[1]}: ${JSON.parse(`"${m[3]}"`)}`) : `${m[1]}: …`];
     }
   }
+  if (e.type === "output") return e.text?.trim() ? [one(e.text, 300)] : [];   // a command job's output
+  // codex events: items start and complete; a command's output comes with its completion.
+  if (e.type === "item.started" || e.type === "item.completed") {
+    const i = e.item ?? {}, done = e.type === "item.completed";
+    if (i.type === "command_execution")
+      return [done ? one(`↳ ${i.exit_code ? `exit ${i.exit_code}: ` : ""}${i.aggregated_output || "(no output)"}`, 120) : one(`Bash: ${i.command}`)];
+    if (i.type === "agent_message") return done && i.text?.trim() ? [one(i.text)] : [];
+    return ["reasoning", "error"].includes(i.type) ? [] : [`tool: ${i.tool ?? i.type}`];
+  }
+  if (e.type === "thread.started") return ["session started"];
+  if (e.type === "turn.completed") return ["done"];
+  if (e.type === "turn.failed") return [one(`done (error): ${e.error?.message ?? ""}`)];
   const content = Array.isArray(e?.message?.content) ? e.message.content : [];
   if (e.type === "assistant") return content.flatMap((c: any) =>
     c.type === "tool_use" ? [toolText(c.name, c.input)] : c.type === "text" && c.text?.trim() ? [one(c.text)] : []);

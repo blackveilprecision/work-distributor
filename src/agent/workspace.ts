@@ -173,7 +173,7 @@ export async function uncommitted(cfg: AgentConfig, wt: string): Promise<string 
   return p.length ? `${p.slice(0, 10).join(", ")}${p.length > 10 ? ` and ${p.length - 10} more` : ""}` : undefined;
 }
 // The commit the worktree started from, noted beside it when it is made.
-const baseOf = (wt: string) => (existsSync(wt + ".base") ? readFileSync(wt + ".base", "utf8").trim() : "");
+export const baseOf = (wt: string) => (existsSync(wt + ".base") ? readFileSync(wt + ".base", "utf8").trim() : "");
 // A thread keeps one branch and one noPush, so any of its turns has them.
 function turnOf(cfg: AgentConfig, thread: string): StartTurn | null {
   const turns = join(cfg.dataDir, "turns");

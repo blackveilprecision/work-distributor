@@ -54,8 +54,11 @@ export const ack = (cfg: Cfg, id: number, timeoutMs?: number, retryMs?: number) 
 // One compact text block per report, used as channel content and as hook context.
 export function reportText(r: Report): string {
   const head = [`wd ${r.kind} report: thread ${r.thread}`, r.tag && `tag=${r.tag}`, `state=${r.state}`, r.host && `host=${r.host}`,
-    r.isError && "is_error", `branch=${r.branch}`, r.head && `head=${r.head.slice(0, 12)}`, r.pushed && "pushed",
+    r.isError && "is_error", r.exitCode != null && `exit=${r.exitCode}`, `branch=${r.branch}`, r.head && `head=${r.head.slice(0, 12)}`, r.pushed && "pushed",
     `cost=$${r.turnCostUsd.toFixed(2)}`, `${Math.round(r.turnSeconds)}s`, r.load && `load=${r.load.min}/${r.load.mean}/${r.load.max} (min/mean/max)`, r.pausedSec && `paused=${Math.round(r.pausedSec)}s`].filter(Boolean).join(" ");
-  return [head, r.reason && `reason: ${r.reason}`, r.message,
+  const v = r.verdict;
+  return [head, r.reason && `reason: ${r.reason}`,
+    v && [`verdict: ${v.verdict} of ${v.commit}`, ...v.findings.map((f) => `- ${f.file}: ${f.case}${f.decision ? ` (breaks: ${f.decision})` : ""}`)].join("\n"),
+    r.message,
     r.truncated && `[message cut at 16000 chars: \`wd status ${r.thread} --full\` (wd_status with full) has the whole text]`].filter(Boolean).join("\n");
 }

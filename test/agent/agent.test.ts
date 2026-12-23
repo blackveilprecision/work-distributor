@@ -15,6 +15,8 @@ const alive = (pgid: number) => { try { process.kill(-pgid, 0); return true; } c
 const aliveP = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const key = (t: { thread: string; epoch: number; turn: number }) => `${t.thread}-${t.epoch}-${t.turn}`;
 const left = (name: string) => sh(join(h.cfg.dataDir, "repos/acme__app.git"), "git", "for-each-ref", "--format=%(refname)", `refs/wd/left/${name}`).split("\n").filter(Boolean);
+// run.sh writes its pid, and on both platforms it leads the turn's process group: a unit's main process has a session of its own.
+const pgidOf = (t: Parameters<H["turnDir"]>[0]) => { const f = join(h.turnDir(t), "pid"); return until(() => existsSync(f) && Number(readFileSync(f, "utf8")), 10_000, "pid"); };
 const endOf = (thread = "t1", turn = 1) => until(() => h.coord.ends(thread).find((e) => e.turn === turn), 20_000, `turn-end ${thread}/${turn}`);
 
 describe("a turn", () => {
@@ -185,8 +187,8 @@ describe("limits and stopping", () => {
   test("/stop kills the whole process group; its epoch is dead, so nothing is committed, pushed or reported", async () => {
     const t = h.turn({ prompt: "COMMIT SLEEP:60" });
     await h.call("/start", t);
-    const a = await until(() => [...h.agent.ctx.active.values()][0]?.running && [...h.agent.ctx.active.values()][0], 10_000, "running");
-    const pgid = a.meta.pid!;
+    await until(() => [...h.agent.ctx.active.values()][0]?.running, 10_000, "running");
+    const pgid = await pgidOf(t);
     expect(alive(pgid)).toBe(true);
     expect((await h.call("/stop", { thread: "t1", epoch: 2 })).body.ok).toBe(true);   // another epoch: nothing happens
     await Bun.sleep(200);
@@ -200,8 +202,7 @@ describe("limits and stopping", () => {
     expect(existsSync(join(h.turnDir(t), "ended"))).toBe(true);
   });
 
-  test("/stop also kills descendants in process groups of their own (macOS: the Bash tool's commands)", async () => {
-    if (process.platform !== "darwin") return;
+  test("/stop also kills descendants in process groups of their own (the Bash tool's commands)", async () => {
     const t = h.turn({ prompt: "GROUPCHILD SLEEP:60" });
     await h.call("/start", t);
     const pidFile = join(h.cfg.dataDir, "wt/t1/group-child.pid");
@@ -216,11 +217,12 @@ describe("limits and stopping", () => {
   test("a stopped turn never commits the worktree: changes left by the live turn are not pushed", async () => {
     const t = h.turn({ prompt: "SLEEP:60" });
     await h.call("/start", t);
-    const a = await until(() => [...h.agent.ctx.active.values()][0]?.running && [...h.agent.ctx.active.values()][0], 10_000, "running");
+    await until(() => [...h.agent.ctx.active.values()][0]?.running, 10_000, "running");
+    const pgid = await pgidOf(t);
     writeFileSync(join(h.cfg.dataDir, "wt/t1/half-done.txt"), "x");
     await h.call("/stop", { thread: "t1", epoch: 1 });
     await until(() => h.agent.ctx.active.size === 0, 15_000, "turn dropped");
-    expect(alive(a.meta.pid!)).toBe(false);
+    expect(alive(pgid)).toBe(false);
     expect(sh(join(h.cfg.dataDir, "wt/t1"), "git", "status", "--porcelain")).toContain("half-done.txt");   // still uncommitted
     expect(h.originHead("wd/t1")).toBeNull();
   });
@@ -333,10 +335,11 @@ describe("limits and stopping", () => {
     const t = h.turn({ prompt: "SLEEP:60" });
     await h.call("/start", t);
     const a = await until(() => [...h.agent.ctx.active.values()][0], 5000);
-    await until(() => existsSync(join(h.turnDir(t), "pid")) && a.running);
-    process.kill(-a.meta.pid!, "SIGKILL");
+    await until(() => a.running);
+    process.kill(-(await pgidOf(t)), "SIGKILL");
     const end = await endOf();
-    expect(["lost", "oom"]).toContain(end.kind);
+    // A unit records the signal (classify: killed); a process group leaves only a missing exit file.
+    expect(process.platform === "linux" ? ["killed"] : ["lost", "oom"]).toContain(end.kind);
   });
 
   test("a claude that cannot be started is launch-failed with its stderr", async () => {
@@ -449,8 +452,7 @@ describe("resilience", () => {
     h.coord.stale.add("t1");
     const t = h.turn({ prompt: "COMMIT SLEEP:60" });
     await h.call("/start", t);
-    const a = await until(() => [...h.agent.ctx.active.values()][0], 5000);
-    const pgid = a.meta.pid!;
+    const pgid = await pgidOf(t);
     await until(() => h.agent.ctx.active.size === 0, 15_000, "turn dropped");
     expect(alive(pgid)).toBe(false);
     expect(h.coord.of("/agent/turn-end").length).toBe(0);
@@ -466,14 +468,15 @@ describe("heartbeat", () => {
     expect(hb0.probe).toMatchObject({ claudeVersion: "2.1.0", loginOk: true });
     expect(hb0.probe.cores).toBeGreaterThan(0);
 
-    await h.call("/start", h.turn({ prompt: "SLEEP:60" }));
+    const t = h.turn({ prompt: "SLEEP:60" });
+    await h.call("/start", t);
     const withUnit = await until(() => h.coord.of("/agent/heartbeat").find((b) => b.units.length && b.units[0].running), 10_000, "unit in heartbeat");
     expect(withUnit.units[0]).toMatchObject({ thread: "t1", epoch: 1, turn: 1 });
-    const a = [...h.agent.ctx.active.values()][0];
+    const pgid = await pgidOf(t);
     h.coord.stopReply = [{ thread: "t1", epoch: 1 }];
     await until(() => h.agent.ctx.active.size === 0, 15_000, "turn dropped");
     // Marked stale first (so its exit is not taken for an ending), then killed: the kill can land just after the drop.
-    await until(() => { try { process.kill(-a.meta.pid!, 0); return false; } catch { return true; } }, 5_000, "group gone");
+    await until(() => !alive(pgid), 5_000, "group gone");
     expect(h.coord.of("/agent/turn-end").length).toBe(0);
   });
 
@@ -603,16 +606,17 @@ describe("release, doctor, probe", () => {
     put("leaf/f", "old");
     sh(wt, "git", "add", "-A"); sh(wt, "git", "commit", "-qm", "work");
     put("leaf/f", "edited");   // tracked, in a directory that may be listed but not entered: git exits 0 with no status line
-    for (const f of ["shut/f", "open/f", "open/shut/f", "new\nline/f", " space/f"]) put(f, "work");
+    // git stops reading an untracked directory at its first file, in directory order, so the nested unreadable one is alone in its own.
+    for (const f of ["shut/f", "open/f", "deep/shut/f", "new\nline/f", " space/f"]) put(f, "work");
     const outside = join(h.root, "outside");
     writeFileSync(outside, "x", { mode: 0o400 }); linkSync(outside, join(wt, "open/link"));
-    for (const [d, mode] of [["leaf", 0o644], ["shut", 0], ["open/shut", 0], ["new\nline", 0]] as const) chmodSync(join(wt, d), mode);
+    for (const [d, mode] of [["leaf", 0o644], ["shut", 0], ["deep/shut", 0], ["new\nline", 0]] as const) chmodSync(join(wt, d), mode);
     sh(mirror, "git", "config", "status.showUntrackedFiles", "no");
-    expect((await uncommitted(h.cfg, wt))!.split(", ").sort()).toEqual([" space/", "leaf/f (unreadable)", "new\nline/ (unreadable)", "open/", "open/shut/ (unreadable)", "shut/ (unreadable)"]);
+    expect((await uncommitted(h.cfg, wt))!.split(", ").sort()).toEqual([" space/", "deep/shut/ (unreadable)", "leaf/f (unreadable)", "new\nline/ (unreadable)", "open/", "shut/ (unreadable)"]);
     expect((await h.call("/release", { thread: "t1" })).body.ok).toBe(true);
     expect(existsSync(wt)).toBe(false);
     const ref = left("t1")[0]!;
-    expect(sh(mirror, "git", "ls-tree", "-rz", ref).split("\0").filter(Boolean).map((l) => l.split("\t")[1]).sort()).toEqual([" space/f", "README", "leaf/f", "new\nline/f", "open/f", "open/link", "open/shut/f", "shut/f"]);
+    expect(sh(mirror, "git", "ls-tree", "-rz", ref).split("\0").filter(Boolean).map((l) => l.split("\t")[1]).sort()).toEqual([" space/f", "README", "deep/shut/f", "leaf/f", "new\nline/f", "open/f", "open/link", "shut/f"]);
     expect(sh(mirror, "git", "show", `${ref}:leaf/f`)).toBe("edited");
     expect(statSync(outside).mode & 0o777).toBe(0o400);
   });
@@ -643,9 +647,10 @@ describe("release, doctor, probe", () => {
   });
 
   // A session that ignores SIGTERM, so stopping it takes the full 10 s before it is killed.
+  // The probe's claude runs where the tests do, maybe itself a worktree under wt/: only the harness's data/wt is a turn.
   const stubborn = async () => {
     const pids = join(h.root, "pids"), list = () => (existsSync(pids) ? readFileSync(pids, "utf8").trim().split("\n").map(Number) : []);
-    writeFileSync(h.cfg.claude, `#!/bin/sh\ncase "$PWD" in */wt/*) ;; *) echo '{"type":"result","is_error":false,"result":"ok"}'; exit 0;; esac\ntrap '' TERM\necho $$ >> '${pids}'\nwhile :; do sleep 0.2; done\n`);
+    writeFileSync(h.cfg.claude, `#!/bin/sh\ncase "$PWD" in */data/wt/*) ;; *) echo '{"type":"result","is_error":false,"result":"ok"}'; exit 0;; esac\ntrap '' TERM\necho $$ >> '${pids}'\nwhile :; do sleep 0.2; done\n`);
     await h.call("/start", h.turn());
     await until(() => list().length === 1, 10_000, "running");
     return list;
@@ -801,7 +806,9 @@ describe("release, doctor, probe", () => {
     writeFileSync(join(h.turnDir(h.turn()), "seen.json"), "");
     await h.restartAgent();
     process.kill(list()[0]!, "SIGKILL");
-    expect((await endOf()).kind).toBe("oom");
+    // SIGKILL of claude alone: without cgroups it is taken for the system's memory kill; a unit would have said so itself, so
+    // there it is claude's own exit, and one with no output at all never got going.
+    expect(await endOf()).toMatchObject({ kind: process.platform === "linux" ? "launch-failed" : "oom", exitCode: 137 });
   });
 
   test("a release waits for a turn that is still being stopped", async () => {
@@ -842,6 +849,7 @@ describe("release, doctor, probe", () => {
     expect(end.stderrTail).toBe("the turn never started");
   });
 
+  // macOS only: a unit has no pid to note.
   test.skipIf(process.platform === "linux")("a turn whose agent died before it noted the pid is found by the pid run.sh wrote, and stopped with it", async () => {
     const s = h.turn({ prompt: "SLEEP:60" });
     await h.call("/start", s);
@@ -852,6 +860,65 @@ describe("release, doctor, probe", () => {
     expect([...h.agent.ctx.active.values()][0].meta.pid).toBe(pid);
     await h.call("/stop", { thread: "t1", epoch: 1 });
     await until(() => !alive(pid), 15_000, "group gone");
+  });
+
+  // Stand-ins for a Linux host whose user manager is stuck: systemd-run starts the unit and gives no answer, nor does systemctl.
+  const stuck = async (systemdRun: string, body: (log: () => string, pid: () => number) => Promise<void>) => {
+    const bin = join(h.root, "bin"), log = join(h.root, "systemctl.log"), pidf = join(h.root, "unit.pid"), text = (f: string) => (existsSync(f) ? readFileSync(f, "utf8") : "");
+    const path = process.env.PATH, platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    mkdirSync(bin);
+    writeFileSync(join(bin, "starter.ts"), `const [run, cwd] = process.argv.slice(2); const p = Bun.spawn(["/bin/bash", run!], { cwd, detached: true, stdio: ["ignore", "ignore", "ignore"] }); p.unref(); await Bun.write(${JSON.stringify(pidf)}, String(p.pid)); process.exit(0);`);
+    writeFileSync(join(bin, "systemd-run"), `#!/bin/sh\nfor a; do case "$a" in --working-directory=*) wd="\${a#*=}";; esac; last="$a"; done\n${systemdRun.replace("START", `'${process.execPath}' '${join(bin, "starter.ts")}' "$last" "$wd"`)}\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "systemctl"), `#!/bin/sh\necho "$2" >> '${log}'\necho 'Connection timed out' >&2\nexit 1\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${path}`;
+    Object.defineProperty(process, "platform", { ...platform, value: "linux" });
+    try { await body(() => text(log), () => Number(text(pidf))); } finally {
+      const pid = Number(text(pidf));
+      if (pid) try { process.kill(-pid, "SIGKILL"); } catch {}
+      Object.defineProperty(process, "platform", platform); process.env.PATH = path;
+    }
+  };
+
+  const noStart = process.platform !== "linux";   // the tail reads /proc
+  test.skipIf(noStart)("a start that systemd never answered, nor its stop, is watched as a turn that may run", async () => {
+    await stuck("START\nkill -TERM $$", async (log, pid) => {
+      const t = h.turn({ prompt: "SLEEP:60" });
+      await h.call("/start", t);
+      await until(() => log().includes("show"), 20_000, "a look at the unit");
+      expect(alive(pid())).toBe(true);
+      expect(h.coord.ends()).toEqual([]);
+      expect(h.agent.ctx.active.has(key(t))).toBe(true);
+      expect(existsSync(join(h.turnDir(t), "meta.json"))).toBe(true);
+    });
+  });
+
+  test.skipIf(noStart)("such a start that is stopped meanwhile stays known to the agent, and keeps a newer one out", async () => {
+    await stuck("START\nsleep 1\nkill -TERM $$", async (_, pid) => {
+      const t = h.turn({ prompt: "SLEEP:60" });
+      await h.call("/start", t);
+      await until(() => pid(), 10_000, "running");
+      await h.call("/stop", { thread: "t1", epoch: 1 });
+      await h.call("/start", h.turn({ epoch: 2 }));
+      expect((await until(() => h.coord.ends().find((e) => e.epoch === 2), 30_000, "the newer start's end")).stderrTail).toContain("still running after its stop");
+      expect(existsSync(join(h.turnDir(t), "meta.json"))).toBe(true);
+    });
+  });
+
+  test.skipIf(noStart)("a start without an answer that ran before its stop keeps what it did", async () => {
+    await stuck("START\nsleep 5\nkill -TERM $$", async (_, pid) => {
+      writeFileSync(join(h.root, "bin/systemctl"), `#!/bin/sh\n[ "$2" = stop ] && kill -9 -$(cat '${join(h.root, "unit.pid")}')\n[ "$2" = show ] && printf 'LoadState=not-found\\nActiveState=inactive\\nResult=success\\n'\nexit 0\n`, { mode: 0o755 });
+      await h.call("/start", h.turn({ prompt: "COMMIT SLEEP:60" }));
+      const end = await until(() => h.coord.ends("t1")[0], 30_000, "turn end");
+      expect(end).toMatchObject({ kind: "lost", pushed: true });
+      expect(alive(pid())).toBe(false);
+    });
+  });
+
+  test("a start that never reached systemd is launch-failed at once", async () => {
+    await stuck("echo 'Failed to connect to bus: No medium found' >&2; exit 1", async () => {
+      await h.call("/start", h.turn());
+      expect(await endOf()).toMatchObject({ kind: "launch-failed", stderrTail: "systemd-run failed: Failed to connect to bus: No medium found" });
+    });
   });
 
   // A first clone takes long enough for a stop or a release to come in meanwhile: ref prep is held by the trim gate.
@@ -898,9 +965,10 @@ describe("release, doctor, probe", () => {
   test("release of a running thread stops it first", async () => {
     const t = h.turn({ prompt: "SLEEP:60" });
     await h.call("/start", t);
-    const a = await until(() => [...h.agent.ctx.active.values()][0], 5000);
+    await until(() => [...h.agent.ctx.active.values()][0], 5000);
+    const pgid = await pgidOf(t);
     await h.call("/release", { thread: "t1" });
-    expect(alive(a.meta.pid!)).toBe(false);
+    expect(alive(pgid)).toBe(false);
     expect(existsSync(join(h.cfg.dataDir, "wt/t1"))).toBe(false);
   });
 
@@ -999,7 +1067,7 @@ describe("orphan sweep", () => {
     for (const p of ["wt/t2", "wt/t2.base", "turns/t2-1-1", "turns/t6-1-1"]) expect(existsSync(join(D, p))).toBe(false);
     expect(sh(join(D, "repos/acme__app.git"), "git", "worktree", "list")).not.toContain("wt/t2");
     expect(sh(join(D, "repos/acme__app.git"), "git", "worktree", "list")).toContain("wt/t1");
-    expect(alive(run.meta.pid!)).toBe(true);                      // t3 is not in the list, but its turn is running
+    expect(alive(await pgidOf(t3))).toBe(true);                      // t3 is not in the list, but its turn is running
 
     h.coord.live = ["t1", "t3"];
     expect(await sweepOrphans(h.agent.ctx)).toEqual([]);          // idempotent

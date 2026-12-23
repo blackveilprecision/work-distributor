@@ -18,6 +18,22 @@ export function parseResult(raw: string): TurnEnd["result"] {
   } catch { return null; }
 }
 
+// codex exec --json, over the whole output: the last message marked final, else an unmarked one that nothing marked follows, ended by
+// turn.completed or turn.failed. Its cost is unknown (tokens only). result null: it ended without either.
+export function parseCodex(out: string): { threadId: string | null; result: TurnEnd["result"] } {
+  let threadId: string | null = null, final: string | null = null, last: string | null = null, end: { error: string | null } | null = null;
+  for (const line of out.split("\n")) {
+    let j: any;
+    try { j = JSON.parse(line); } catch { continue; }
+    if (j?.type === "thread.started") threadId = j.thread_id;
+    else if (j?.type === "turn.started") final = last = end = null;
+    else if (j?.type === "item.completed" && j.item?.type === "agent_message") { last = j.item.phase ? null : j.item.text; if (j.item.phase === "final_answer") final = j.item.text; }
+    else if (j?.type === "turn.completed") end = { error: null };
+    else if (j?.type === "turn.failed") end = { error: String(j.error?.message ?? "codex turn failed") };
+  }
+  return { threadId, result: end && { isError: end.error !== null, text: end.error ?? final ?? last, totalCostUsd: 0, durationMs: 0 } };
+}
+
 // claude's error text when an account's usage limit stopped it ("Claude AI usage limit reached", "You've hit your limit",
 // "You're out of usage credits").
 export const USAGE_LIMIT = /usage limit|limit reached|hit your .*limit|out of usage credits/i;

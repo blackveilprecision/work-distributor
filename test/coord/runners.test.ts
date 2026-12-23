@@ -1,0 +1,275 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import type { TurnEnd } from "../../src/shared/types";
+import { checkVerdict } from "../../src/shared/verdict";
+import { endings, verdictOf } from "../../src/coord/db";
+import { summarize, threadSteps } from "../../src/coord/steps";
+import { agrees, type H, harness, hb, ready, submit, turnEnd } from "./helpers";
+
+const RUNNERS = ["claude", "codex", "command"];
+const MIN = 60_000;
+const NEW = { runners: RUNNERS, turns: [] };   // an agent of today: turns lets it take once jobs
+let h: H;
+beforeEach(() => { h = harness(); });
+
+const job = (o: Record<string, unknown> = {}) => submit(h, { repo: "o/rs", ...o });
+const command = (o: Record<string, unknown> = {}) => job({ runner: "command", memory: "8G", prompt: "make check", ...o });
+const body = (id: string) => h.agent.started.findLast((s) => s.b.thread === id)!.b;
+const report = () => h.reports.pending("orch:x").at(-1)!;
+const thread = (id: string) => h.db.thread(id)!;
+const events = (id: string, lines: string[], offset = 0) => h.sched.onEvents({ host: "a", thread: id, epoch: thread(id).epoch, turn: thread(id).turns, offset, lines, nextOffset: offset + 10 });
+const end = (id: string, o: Partial<TurnEnd> = {}) => h.sched.onTurnEnd(turnEnd("a", id, thread(id).epoch, thread(id).turns, { runner: thread(id).runner as TurnEnd["runner"] ?? "claude", ...o }));
+const answer = (text: string | null, isError = false) => ({ isError, text, totalCostUsd: 0, durationMs: 1 });
+
+test("submit refuses what a runner cannot do", () => {
+  for (const [o, why] of [
+    [{ runner: "gpt" }, "runner is one of"],
+    [{ runner: "pi", verdict: true }, "verdict is for"],
+    [{ runner: "command", memory: "1G", verdict: true }, "verdict is for"],
+    [{ runner: "command" }, "needs memory"],
+    [{ runner: "command", memory: "16" }, "needs memory"],
+    [{ runner: "command", memory: "1G", maxTime: "2 hours" }, "maxTime is"],
+    [{ runner: "command", memory: "1G", model: "opus" }, "takes no model"],
+    [{ runner: "command", memory: "1G", billing: "api" }, "api billing"],
+    [{ runner: "codex", billing: "api" }, "session only"],
+    [{ memory: "1G" }, "for --runner command"],
+    [{ maxTime: "1h" }, "for --runner command"],
+  ] as const) expect(() => job(o)).toThrow(why);
+  expect(() => h.sched.setBilling(job({ runner: "codex" }), "api")).toThrow("no api billing");
+});
+
+test("a codex or command job goes only to an agent that lists the runner", async () => {
+  const x = job({ runner: "codex" }), c = command(), v = job({ verdict: true });
+  await ready(h, ["a"]);   // an older agent lists none
+  expect(h.agent.started).toEqual([]);
+  expect(h.sched.queue([]).queued.map((q) => q.waiting)).toEqual(["a: no codex runner here", "a: no command runner here", "a: agent too old for a verdict job"]);
+  h.sched.onHeartbeat(hb("b", NEW));
+  await agrees(h);
+  expect(h.agent.started.map((s) => s.host)).toEqual(["b", "b", "b"]);
+  expect([body(x).runner, body(c).runner, body(v).runner, body(v).verdict]).toEqual(["codex", "command", undefined, true]);
+});
+
+test("no release that would run these jobs as claude gets one", async () => {
+  const c = command(), v = job({ verdict: true, requires: ["a"] }), plain = job();
+  for (const id of [c, v]) expect(JSON.parse(thread(id).requires)).toContain("wd>=0.4.90");   // a label no host has: an older coordinator leaves them queued
+  expect(JSON.parse(thread(plain).requires)).toEqual([]);
+  await ready(h, ["a"], NEW);
+  expect([thread(c).state, thread(v).state]).toEqual(["running", "running"]);
+  h.db.setMeta("prev:a", "0.4.89");
+  expect(() => h.sched.update("a", true)).toThrow(c);
+  end(c); end(v, { exitCode: 1, result: null });
+  h.sched.update("a", true);
+  const late = command();
+  h.sched.onHeartbeat(hb("a", NEW));
+  await h.sched.tick(); await h.sched.idle();
+  expect(h.sched.queue([]).queued.find((q) => q.id === late)!.waiting).toBe("a: going back to 0.4.89");
+});
+
+test("a host without a claude login still takes codex and command jobs", async () => {
+  const c = job({ runner: "codex" }), k = job();
+  await ready(h, ["a"], { loginOk: false, runners: ["codex", "command"], turns: [] });
+  expect(h.db.host("a")!.state).toBe("ok");
+  expect(h.agent.started.map((s) => s.b.thread)).toEqual([c]);
+  expect(thread(k).state).toBe("queued");
+});
+
+test("a command is run once, unpushed, capped at what was reserved and stopped only by its longest time", async () => {
+  const c = command({ maxTime: "2h" });
+  expect(thread(c)).toMatchObject({ once: 1, no_push: 1, hold_mem: 1, mem_mb: 8192, max_sec: 7200 });
+  await ready(h, ["a"], NEW);
+  expect(body(c)).toMatchObject({ memoryMaxMb: 8192, runtimeMaxSec: 7200, noPush: true, prompt: "make check" });
+  expect(body(c).stallSec).toBeUndefined();
+  h.advance(3 * 3600_000);
+  h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: c, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 100 }] }));
+  await h.sched.tick(); await h.sched.idle();
+  expect(h.agent.stopped).toEqual([]);
+});
+
+test("a command starts only when its longest time ends before the off window", async () => {
+  h.db.setMeta("schedule:a", JSON.stringify({ off: "05:00-06:00", tz: "UTC", marginMin: 60 }));   // 193 min from now
+  const long = command({ maxTime: "190m" }), short = command({ maxTime: "1h" }), agent = job();
+  await ready(h, ["a"], NEW);
+  expect(h.agent.started.map((s) => s.b.thread).sort()).toEqual([short, agent].sort());
+  expect(h.sched.queue([]).queued.find((q) => q.id === long)!.waiting).toContain("off 05:00-06:00");
+});
+
+test("a command's memory is what was asked and counts in no agent's estimate", async () => {
+  const c = command();
+  await ready(h, ["a"], NEW);
+  end(c, { memPeakMb: 7000 });
+  expect(h.sched.estimate({ repo: "o/rs", size: null }).mb).toBe(h.sched.estimate({ repo: "o/app", size: null }).mb);
+  expect(h.sched.estimate(thread(command({ memory: "512M" }))).mb).toBe(512);
+});
+
+test("a command ends by its exit code, which the record and the report carry", async () => {
+  const ok = command({ memory: "1G" }), bad = command({ memory: "1G" });
+  await ready(h, ["a"], NEW);
+  end(ok, { result: answer("all passed") });
+  expect([thread(ok).state, report().exitCode, report().message]).toEqual(["done", 0, "all passed"]);
+  end(bad, { exitCode: 3, result: answer("2 failed", true) });
+  expect([thread(bad).state, thread(bad).reason, report().exitCode]).toEqual(["failed", "exit 3", 3]);
+  expect(endings(h.db, bad)[0]).toMatchObject({ exitCode: 3, error: "exit 3", runner: "command" });
+  const slow = command({ memory: "1G" });
+  h.sched.onHeartbeat(hb("a", NEW)); await h.sched.tick();
+  end(slow, { kind: "timeout", exitCode: null, result: answer("", true) });
+  expect(endings(h.db, slow)[0]!.error).toStartWith("cap: runtime limit");
+});
+
+test("a turn that ran as another runner is thrown away", async () => {
+  const x = job({ runner: "codex", verdict: true });
+  await ready(h, ["a"], NEW);
+  end(x, { runner: "claude", result: answer(JSON.stringify({ verdict: "approve", commit: "abc123", findings: [] })) });
+  expect(thread(x)).toMatchObject({ state: "failed", reason: "ran as claude, not codex", last_message: null });
+  expect(report().message).toBeNull();
+  expect(verdictOf(h.db, x)).toBeUndefined();
+});
+
+describe("a verdict", () => {
+  const approve = { verdict: "approve", commit: "abc123", findings: [] };
+  const reject = { verdict: "reject", commit: "abc123", findings: [{ file: "a.ts", case: "an empty list crashes", decision: null }] };
+  const run = async (result: string, o: Partial<TurnEnd> = {}) => {
+    const x = job({ verdict: true });
+    await ready(h, ["a"], NEW);
+    end(x, { result: answer(result), ...o });
+    return x;
+  };
+
+  test("is stored and reported, and the job is done whether it approves or rejects", async () => {
+    for (const v of [approve, reject]) {
+      const x = await run(JSON.stringify(v));
+      expect([thread(x).state, report().verdict, verdictOf(h.db, x)]).toEqual(["done", v as any, v as any]);
+    }
+  });
+
+  test("that is not valid fails the job and keeps the text", async () => {
+    for (const [text, why] of [
+      ["looks fine", "not JSON"],
+      [JSON.stringify({ ...approve, extra: 1 }), "shape"],
+      [JSON.stringify({ ...approve, commit: "def456" }), "not abc123"],
+      [JSON.stringify({ ...reject, findings: [] }), "a reject without"],
+      [JSON.stringify({ ...reject, findings: [{ file: "a.ts", case: " ", decision: null }] }), "a reject without"],
+    ] as const) {
+      const x = await run(text);
+      expect(thread(x).state).toBe("failed");
+      expect(thread(x).reason).toStartWith("no valid verdict: ");
+      expect(thread(x).reason).toContain(why);
+      expect([report().message, report().verdict]).toEqual([text, undefined]);
+    }
+    expect(checkVerdict(JSON.stringify(approve), null)).toContain("no commit");
+  });
+
+  test("from a runner that ended with an error does not count", async () => {
+    const x = await run(JSON.stringify(approve), { exitCode: 1 });
+    expect([thread(x).state, thread(x).reason, report().verdict]).toEqual(["failed", "no valid verdict: claude ended with exit 1", undefined]);
+    expect(thread(await run(JSON.stringify(approve), { exitCode: null })).state).toBe("done");   // stopped by its agent, after the answer
+  });
+
+  test("from a failed turn does not count", async () => {
+    const x = await run("", { result: answer(JSON.stringify(approve), true) });
+    expect([thread(x).state, verdictOf(h.db, x), report().verdict]).toEqual(["failed", undefined, undefined]);
+  });
+});
+
+test("codex's session number is saved as it arrives; a turn that died without one starts anew with the task", async () => {
+  const x = job({ runner: "codex", prompt: "the task" }), y = job({ runner: "codex", prompt: "the task" });
+  await ready(h, ["a"], NEW);
+  expect([body(x).resume, body(x).account]).toEqual([false, undefined]);
+  events(x, ['{"type":"thread.started","thread_id":"01a2-abc"}']);
+  expect(thread(x).session_id).toBe("01a2-abc");
+  expect(events(y, ['{"type":"thread.started","thread_id":"cut-off"'])).toEqual({ committed: 10 });
+  for (const id of [x, y]) end(id, { exitCode: 1, result: null });
+  await h.sched.send(x, "go on"); await h.sched.send(y, "go on");
+  h.sched.onHeartbeat(hb("a", NEW));
+  await h.sched.tick(); await h.sched.idle();
+  expect(body(x)).toMatchObject({ resume: true, sessionId: "01a2-abc", prompt: "go on" });
+  expect(body(y)).toMatchObject({ resume: false, prompt: "the task\n\ngo on" });
+});
+
+test("a send to a running codex turn waits for its end", async () => {
+  h.agent.takes = true;
+  const x = job({ runner: "codex" });
+  await ready(h, ["a"], NEW);
+  expect((await h.sched.send(x, "more")).state).toBe("queued");
+  expect(h.agent.delivered).toEqual([]);
+});
+
+describe("a codex usage limit", () => {
+  const limited = async (o: Partial<TurnEnd> = {}) => {
+    const x = job({ runner: "codex" });
+    h.sched.onHeartbeat(hb("a", NEW));
+    await h.sched.tick(); await h.sched.idle();
+    end(x, { exitCode: 1, result: answer("You've hit your usage limit.", true), ...o });
+    return x;
+  };
+  const held = () => (h.sched.holdOf("@codex") - h.clock.t) / MIN;
+
+  test("holds every host's codex jobs, and only those, until the reset", async () => {
+    const x = await limited({ usageLimit: { resetsAt: h.clock.t + 90 * MIN } });
+    expect(thread(x).reason).toContain("the hosts' Codex login hit its usage limit");
+    expect(report().usageLimit).toMatchObject({ account: null, resetsAt: h.clock.t + 90 * MIN });
+    const next = job({ runner: "codex" }), other = job();
+    await ready(h, ["a", "b"], NEW);
+    expect(thread(other).state).toBe("running");
+    expect(h.sched.queue([]).queued.find((q) => q.id === next)!.waiting).toContain("usage-limit hold: Codex login until");
+    h.advance(91 * MIN);
+    await ready(h, ["a", "b"], NEW);
+    expect(thread(next).state).toBe("running");
+  });
+
+  test("met by one turn stops the starts still to come in the same round", async () => {
+    const x = job({ runner: "codex" });
+    await ready(h, ["a"], NEW);
+    job({ runner: "codex" }); const last = job({ runner: "codex" });
+    h.sched.onHeartbeat(hb("a", NEW)); h.sched.onHeartbeat(hb("b", NEW));
+    const start = h.agent.start.bind(h.agent);
+    h.agent.start = async (host, b) => { if (thread(x).state === "running") end(x, { exitCode: 1, result: answer("You've hit your usage limit.", true) }); return start(host, b); };
+    await h.sched.tick();
+    expect(thread(last).state).toBe("queued");
+  });
+
+  test("without a reset time backs off 15, 30, then 60 min until a turn succeeds", async () => {
+    for (const want of [15, 30, 60, 60]) {
+      await limited();
+      expect(held()).toBe(want);
+      h.advance((want + 1) * MIN);
+    }
+    await limited({ exitCode: 0, result: answer("fine") });
+    await limited();
+    expect(held()).toBe(15);
+  });
+
+  test("counts also when the turn ended without a result and only the session file says so", async () => {
+    const x = await limited({ result: null, usageLimit: { resetsAt: null } });
+    expect(held()).toBe(15);
+    expect(thread(x).reason).toContain("usage limit");
+  });
+});
+
+test("a command's stored output is bounded to its newest part", async () => {
+  const c = command();
+  await ready(h, ["a"], NEW);
+  const line = (i: number) => JSON.stringify({ type: "output", text: `${i} ${"x".repeat(1000)}` });
+  for (let b = 0; b < 30; b++) events(c, Array.from({ length: 100 }, (_, i) => line(b * 100 + i)), b * 10);
+  const { n, size } = h.db.get<{ n: number; size: number }>("SELECT COUNT(*) n, SUM(LENGTH(line)) size FROM events WHERE thread=?", c)!;
+  expect(size).toBeLessThan(2.5 * (1 << 20));
+  expect(n).toBeGreaterThan(5);
+  expect(threadSteps(h.db, c, { n: 1 })!.steps[0]!.text).toStartWith("2999 ");
+});
+
+test("steps read codex's items and a command's output", () => {
+  const of = (o: unknown) => summarize(JSON.stringify(o));
+  expect(of({ type: "output", text: "42 pass" })).toEqual(["42 pass"]);
+  expect(of({ type: "output", text: "" })).toEqual([]);
+  expect(of({ type: "item.started", item: { type: "command_execution", command: "ls -la" } })).toEqual(["Bash: ls -la"]);
+  expect(of({ type: "item.completed", item: { type: "command_execution", command: "ls", aggregated_output: "no such file", exit_code: 2 } })).toEqual(["↳ exit 2: no such file"]);
+  expect(of({ type: "item.completed", item: { type: "agent_message", text: "reading" } })).toEqual(["reading"]);
+  expect(of({ type: "item.started", item: { type: "tool_call", tool: "exec" } })).toEqual(["tool: exec"]);
+  expect(of({ type: "turn.failed", error: { message: "boom" } })).toEqual(["done (error): boom"]);
+  expect(summarize('{"type":"item.started","item":{"id":"i","type":"command_execution","command":"cat <<EOF')).toEqual(["Bash: cat <<EOF"]);
+});
+
+test("a claude usage-limit hold keeps no command waiting", async () => {
+  h.db.setMeta("hold_until", String(h.clock.t + 60 * MIN));
+  const c = command(), agent = job();
+  await ready(h, ["a"], NEW);
+  expect([thread(c).state, body(c).account, thread(agent).state]).toEqual(["running", undefined, "queued"]);
+});

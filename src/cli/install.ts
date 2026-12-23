@@ -250,13 +250,14 @@ export async function hostInstall(o: InstallOpts, t: Target = openTarget(o.host)
     }
   }
   if (!client.token) return;
-  // The agent heartbeats within seconds, but its first headless login check can take longer.
+  // The agent heartbeats within seconds, but its first headless login check can take longer (a host is ok without one).
   let h: HostView | undefined;
+  const noClaude = () => (h?.loginError && !h.accounts?.length ? h.loginError : null);
   for (const end = Date.now() + (d.waitSec ?? 60) * 1000; ; await Bun.sleep(2000)) {
     h = ((await api(client, "GET", "/hosts").catch(() => [])) as HostView[]).find((x) => x.name === o.name);
-    if (h?.state === "ok" || Date.now() >= end) break;
+    if ((h?.state === "ok" && !noClaude()) || Date.now() >= end) break;
   }
-  log(h?.state === "ok" ? `host ${o.name} is ok` : `host ${o.name} is ${h?.state ?? "not visible yet"}${h?.reason ? `: ${h.reason}` : ""}. Check \`wd hosts\` again shortly`);
+  log(h?.state === "ok" ? `host ${o.name} is ok${noClaude() ? `, but takes no claude threads: ${noClaude()}` : ""}` : `host ${o.name} is ${h?.state ?? "not visible yet"}${h?.reason ? `: ${h.reason}` : ""}. Check \`wd hosts\` again shortly`);
   if (h?.state !== "ok") return;
   // A repo whose doctor fails gets no threads on this host and nothing else says so: report it here, where someone is
   // looking. The first doctor of a repo clones its mirror, so this waits longer than the heartbeat.

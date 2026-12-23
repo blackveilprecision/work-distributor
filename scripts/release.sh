@@ -8,8 +8,8 @@
 #   --deploy <host>    then runs `wd coord install <host>` and changes the hosts one step at a time: first one host that can
 #                      take a job (the coordinator's own when it can) is told to update and must end a one-line smoke
 #                      thread without error; then the other hosts that are ok do the same together. Hosts not ok are named
-#                      with the command to run when they are back; draining or reserved ones are updated without a smoke
-#                      thread. Smoke threads are priority threads with 30 min, so on a full host they take the first free
+#                      with the command to run when they are back; draining or reserved ones and those without a claude
+#                      login are updated without a smoke thread. Smoke threads are priority threads with 30 min, so on a full host they take the first free
 #                      slot. It stops at the first failure, with the hosts not reached still on their release, and prints
 #                      the way back.
 set -euo pipefail
@@ -140,11 +140,11 @@ while read -r kind h; do
   case "$kind" in first) first=$h ;; rest) rest+=("$h") ;; quiet) quiet+=("$h") ;; esac
 done < <("$wd" hosts --json | bun -e '
   const own = process.argv[1].split("@").pop(), hs = JSON.parse(await Bun.stdin.text());
-  const up = hs.filter((h) => h.state === "ok"), takes = up.filter((h) => !h.draining && !h.reservedFor);
+  const up = hs.filter((h) => h.state === "ok"), takes = up.filter((h) => !h.draining && !h.reservedFor && (!h.loginError || h.accounts?.length));
   const first = takes.find((h) => h.name === own) ?? takes[0];
   for (const h of hs) if (h.state !== "ok") console.error(`${h.name} is ${h.state}: run wd host update ${h.name} when it is back`);
   for (const h of up) console.log(h === first ? "first" : takes.includes(h) ? "rest" : "quiet", h.name);' "$deploy")
 [ -n "$first" ] || back "no host can take a smoke thread: no agent was updated"
 update "$first"; smoke "$first"
 if [ ${#rest[@]} -gt 0 ]; then update "${rest[@]}"; smoke "${rest[@]}"; fi
-if [ ${#quiet[@]} -gt 0 ]; then update "${quiet[@]}"; echo "no smoke thread on (draining or reserved): ${quiet[*]}"; fi
+if [ ${#quiet[@]} -gt 0 ]; then update "${quiet[@]}"; echo "no smoke thread on (draining, reserved or without a claude login): ${quiet[*]}"; fi

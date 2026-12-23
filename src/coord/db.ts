@@ -2,12 +2,14 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { RepoCfg } from "./config";
-import type { Ending, Load, Pause, ThreadState, ThreadView } from "../shared/types";
+import type { Ending, Load, Pause, Runner, ThreadState, ThreadView, Verdict } from "../shared/types";
 
 export interface ThreadRow {
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;
-  prompt: string; model: string | null; runner: "claude" | "pi" | null; billing: "api" | "session" | null; effort: string | null; account: string | null; requires: string; size: string | null; priority: number; ttl_hours: number | null;
+  prompt: string; model: string | null; runner: Runner | null; billing: "api" | "session" | null; effort: string | null; account: string | null; requires: string; size: string | null; priority: number; ttl_hours: number | null;
   once: number | null; hold_mem: number | null; no_push: number | null;   // 1: SubmitRequest.once, holdMemory, noPush
+  verdict: number | null;   // 1: SubmitRequest.verdict
+  mem_mb: number | null; max_sec: number | null;   // command jobs: memory, maxTime
   max_load: number | null;   // the max_per_host and max_running columns are unused
   state: ThreadState; host: string | null; epoch: number; turns: number; head: string | null; cost: number;
   last_message: string | null; reason: string | null; session_id: string; released: number;   // 1: worktree gone; 2: a cut-short thread's release was asked for, not confirmed
@@ -25,6 +27,7 @@ export interface TurnRow {
   est_cpu: number | null;  // the CPU request (cores) the turn started with; null for turns started before 0.4.59
   load_min: number | null; load_max: number | null; load_sum: number; load_n: number;   // the host's load1 over the heartbeats during the turn
   exit_code: number | null; is_error: number | null; error: string | null; head: string | null; pushed: number | null; push_error: string | null; runner: string | null;   // see Ending
+  verdict: string | null;   // JSON Verdict of a verdict job's valid answer
   taken: string | null;   // JSON of the sends rows its prompt took; they go back when it never started (Scheduler.unstarted)
 }
 export interface HostRow { name: string; hb: string; seen: number; state: string; reason: string | null; since: number }
@@ -34,14 +37,14 @@ CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, caller TEXT NOT NULL, re
   prompt TEXT, model TEXT, runner TEXT, billing TEXT, effort TEXT, requires TEXT, size TEXT, priority INTEGER DEFAULT 0, ttl_hours REAL, state TEXT,
   host TEXT, epoch INTEGER DEFAULT 0, turns INTEGER DEFAULT 0, head TEXT, cost REAL DEFAULT 0, last_message TEXT, reason TEXT,
   session_id TEXT, released INTEGER DEFAULT 0, created INTEGER, updated INTEGER, idle_at INTEGER, final_at INTEGER, account TEXT,
-  max_per_host INTEGER, max_running INTEGER, max_load REAL, once INTEGER, hold_mem INTEGER, no_push INTEGER);
+  max_per_host INTEGER, max_running INTEGER, max_load REAL, once INTEGER, hold_mem INTEGER, no_push INTEGER, verdict INTEGER, mem_mb INTEGER, max_sec INTEGER);
 CREATE INDEX IF NOT EXISTS threads_state ON threads(state);
 CREATE TABLE IF NOT EXISTS turns(thread TEXT, n INTEGER, epoch INTEGER, host TEXT, started INTEGER, ended INTEGER, kind TEXT,
   cost REAL DEFAULT 0, mem_peak INTEGER DEFAULT 0, result TEXT, est_mb INTEGER, mem_max INTEGER, last_activity INTEGER,
   cpu_ms INTEGER DEFAULT 0, committed INTEGER DEFAULT 0, cpu_rate REAL DEFAULT 0, cpu_at INTEGER,
   paused_at INTEGER, frozen INTEGER DEFAULT 0, cpu_max REAL DEFAULT 0, calls TEXT, est_cpu REAL,
   load_min REAL, load_max REAL, load_sum REAL DEFAULT 0, load_n INTEGER DEFAULT 0,
-  exit_code INTEGER, is_error INTEGER, error TEXT, head TEXT, pushed INTEGER, push_error TEXT, runner TEXT, taken TEXT, PRIMARY KEY(thread, n));
+  exit_code INTEGER, is_error INTEGER, error TEXT, head TEXT, pushed INTEGER, push_error TEXT, runner TEXT, taken TEXT, verdict TEXT, PRIMARY KEY(thread, n));
 -- Overload pauses (Scheduler.pace), one row per interval, ended NULL while paused; the turn's end closes an open one.
 CREATE TABLE IF NOT EXISTS pauses(thread TEXT, turn INTEGER, started INTEGER, ended INTEGER);
 CREATE INDEX IF NOT EXISTS pauses_turn ON pauses(thread, turn);
@@ -63,7 +66,8 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS usage(at INTEGER PRIMARY KEY, why TEXT);
 -- Covering indexes for estimate(), which place() runs for every queued thread each tick: read from the tables, its
 -- columns sit behind each thread's prompt and each turn's result, and it read megabytes a call.
-CREATE INDEX IF NOT EXISTS threads_repo ON threads(repo, size, id);
+DROP INDEX IF EXISTS threads_repo;
+CREATE INDEX IF NOT EXISTS threads_repo_runner ON threads(repo, size, id, runner);
 CREATE INDEX IF NOT EXISTS turns_done ON turns(thread, ended, started, mem_peak, cpu_ms);
 `;
 
@@ -86,6 +90,8 @@ export class Db {
     for (const c of ["threads ADD COLUMN once INTEGER", "threads ADD COLUMN hold_mem INTEGER", "threads ADD COLUMN no_push INTEGER", "turns ADD COLUMN exit_code INTEGER", "turns ADD COLUMN is_error INTEGER",
       "turns ADD COLUMN error TEXT", "turns ADD COLUMN head TEXT", "turns ADD COLUMN pushed INTEGER", "turns ADD COLUMN push_error TEXT", "turns ADD COLUMN runner TEXT", "turns ADD COLUMN taken TEXT"])
       try { this.raw.exec(`ALTER TABLE ${c}`); } catch {}   // a database from before 0.4.88
+    for (const c of ["threads ADD COLUMN verdict INTEGER", "threads ADD COLUMN mem_mb INTEGER", "threads ADD COLUMN max_sec INTEGER", "turns ADD COLUMN verdict TEXT"])
+      try { this.raw.exec(`ALTER TABLE ${c}`); } catch {}   // a database from before 0.4.90
     // Before 0.4.65 every thread stored its TTL, 24 by default; NULL now means the default, which is 6 hours. SQLite cannot change a column's
     // default, and a stored 24 cannot be told from an explicit one, so those rows (explicit ones too) take the new default once.
     if ((this.raw.query("PRAGMA user_version").get() as { user_version: number }).user_version === 0) {
@@ -121,6 +127,10 @@ export function threadView(t: ThreadRow): ThreadView {
   };
 }
 
+export const verdictOf = (db: Db, thread: string): Verdict | undefined => {
+  const v = db.get<{ verdict: string }>("SELECT verdict FROM turns WHERE thread=? AND verdict IS NOT NULL ORDER BY n DESC LIMIT 1", thread);
+  return v ? JSON.parse(v.verdict) : undefined;
+};
 const bool = (n: number | null) => (n === null ? null : !!n);
 export const endings = (db: Db, thread: string): Ending[] =>
   db.all<TurnRow>("SELECT * FROM turns WHERE thread=? AND ended IS NOT NULL ORDER BY n", thread).map((u) => ({

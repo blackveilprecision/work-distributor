@@ -4,8 +4,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { userInfo } from "node:os";
-import { type StartTurn, type TurnEnd, turnKey } from "../shared/types";
-import { type AgentConfig, envFromFile, run, type Ran, sleep } from "./config";
+import { RUNNERS, type StartTurn, type TurnEnd, turnKey } from "../shared/types";
+import { VERDICT_NOTE, VERDICT_SCHEMA } from "../shared/verdict";
+import { type AgentConfig, codexBin, envFromFile, run, type Ran, sleep } from "./config";
 import { recipeOf } from "./workspace";
 
 export interface TurnMeta {
@@ -67,6 +68,14 @@ export const HEADLESS_NOTE = "This session is headless. Background work (Workflo
 
 
 export const NO_PUSH_NOTE = " Unlike what is said above, wd does not push this job's branch: what you commit stays on this host, and a git push to the repo fails (also one to a repo whose name begins with this one's). Put what others must read in the report.";
+// codex takes no appended system prompt: its notes go ahead of the first prompt.
+export const CODEX_NOTE = "This session is headless and ends with your final answer, which is the report to the orchestrator that sent the task: keep it short and exact, the outcome first. The turn is stopped at $WD_DEADLINE (epoch seconds, `date +%s` is now). Commit your work: wd pushes the thread's branch from the worktree for you, so do not push it yourself. Keep scratch files in the worktree or $TMPDIR.";
+export function codexArgs(s: StartTurn, schema?: string): string[] {
+  const rest = ["--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check", ...(s.model ? ["-m", s.model] : []), ...(s.effort ? ["-c", `model_reasoning_effort="${s.effort}"`] : []), ...(schema ? ["--output-schema", schema] : []), "-"];
+  return s.resume ? ["exec", "resume", s.sessionId, ...rest] : ["exec", ...rest];
+}
+const codexPrompt = (s: StartTurn) => (s.resume ? s.prompt : `${CODEX_NOTE}${s.noPush ? NO_PUSH_NOTE : ""}${s.verdict ? ` ${VERDICT_NOTE}` : ""}\n\n${s.prompt}`);
+
 export function claudeArgs(s: StartTurn): string[] {
   return [
     "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -75,7 +84,7 @@ export function claudeArgs(s: StartTurn): string[] {
     // ultracode: the owner opts every thread into workflows, so the session may run one without the task saying so (the
     // Workflow tool is otherwise gated on the user's own words). A model without ultracode (haiku) ignores it.
     "--settings", JSON.stringify({ crossSessionInbound: "refuse", syncClaudeAiPlugins: false, syncClaudeAiSkills: false, ultracode: true }),
-    "--dangerously-skip-permissions", "--append-system-prompt", s.noPush ? HEADLESS_NOTE + NO_PUSH_NOTE : HEADLESS_NOTE, ...(s.model ? ["--model", s.model] : []), ...(s.effort ? ["--effort", s.effort] : []),
+    "--dangerously-skip-permissions", "--append-system-prompt", HEADLESS_NOTE + (s.noPush ? NO_PUSH_NOTE : "") + (s.verdict ? ` ${VERDICT_NOTE}` : ""), ...(s.verdict ? ["--json-schema", JSON.stringify(VERDICT_SCHEMA)] : []), ...(s.model ? ["--model", s.model] : []), ...(s.effort ? ["--effort", s.effort] : []),
   ];
 }
 
@@ -112,8 +121,9 @@ export function accountNames(cfg: AgentConfig, ext = ".token"): string[] {
 // starts sh with only the path of env.sh (envScript, mode 600), and sh sets the turn's environment from it and execs.
 // stream: claude reads stream-json from `tail -f in.jsonl`, so messages can be added while it runs. After a result it
 // waits for more input; the agent ends the run by killing that tail (closeInput). A named pipe would not do: claude did
-// not exit when its writer closed. pi reads the prompt file.
-export function runScript(dir: string, claude: string, args: string[], stream = false): string {
+// not exit when its writer closed. pi and codex read the prompt file.
+// merged: a command job, with nothing on stdin and one file for stdout and stderr.
+export function runScript(dir: string, claude: string, args: string[], stream = false, merged = false): string {
   const cmd = `env -i /bin/sh -c '. "$0"; exec "$@"' "$JOB/env.sh" ${[claude, ...args].map(quote).join(" ")}`;
   return [
     `JOB=${quote(dir)}`,
@@ -121,7 +131,7 @@ export function runScript(dir: string, claude: string, args: string[], stream = 
     `echo $$ > "$JOB/pid"`,
     // The tail never notices that claude has gone, and bash waits for the whole pipeline, so the claude side kills it.
     stream ? `/bin/sh -c 'echo $$ > "$1/tail.pid"; exec tail -n +1 -f "$1/in.jsonl"' sh "$JOB" | { ${cmd} > "$JOB/out.jsonl" 2> "$JOB/err.log"; echo $? > "$JOB/exit.tmp"; until [ -s "$JOB/tail.pid" ]; do sleep 1; done; kill "$(cat "$JOB/tail.pid")" 2>/dev/null; }`
-      : `${cmd} < "$JOB/prompt.txt" > "$JOB/out.jsonl" 2> "$JOB/err.log"; echo $? > "$JOB/exit.tmp"`,
+      : `${cmd} ${merged ? `< /dev/null > "$JOB/out.jsonl" 2>&1` : `< "$JOB/prompt.txt" > "$JOB/out.jsonl" 2> "$JOB/err.log"`}; echo $? > "$JOB/exit.tmp"`,
     `mv "$JOB/exit.tmp" "$JOB/exit"`,
   ].join("\n") + "\n";
 }
@@ -155,19 +165,26 @@ export async function launch(cfg: AgentConfig, s: StartTurn, wt: string): Promis
   mkdirSync(dir, { recursive: true });
   const mode = process.platform === "linux" ? "systemd" : "pgroup";
   const meta: TurnMeta = { s, key, dir, wt, mode, pid: null, unit: mode === "systemd" ? `wd-${key}` : null, startedAt: Date.now() };
-  const bin = s.runner === "pi" ? cfg.pi : cfg.claude;
-  if (!bin) throw new Error(`a ${s.runner ?? "claude"} turn needs the agent's ${s.runner === "pi" ? "pi" : "claude"} binary in agent.json`);
-  const envFile = envFromFile(cfg.envFile), extra = s.billing === "api" ? envFile : sessionEnv(envFile);
-  const args = s.runner === "pi" ? piArgs(s, envFile.ANTHROPIC_API_KEY) : claudeArgs(s);
-  const token = s.account && s.runner !== "pi" && s.billing !== "api" ? join(cfg.accountsDir ?? "", `${s.account}.token`) : undefined;
+  const runner = s.runner ?? "claude";
+  if (!RUNNERS.includes(runner)) throw new Error(`unknown runner ${runner}`);
+  const bin = runner === "command" ? "/bin/bash" : runner === "codex" ? codexBin(cfg) : runner === "pi" ? cfg.pi : cfg.claude;
+  if (!bin) throw new Error(`a ${runner} turn needs the agent's ${runner} binary in agent.json`);
+  const envFile = envFromFile(cfg.envFile), extra = runner === "command" ? {} : s.billing === "api" ? envFile : sessionEnv(envFile);
+  const schema = runner === "codex" && s.verdict ? join(dir, "schema.json") : undefined;
+  if (schema) writeFileSync(schema, JSON.stringify(VERDICT_SCHEMA));
+  const args = runner === "command" ? [join(dir, "prompt.txt")] : runner === "codex" ? codexArgs(s, schema) : runner === "pi" ? piArgs(s, envFile.ANTHROPIC_API_KEY) : claudeArgs(s);
+  const token = s.account && runner === "claude" && s.billing !== "api" ? join(cfg.accountsDir ?? "", `${s.account}.token`) : undefined;
   if (token && !(ACCOUNT.test(s.account!) && accountNames(cfg).includes(s.account!))) throw new Error(`account ${s.account} has no token on this host`);
-  const stream = s.runner !== "pi";
+  const stream = runner === "claude";
   // In a repo with a recipe only the agent pushes, as only it checks the commits (pushWork).
   const deadPush = s.noPush || (await recipeOf(cfg, s, wt).then(Boolean, () => true));   // one that cannot be read may forbid
-  writeFileSync(join(dir, "prompt.txt"), s.prompt);
+  writeFileSync(join(dir, "prompt.txt"), runner === "codex" ? codexPrompt(s) : s.prompt);
   if (stream) writeFileSync(join(dir, "in.jsonl"), userLine(crypto.randomUUID(), s.prompt));
-  writeFileSync(join(dir, "env.sh"), envScript(turnEnv(s, wt, { path: cfg.path, extra, deadPush }), token), { mode: 0o600 });
-  writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, stream));
+  let env = turnEnv(s, wt, { path: cfg.path, extra, deadPush });
+  // A command is no agent: it gets none of its settings, and nothing from the envFile, which holds keys: what it prints is reported.
+  if (runner === "command") env = Object.fromEntries(Object.entries(env).filter(([k]) => !/^ANTHROPIC_|^CLAUDE_|^BASH_(DEFAULT|MAX)_TIMEOUT/.test(k)));
+  writeFileSync(join(dir, "env.sh"), envScript(env, token), { mode: 0o600 });
+  writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, stream, runner === "command"));
   const save = () => { writeFileSync(join(dir, "meta.tmp"), JSON.stringify(meta)); renameSync(join(dir, "meta.tmp"), join(dir, "meta.json")); };   // never half written
   // Written before the turn's processes start: an agent that dies in between finds the turn again (launch-failed, if it never
   // came up) instead of leaving processes nobody watches. A failure removes the directory (start()).
@@ -176,8 +193,12 @@ export async function launch(cfg: AgentConfig, s: StartTurn, wt: string): Promis
     save();
     const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: s.runtimeMaxSec, cpuQuota: s.cpuQuota, cpuWeight: s.cpuWeight })]);
     if (!r.ok) {
-      await run(["systemctl", "--user", "stop", meta.unit!], { timeout: 40_000 });   // one that timed out may have started it
-      throw new Error(`systemd-run failed: ${r.err}`);
+      // It may have started the unit all the same (a timeout), so the turn counts as not started only when run.sh never
+      // began (its first act is the lock) and cannot any more: the request never reached systemd, or the unit is stopped or
+      // unknown to it. Otherwise it is watched like any other.
+      const st = await run(["systemctl", "--user", "stop", meta.unit!], { timeout: 40_000 });
+      if (!existsSync(join(dir, "lock")) && (/^(Failed to connect to .*bus|Executable not found)/m.test(r.err) || st.ok || /not loaded/.test(st.err))) throw new Error(`systemd-run failed: ${r.err}`);
+      console.error(`wd agent: ${key} may run, systemd-run and the stop gave no answer: ${r.err}; ${st.err}`);
     }
   } else {
     save();
@@ -356,11 +377,12 @@ export function surelyEnded(dir: string): boolean {
   return [pid, -pid].every((p) => { try { process.kill(p, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; } });
 }
 
-// The reason file is written before any kill, so the ending is classified as ours and not as a crash.
+// The reason file is written before any kill, so the ending is classified as ours and not as a crash. A runner that has
+// exited already ended by itself, however: what is stopped then is only what it left behind, and its exit code tells how it ended.
 export async function stopTurn(meta: TurnMeta, reason: "killed" | "timeout" | "stale" | "finished"): Promise<void> {
   const file = join(meta.dir, "reason");
   // A full disk must not keep the turn alive.
-  try { if (!existsSync(file)) writeFileSync(file, reason); } catch (e) { console.error(`wd agent: ${file} not written:`, (e as Error).message); }
+  try { if (!existsSync(file) && !existsSync(join(meta.dir, "exit"))) writeFileSync(file, reason); } catch (e) { console.error(`wd agent: ${file} not written:`, (e as Error).message); }
   if (meta.mode === "systemd") {
     await run(["systemctl", "--user", "stop", meta.unit!], { timeout: 40_000 });
   } else {
@@ -417,7 +439,7 @@ export function classify(u: { load: string; active: string; result: string } | n
 export async function endOf(meta: TurnMeta): Promise<{ kind: TurnEnd["kind"]; exitCode: number | null }> {
   const e = read(join(meta.dir, "exit")), u = meta.mode === "systemd" ? await again(() => showUnit(meta.unit!)) : null;
   const end = classify(u, e === null ? null : Number(e), read(join(meta.dir, "reason")), meta.mode);
-  if (end.kind === "lost" && !existsSync(join(meta.dir, "lock"))) end.kind = "launch-failed";   // run.sh never began: there is no session to resume
+  if ((end.kind === "lost" || end.kind === "timeout") && !existsSync(join(meta.dir, "lock"))) end.kind = "launch-failed";   // run.sh never began: there is no session to resume
   // A failed transient unit stays loaded until reset; now that its Result is read, let it go.
   if (u) await run(["systemctl", "--user", "reset-failed", meta.unit!], { timeout: 20_000 });
   return end;

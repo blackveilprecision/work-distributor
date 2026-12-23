@@ -6,8 +6,7 @@ on:
 
 jobs:
   check:
-    # Hosted macOS runners are too scarce to rely on, so CI runs what does not depend on the host's process manager on
-    # Linux. The agent and end-to-end tests need macOS (see AGENTS.md); run the full `bun test` there before a change is done.
+    # Hosted macOS runners are too scarce to rely on, so CI runs on Linux, where turns are systemd user units.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,5 +15,10 @@ jobs:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
       - run: bunx tsc --noEmit
-      - run: bun test test/coord test/client
+      # The agent and end-to-end tests start turns in the runner user's own systemd session, which a job does not have.
+      - run: |
+          sudo loginctl enable-linger "$USER"
+          sudo systemctl start "user@$(id -u).service"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - run: bun test
       - run: bun run build

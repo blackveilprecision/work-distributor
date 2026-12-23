@@ -177,7 +177,6 @@ test("a host with a no-push thread does not go back to a release that would push
   expect([no.status, no.body.error]).toEqual([409, expect.stringContaining(id)]);
   h.db.setMeta("prev:a", "0.4.88");
   expect((await call("PUT", "/hosts/a/update", { back: true })).status).toBe(200);
-  expect(h.sched.eligibility("o/app").a).toBeNull();
   h.db.setMeta("prev:a", "0.4.86"); h.db.run("UPDATE threads SET released=1 WHERE id=?", id);
   expect((await call("PUT", "/hosts/a/update", { back: true })).status).toBe(200);
   expect(h.sched.eligibility("o/app").a).toBe("going back to 0.4.86");   // until it runs that
@@ -200,6 +199,17 @@ test("nor does one that may still hold what an unanswered start of such a thread
   expect(await back()).toBe(409);
   h.advance(49 * HOUR);
   expect(await back()).toBe(200);
+});
+
+test("a host that changed its release since the plan was made gets no start from it", async () => {
+  const h = harness(); await ready(h, ["a", "b"]);
+  h.sched.onHeartbeat({ ...hb("b"), turns: [] });   // new enough for a no-push thread
+  submit(h, { requires: ["a"] }); const second = submit(h, { requires: ["b"], noPush: true });
+  const start = h.agent.start.bind(h.agent);
+  h.agent.start = async (host, b) => { h.sched.onHeartbeat({ ...hb("b"), agentVersion: "0.4.87" }); return start(host, b); };   // while the first start is on its way
+  await h.sched.tick();
+  expect(h.agent.started.map((s) => s.host)).toEqual(["a"]);
+  expect(h.db.thread(second)!.state).toBe("queued");
 });
 
 describe("the database copy", () => {
@@ -251,10 +261,13 @@ describe("the database copy", () => {
       const copy = new Database(path), rows = (d: Database, sql: string) => d.query(sql).all();
       expect(rows(copy, "SELECT type, name FROM sqlite_master ORDER BY name")).toEqual(rows(h.db.raw, "SELECT type, name FROM sqlite_master ORDER BY name"));
       expect(rows(copy, "SELECT * FROM hosts")).toEqual([{ name: "h", hb: "{}", seen: null, state: null, reason: null, since: 7 }]);
-      const names = (rows(copy, "SELECT name FROM sqlite_master WHERE type='table'") as { name: string }[]).map((r) => r.name).filter((n) => n !== "events" && n !== "hosts");
+      const names = (rows(copy, "SELECT name FROM sqlite_master WHERE type='table'") as { name: string }[]).map((r) => r.name).filter((n) => !["events", "hosts", "sqlite_sequence"].includes(n));
       for (const name of names) expect([name, rows(copy, `SELECT * FROM ${name}`)]).toEqual([name, rows(h.db.raw, `SELECT * FROM ${name}`)]);
       expect(rows(copy, "SELECT thread, turn FROM events")).toEqual([{ thread: a, turn: 2 }]);
-      expect(rows(copy, "INSERT INTO sends(thread) VALUES('t') RETURNING id")).toEqual([{ id: 2 }]);
+      // Ids given after the copy was made are not given again by a coordinator started from it.
+      expect(rows(h.db.raw, "INSERT INTO sends(thread) VALUES('t') RETURNING id")).toEqual([{ id: 2 }]);
+      expect(rows(copy, "INSERT INTO sends(thread) VALUES('t') RETURNING id")).toEqual([{ id: 1_000_002 }]);
+      expect(rows(copy, "INSERT INTO reports(thread) VALUES('t') RETURNING id")).toEqual([{ id: 1_000_001 }]);   // none was given yet
       expect(rows(copy, "PRAGMA user_version")).toEqual(rows(h.db.raw, "PRAGMA user_version"));
       copy.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }

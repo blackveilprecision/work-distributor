@@ -1,4 +1,4 @@
-import type { Report, ReportKind } from "../shared/types";
+import { MESSAGE_MAX, type Report, type ReportKind } from "../shared/types";
 import type { Db } from "./db";
 
 export type Poster = (url: string, body: unknown) => Promise<boolean>;
@@ -13,8 +13,8 @@ export const httpPost: Poster = async (url, body) => {
 interface Row { id: number; caller: string; body: string; created: number; attempts: number }
 const toReport = (r: Row): Report => ({ ...JSON.parse(r.body), id: r.id, createdAt: r.created });
 
-// Reports and last_message keep this much of a turn's final text; GET /threads/<id>?full=1 has all of it. Most fit.
-export const MESSAGE_MAX = 16_000;
+// Most final texts fit MESSAGE_MAX; GET /threads/<id>?full=1 has all of one that does not.
+export { MESSAGE_MAX };
 
 // A report is a row until the caller acks it (or a webhook answers 2xx); nothing expires.
 export class Reports {

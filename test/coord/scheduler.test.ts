@@ -214,7 +214,7 @@ describe("placement", () => {
     const h = harness();
     expect(() => submit(h, { branch: "main" })).toThrow("default branch");
     expect(() => submit(h, { repo: "o/rs", branch: "dev" })).toThrow("default branch");
-    expect(() => submit(h, { runner: "codex" })).toThrow("runner is one of claude, pi");
+    expect(() => submit(h, { runner: "gpt" })).toThrow("runner is one of claude, pi, codex, command");
     expect(submit(h, { branch: "feat/x", runner: "pi" })).toBeString();
   });
 

@@ -31,8 +31,8 @@ want to see a change working with a real `claude`.
   reason is not obvious.
 - A new CLI command or flag gets a description, since `wd <command> --help` is its documentation.
 - Update the README and docs/how-it-works.md when behaviour, commands or the API change.
-- `bun test`, `bunx tsc --noEmit` and `bun run build` must pass. CI runs tsc, the build and the coordinator and client
-  tests on Linux; the agent and end-to-end tests need macOS, so run the full `bun test` yourself.
+- `bun test`, `bunx tsc --noEmit` and `bun run build` must pass. CI runs all three on Linux. On Linux the tests
+  need a systemd user session.
 
 ## Pull requests
 One topic per pull request, with a description of what changed, why, and how you checked it. If it changes how wd

@@ -12,14 +12,28 @@ export type HostState = "ok" | "refused" | "asleep" | "lost" | "closed";
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
+// Who runs a thread: an agent (claude, pi, codex), or "command", which runs the prompt with bash.
+// Reports and last_message keep this much of a turn's final text.
+export const MESSAGE_MAX = 16_000;
+
+export const RUNNERS = ["claude", "pi", "codex", "command"] as const;
+export type Runner = (typeof RUNNERS)[number];
+
+// The answer of a job submitted with verdict: its final text is this as JSON (schema and check: shared/verdict.ts).
+// case: the situation in which it goes wrong and what happens then; decision: the settled decision it breaks, or null.
+export interface Verdict { verdict: "approve" | "reject"; commit: string; findings: { file: string; case: string; decision: string | null }[] }
+
 export interface SubmitRequest {
   caller: string;            // who gets the reports, e.g. "orch:shop"
   repo: string;              // a registered repo id, e.g. "acme/shop"
   ref?: string;              // base ref, default the repo's default branch
   prompt: string;
   model?: string;            // passed to the runner's --model
-  effort?: Effort;           // claude --effort, pi --thinking; default the host's settings
-  runner?: "claude" | "pi";  // which agent runs the thread; default claude. pi models are "provider/id[:thinking]"
+  effort?: Effort;           // claude --effort, pi --thinking, codex model_reasoning_effort; default the host's settings
+  runner?: Runner;           // default claude. pi models are "provider/id[:thinking]"
+  verdict?: boolean;         // claude and codex: a review whose answer is a Verdict; runs once and pushes nothing
+  memory?: string;           // command only, required: "16G" or "512M", both reserved for it and its cap
+  maxTime?: string;          // command only: "2h", "30m" or "90s", its longest time; default the coordinator's runtimeMaxSec
   billing?: "api" | "session";  // who pays for the turn; default session (the runner's stored subscription login). api: the envFile's keys
   requires?: string[];       // host labels that must all be present; every host also has its own name as a label
   size?: "small" | "heavy";  // only a hint until p90 estimates exist (heavy: 8192 MB until 5 heavy turns of the repo are measured); a heavy cap stays >= 16384 MB
@@ -47,6 +61,7 @@ export interface ThreadView {
   pausedSec?: number; pauses?: Pause[];   // GET /threads/:id: the latest turn's overload pauses, as in a report
   messages?: { turn: number; text: string }[];   // ?full=1: every turn's whole result text, oldest first
   endings?: Ending[];          // GET /threads/:id: how each turn ended, oldest first
+  verdict?: Verdict;           // GET /threads/:id: a verdict job's valid answer
 }
 
 // A turn's whole ending as stored with it; null fields: not known (a turn from before 0.4.88, or one the coordinator ended
@@ -80,6 +95,8 @@ export interface Report {
   // The turn stopped on a usage limit: the account (null: the host's login), when it resets, and when the thread's host next has
   // a free account (now, when one is free). A send continues the same session there; wd does not retry by itself.
   usageLimit?: { account: string | null; resetsAt: number | null; nextFreeAt: number | null };   // null: not known
+  exitCode?: number | null;    // command jobs
+  verdict?: Verdict;           // verdict jobs that are done
   createdAt: number;
 }
 
@@ -107,6 +124,8 @@ export interface HostView {
   agentVersion: string | null; claudeVersion: string | null; loginExpiresAt: number | null; lastSeenAt: number | null;
   loginError: string | null;   // the host's own claude login check fails; threads on account tokens still run there
   piVersion: string | null; piOk: boolean; piError: string | null;   // the pi runner's readiness (nulls before 0.4.8)
+  runners: string[];           // what can run here now, of RUNNERS; empty from an agent that does not say
+  codexVersion: string | null; codexError: string | null;
   accounts: string[];          // the Claude accounts whose tokens the host has (see Heartbeat.accounts)
   accountStates: AccountState[];   // every account the coordinator expects, as this host has it
   doctorFailed: string[];      // repos whose doctor fails here: none of their threads go to this host
@@ -169,7 +188,8 @@ export interface StartTurn {
   noPush?: boolean;                     // see SubmitRequest
   sessionId: string; resume: boolean;   // claude turn 1: --session-id, later turns: --resume; pi: --session-id every turn
   prompt: string; model?: string; effort?: Effort;
-  runner?: "claude" | "pi";            // absent = claude; pi runs the agent's `pi` binary instead of `claude`
+  runner?: Runner;                     // absent = claude
+  verdict?: boolean;                   // answer with a Verdict
   billing?: "api" | "session";         // session drops *_API_KEY and uses the stored login; api: the envFile's keys bill the turn (absent: session; agents before 0.4.11 read absent as api)
   account?: string;                    // a session-billed claude turn's account: its token, not the host's login, pays (absent: the host's login)
   memoryMaxMb: number; runtimeMaxSec: number;
@@ -198,6 +218,8 @@ export interface Probe {
   cpuPressure?: { avg10: number; avg60: number };   // Linux only (/proc/pressure/cpu "some"); absent before 0.4.36
   claudeVersion: string | null; loginOk: boolean; loginError: string | null; loginExpiresAt: number | null;
   piVersion: string | null; piOk: boolean; piError: string | null;   // absent from agents before 0.4.8: all null
+  runners?: string[];          // of RUNNERS; absent from agents that run claude and pi only
+  codexVersion?: string | null; codexError?: string | null;   // both absent or null: no codex there
   problems: string[];          // anything that should refuse the host, human readable
 }
 // pushed: the HEAD the turn's last periodic push put on the thread's branch, which a stalled turn's report names
@@ -240,6 +262,7 @@ export interface TurnEnd {
   result: { isError: boolean; text: string | null; totalCostUsd: number; durationMs: number } | null;
   head: string | null; pushed: boolean; pushError: string | null;
   runner?: string;              // which runner ran; absent from agents before 0.4.88
+  usageLimit?: { resetsAt: number | null };   // codex: its session file says a usage limit is reached, and when it resets
   skippedNote?: string;         // paths the worker did not commit, so not pushed
   memPeakMb: number;
 }

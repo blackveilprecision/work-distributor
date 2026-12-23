@@ -9,6 +9,7 @@ export interface AgentConfig {
   path?: string;   // PATH for doctors and turns; without it, the host's interactive login shell's PATH (see loginPath)
   envFile?: string;   // KEY=value lines added to the login check and every turn's environment (e.g. ANTHROPIC_API_KEY); keep it mode 600
   pi?: string;        // the pi coding agent for threads submitted with --runner pi
+  codex?: string;     // codex for --runner codex; default: the one on the turns' PATH, else ~/.local/bin/codex
   piProbe?: { model?: string };
   accountsDir?: string;   // <name>.token files, one per Claude account (`claude setup-token`); default "accounts" beside agent.json   // model for the pi readiness check, e.g. "deepseek/deepseek-flash"; without it pi's default model is used
   heartbeatSec: number; tailMs: number; pushEverySec: number; doneQuietSec: number;   // tuning knobs, tests shorten them
@@ -32,7 +33,14 @@ export function loadConfig(path?: string): AgentConfig {
   if (cfg.envFile) cfg.envFile = expand(cfg.envFile);
   if (cfg.accountsDir) cfg.accountsDir = expand(cfg.accountsDir);
   if (cfg.pi && cfg.pi.includes("/")) cfg.pi = expand(cfg.pi);
+  if (cfg.codex && cfg.codex.includes("/")) cfg.codex = expand(cfg.codex);
   return cfg;
+}
+
+// null: this host has no codex, which is no problem with the host.
+export function codexBin(cfg: AgentConfig): string | null {
+  const local = join(homedir(), ".local/bin/codex");
+  return cfg.codex ?? Bun.which("codex", { PATH: cfg.path ?? process.env.PATH ?? "" }) ?? (existsSync(local) ? local : null);
 }
 
 // KEY=value (or `export KEY=value`) per line, for the login check and every turn's environment. Blank lines and

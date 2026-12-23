@@ -1,7 +1,7 @@
 // The agent's HTTP side (start, stop, release, doctor, probe), the heartbeat loop and the restart recovery.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Deliver, type DoctorRequest, type DoctorResult, type Heartbeat, type HeartbeatReply, type Release, type StartTurn, type StopTurn, type TurnEnd, turnKey, type UnitStatus } from "../shared/types";
+import { RUNNERS, type Deliver, type DoctorRequest, type DoctorResult, type Heartbeat, type HeartbeatReply, type Release, type StartTurn, type StopTurn, type TurnEnd, turnKey, type UnitStatus } from "../shared/types";
 import { type AgentConfig, lastChars, loginPath, post, run } from "./config";
 import { accountNames, launch, readMeta, turnDir, userLine, quotaArgs, weightArgs } from "./launch";
 import { probe } from "./probe";
@@ -29,6 +29,7 @@ class Refused extends Error {}
 async function start(ctx: Ctx, s: StartTurn): Promise<void> {
   const { cfg } = ctx, key = turnKey(s), dir = turnDir(cfg, key);
   if (ctx.active.has(key) || ctx.preparing.has(key) || existsSync(join(dir, "meta.json"))) return;   // a retried start of a turn we already have
+  if (s.runner && !RUNNERS.includes(s.runner)) throw new Refused(`unknown runner ${String(s.runner).slice(0, 40)}`);   // never run as claude instead
   const live = [...ctx.active.values()].filter((a) => a.meta.s.thread === s.thread && (a.running || a.stale));
   for (const a of live) if (!a.stale && a.meta.s.epoch >= s.epoch) throw new Refused(`thread ${s.thread} already has a live turn (epoch ${a.meta.s.epoch})`);
   const older = [...ctx.preparing.values()].filter((p) => p.s.thread === s.thread);
@@ -43,12 +44,15 @@ async function start(ctx: Ctx, s: StartTurn): Promise<void> {
   me.done = (async () => {
     try {
       await Promise.all(gone);
+      // One of the older starts may have come up meanwhile and outlived its stop: nothing may run beside it.
+      await Promise.all([...ctx.active.values()].filter((a) => a.meta.s.thread === s.thread && (a.running || a.stale)).map(stopStale));
       await trimming.get(s.thread);
       if (me.stale) return;
       const wt = await prepareWorktree(cfg, s);
       if (me.stale) return;
       const a = track(ctx, await launch(cfg, s, wt), true);
-      if (me.stale) await stopStale(a);   // stopped while it was being launched
+      // Stopped while it was being launched. A stop that fails leaves the turn to the heartbeat; its directory must stay.
+      if (me.stale) await stopStale(a).catch((e) => console.error("wd agent:", (e as Error).message));
     } catch (e) {
       rmSync(dir, { recursive: true, force: true });
       failed = (e as Error).message;

@@ -14,7 +14,8 @@ const sh = (cwd: string, ...cmd: string[]) => {
   return r.stdout.toString().trim();
 };
 const free = (p: number) => { try { Bun.serve({ port: p, fetch: () => new Response("") }).stop(true); return true; } catch { return false; } };
-const pair = () => { for (;;) { const s = Bun.serve({ port: 0, fetch: () => new Response("") }), p = s.port!; s.stop(true); if (free(p + 1)) return p; } };
+// Two neighbouring ports below the ephemeral range, so nothing that asks for any free port takes them before they are bound.
+const pair = () => { for (;;) { const p = 10_000 + Math.floor(Math.random() * 20_000); if (free(p) && free(p + 1)) return p; } };
 const until = async <T>(fn: () => T | undefined | false | Promise<T | undefined | false>, ms = 40_000, what = "condition"): Promise<T> => {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(100)) { const v = await fn(); if (v) return v; }
   throw new Error(`timed out waiting for ${what}`);
@@ -54,7 +55,7 @@ test("init-local, foreground coord + agent, repo add on a file:// url, submit, r
   chmodSync(claude, 0o755);
   const edit = (f: string, patch: object) => writeFileSync(join(dir, f), JSON.stringify({ ...JSON.parse(readFileSync(join(dir, f), "utf8")), ...patch }));
   edit("coord.json", { tickMs: 300, floors: { diskFreeGb: 0, diskFreePct: 0, memReserveMb: 0, loadPerCore: 1e9 } });
-  edit("agent.json", { claude, heartbeatSec: 1, tailMs: 100, diskMinPct: 0 });
+  edit("agent.json", { claude, heartbeatSec: 1, tailMs: 100, diskMinPct: 0, codex: "/no-codex" });
 
   const env = { ...process.env, HOME: join(root, "home") };
   for (const [role, cfg] of [["coord", "coord.json"], ["agent", "agent.json"]] as const)

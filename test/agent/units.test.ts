@@ -207,6 +207,7 @@ describe("run script and environment", () => {
     ]);
   });
 
+  // Its own key: cpuCounter is module state, and push.test.ts counts t1-1-1.
   test("linux: work a turn started outside its unit is found by working directory, with its descendants", () => {
     const proc = tmp(), wt = "/home/u/.wd/wt/t1";
     // stat fields after "(comm) ": state ppid pgrp ... utime(12th) stime(13th) ... rss(22nd)
@@ -218,15 +219,15 @@ describe("run script and environment", () => {
       writeFileSync(join(proc, `${pid}/cgroup`), `0::/user.slice/${cg}\n`);
       symlinkSync(cwd, join(proc, `${pid}/cwd`));
     };
-    add(10, 1, wt, "app.slice/wd-t1-1-1.service", 500, 1000);          // the turn itself: the unit counts it
+    add(10, 1, wt, "app.slice/wd-t7-1-1.service", 500, 1000);          // the turn itself: the unit counts it
     add(20, 1, wt, "app.slice/hc-server.service", 100, 256);           // an hc terminal in the worktree
     add(21, 20, "/home/u/.cargo/registry/x", "app.slice/hc-server.service", 300, 512);   // its compiler, elsewhere
     add(30, 1, "/home/u/other", "app.slice/hc-server.service", 900, 9999);           // unrelated
-    add(40, 1, `${wt}/sub`, "app.slice/wd-t1-1-1.service/inner.scope", 50, 50);     // nested in the unit
+    add(40, 1, `${wt}/sub`, "app.slice/wd-t7-1-1.service/inner.scope", 50, 50);     // nested in the unit
     // The first look is a baseline (an agent restart must not count their past CPU at once); growth after it counts.
-    expect(outside({ key: "t1-1-1", wt, unit: "wd-t1-1-1" }, proc)).toEqual({ cpuMs: 0, memMb: 3 });   // (256+512) pages x 4 KiB
+    expect(outside({ key: "t7-1-1", wt, unit: "wd-t7-1-1" }, proc)).toEqual({ cpuMs: 0, memMb: 3 });   // (256+512) pages x 4 KiB
     writeFileSync(join(proc, "21/stat"), stat(21, 20, 700, 512));
-    expect(outside({ key: "t1-1-1", wt, unit: "wd-t1-1-1" }, proc)).toEqual({ cpuMs: 4000, memMb: 3 });   // 400 more ticks x 10 ms
+    expect(outside({ key: "t7-1-1", wt, unit: "wd-t7-1-1" }, proc)).toEqual({ cpuMs: 4000, memMb: 3 });   // 400 more ticks x 10 ms
   });
 
   test("linux: work outside the unit is also found under the worktree's real path (/home linked to /var/home)", () => {

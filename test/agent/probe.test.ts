@@ -10,7 +10,7 @@ test("a usage-limited login counts as working and is not rechecked every two min
   const claude = join(dir, "claude"), calls = join(dir, "calls");
   writeFileSync(claude, `#!/bin/sh\n[ "$1" = --version ] && { echo "2.1.0 (Claude Code)"; exit 0; }\necho x >> ${calls}\ncat ${dir}/answer\n`, { mode: 0o755 });
   writeFileSync(join(dir, "answer"), JSON.stringify({ is_error: true, result: "You've hit your weekly limit · resets Nov 26, 9am (America/Los_Angeles)", type: "result" }));
-  const cfg = { claude, dataDir: join(dir, "data") } as AgentConfig;
+  const cfg = { claude, dataDir: join(dir, "data"), codex: "/no-codex" } as AgentConfig;
   resetLoginCache();
   try {
     expect(await probe(cfg, Infinity)).toMatchObject({ loginOk: true, loginError: null });
@@ -23,7 +23,7 @@ test("a slow login check never holds a heartbeat's probe: it finishes in the bac
   const dir = mkdtempSync(join(tmpdir(), "wd-probe-"));
   const claude = join(dir, "claude");
   writeFileSync(claude, `#!/bin/sh\n[ "$1" = --version ] && { echo "2.1.0 (Claude Code)"; exit 0; }\nsleep 1.5\necho '{"type":"result","is_error":false,"result":"ok"}'\n`, { mode: 0o755 });
-  const cfg = { claude, dataDir: join(dir, "data") } as AgentConfig;
+  const cfg = { claude, dataDir: join(dir, "data"), codex: "/no-codex" } as AgentConfig;
   resetLoginCache();
   try {
     const t0 = Date.now();
@@ -39,7 +39,7 @@ test("a failing login is rechecked after 2, then 4 minutes, not every heartbeat"
   const dir = mkdtempSync(join(tmpdir(), "wd-probe-"));
   const claude = join(dir, "claude"), calls = join(dir, "calls");
   writeFileSync(claude, `#!/bin/sh\n[ "$1" = --version ] && { echo "2.1.0 (Claude Code)"; exit 0; }\necho x >> ${calls}\necho '{"type":"result","is_error":true,"result":"Failed to authenticate"}'\n`, { mode: 0o755 });
-  const cfg = { claude, dataDir: join(dir, "data") } as AgentConfig;
+  const cfg = { claude, dataDir: join(dir, "data"), codex: "/no-codex" } as AgentConfig;
   const n = () => readFileSync(calls, "utf8").length / 2, t0 = Date.now(), at = (min: number) => setSystemTime(new Date(t0 + min * 60_000));
   resetLoginCache();
   try {
@@ -57,7 +57,7 @@ test("on a host with account tokens the login check uses the first account's tok
   mkdirSync(accounts);
   writeFileSync(join(accounts, "team.token"), "tok-1\n");
   writeFileSync(claude, `#!/bin/sh\n[ "$1" = --version ] && { echo "2.1.0 (Claude Code)"; exit 0; }\n[ "$CLAUDE_CODE_OAUTH_TOKEN" = tok-1 ] && echo '{"type":"result","is_error":false,"result":"ok"}' || echo '{"type":"result","is_error":true,"result":"Invalid API key"}'\n`, { mode: 0o755 });
-  const cfg = { claude, dataDir: join(dir, "data"), accountsDir: accounts } as AgentConfig;
+  const cfg = { claude, dataDir: join(dir, "data"), codex: "/no-codex", accountsDir: accounts } as AgentConfig;
   resetLoginCache();
   try {
     expect(await probe(cfg, Infinity)).toMatchObject({ loginOk: true, loginError: null });
@@ -74,7 +74,7 @@ test("the claude version and login probes run without INVOCATION_ID, so a wrappe
   process.env.INVOCATION_ID = "abc";
   resetLoginCache();
   try {
-    await probe({ claude, dataDir: join(dir, "data") } as AgentConfig, Infinity);
+    await probe({ claude, dataDir: join(dir, "data"), codex: "/no-codex" } as AgentConfig, Infinity);
     expect(readFileSync(seen, "utf8")).toBe("--version unset\n-p unset\n");
   } finally { delete process.env.INVOCATION_ID; resetLoginCache(); }
 });

@@ -76,7 +76,7 @@ export async function harness(over: Partial<AgentConfig> = {}) {
   coord.up();
   const cfg: AgentConfig = {
     name: "testhost", listen: "127.0.0.1:0", coordUrl: coord.url, token: "tok", dataDir: join(root, "data"), claude,
-    labels: [], maxThreads: 4, heartbeatSec: 3600, tailMs: 40, pushEverySec: 3600, doneQuietSec: 3600, path: process.env.PATH, diskMinPct: 0, ...over,   // diskMinPct 0: this machine's real free disk must not refuse it
+    labels: [], maxThreads: 4, heartbeatSec: 3600, codex: join(root, "no-codex"), tailMs: 40, pushEverySec: 3600, doneQuietSec: 3600, path: process.env.PATH, diskMinPct: 0, ...over,   // diskMinPct 0: this machine's real free disk must not refuse it
   };
   const agents: Awaited<ReturnType<typeof startAgent>>[] = [];
   const spawn = async () => { const a = await startAgent(cfg); agents.push(a); return a; };
@@ -85,17 +85,25 @@ export async function harness(over: Partial<AgentConfig> = {}) {
     const r = await fetch(`http://127.0.0.1:${a.port}${path}`, { method: body === undefined ? "GET" : "POST", headers: { authorization: "Bearer tok" }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: r.status, body: (await r.json()) as any };
   };
-  const turn = (o: Partial<StartTurn> = {}): StartTurn => ({
-    thread: "t1", epoch: 1, turn: 1, repoUrl: origin, repoId: "acme/app", ref: "main", branch: "wd/t1", sessionId: crypto.randomUUID(),
-    resume: false, prompt: "hello", memoryMaxMb: 1024, runtimeMaxSec: 60, ...o,
-  });
+  const units = new Set<string>();     // Linux: every turn's unit name, for cleanup
+  const turn = (o: Partial<StartTurn> = {}): StartTurn => {
+    const t = {
+      thread: "t1", epoch: 1, turn: 1, repoUrl: origin, repoId: "acme/app", ref: "main", branch: "wd/t1", sessionId: crypto.randomUUID(),
+      resume: false, prompt: "hello", memoryMaxMb: 1024, runtimeMaxSec: 60, ...o,
+    };
+    units.add(`wd-${t.thread}-${t.epoch}-${t.turn}`);
+    return t;
+  };
   return {
     root, origin, cfg, coord, call, turn, get agent() { return agent },
     restartAgent: async () => { await agent.close(); agent = await spawn(); return agent; },
     turnDir: (t: StartTurn) => join(cfg.dataDir, "turns", `${t.thread}-${t.epoch}-${t.turn}`),
     originHead: (branch: string) => { try { return sh(origin, "git", "rev-parse", branch); } catch { return null; } },
     async cleanup() {
-      for (const a of agents) { for (const x of a.ctx.active.values()) { try { process.kill(-x.meta.pid!, "SIGKILL"); } catch {} } await a.close(); }
+      // A unit has no pid here (without one, kill would hit the test runner's own group).
+      for (const a of agents) { for (const { meta } of a.ctx.active.values()) { if (meta.pid) try { process.kill(-meta.pid, "SIGKILL"); } catch {} } await a.close(); }
+      // Later tests use the same names, and a unit left running or failed keeps its name taken.
+      if (process.platform === "linux") for (const u of units) for (const c of [["kill", "-s", "KILL"], ["stop"], ["reset-failed"]]) Bun.spawnSync(["systemctl", "--user", ...c, u], { stderr: "ignore" });
       coord.down();
       rmSync(root, { recursive: true, force: true });
     },

@@ -2,12 +2,12 @@
 // to what the coordinator committed, so events are applied exactly once across agent restarts and coordinator outages.
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type EventsAck, type EventsBatch, type StartTurn, STALL_CPU, type TurnEnd } from "../shared/types";
-import { type AgentConfig, lastChars, post, sleep } from "./config";
+import { type EventsAck, type EventsBatch, MESSAGE_MAX, type StartTurn, STALL_CPU, type TurnEnd } from "../shared/types";
+import { type AgentConfig, envFromFile, lastChars, post, sleep } from "./config";
 import { closeInput, endOf, status, stopTurn, surelyEnded, sweep, type TurnMeta } from "./launch";
 import { noteTurnResult } from "./probe";
-import { pushWork, uncommitted, type Pushed } from "./workspace";
-import { parseResult } from "../shared/result";
+import { baseOf, pushWork, uncommitted, type Pushed } from "./workspace";
+import { parseCodex, parseResult } from "../shared/result";
 
 export interface Active {
   meta: TurnMeta; launched: boolean;   // by this agent process, not found after a restart
@@ -61,7 +61,8 @@ export function readLines(file: string, offset: number, final: boolean): { lines
     // A pi run's outcome lives in its last "turn_end" event (final message, usage, stop reason).
     let isResult = false;
     if (buf.length < 1_000_000) {
-      const t = buf.includes('"type":"result"') ? "result" : buf.includes('"type":"turn_end"') ? "turn_end" : null;
+      // codex ends with turn.completed or turn.failed.
+      const t = ["result", "turn_end", "turn.completed", "turn.failed"].find((t) => buf.includes(`"type":"${t}"`));
       if (t) try { isResult = JSON.parse(buf.toString()).type === t; } catch {}
     }
     // 4 bytes per char is the most a UTF-8 char takes, so decoding KEEP*4 bytes always covers KEEP chars.
@@ -72,6 +73,13 @@ export function readLines(file: string, offset: number, final: boolean): { lines
     if (buf.length > KEEP && buf.length < 1_000_000) {
       const j = parse(buf.toString());
       if (j && typeof j === "object") line.head = { type: j.type, subtype: j.subtype, task_id: j.task_id };
+      // codex writes a command's whole output ahead of its exit code: cut the output, not the end of the line.
+      if (String(j?.type).startsWith("item.") && j.item) {
+        const { aggregated_output: out, text } = j.item;
+        if (typeof out === "string") j.item.aggregated_output = out.slice(-2000);
+        if (typeof text === "string") j.item.text = text.slice(0, 6000);
+        line.text = JSON.stringify(j).slice(0, KEEP);
+      }
     }
     return line;
   };
@@ -97,6 +105,73 @@ export function readLines(file: string, offset: number, final: boolean): { lines
     return { lines, next: start };
   } finally {
     closeSync(fd);
+  }
+}
+
+const PIECE = 1000, SKIP = 4 << 20;
+// A command's output is not lines of JSON: each piece between newlines or \r (a progress bar) goes as one event, bytes
+// that are not UTF-8 as replacement characters. A long piece is cut, and a log that runs far ahead is skipped to near
+// its end: the file on the host has all of it.
+export function readOutput(file: string, offset: number, final: boolean): { lines: Line[]; next: number } {
+  const lines: Line[] = [];
+  let fd: number;
+  try { fd = openSync(file, "r"); } catch { return { lines, next: offset }; }
+  const add = (at: number, text: string) => lines.push({ at, text: JSON.stringify({ type: "output", text }) });
+  try {
+    const size = fstatSync(fd).size;
+    let pos = offset, from = 0;
+    if (size - offset > SKIP) { pos = size - CHUNK; add(offset, `… ${pos - offset} bytes of output not sent`); }
+    const buf = Buffer.alloc(Math.max(0, Math.min(CHUNK, size - pos)));
+    const n = readSync(fd, buf, 0, buf.length, pos);
+    while (from < n) {
+      let end = from;
+      while (end < n && end - from < PIECE && buf[end] !== 10 && buf[end] !== 13) end++;
+      const sep = end < n && (buf[end] === 10 || buf[end] === 13);
+      if (!sep && end - from < PIECE && !(final && pos + n >= size)) break;   // the rest of it is still to come
+      if (!sep) for (let k = 0; k < 3 && (buf[end]! & 0xc0) === 0x80; k++) end--;   // not inside a character
+      if (end > from) add(pos + from, buf.toString("utf8", from, end));
+      from = sep ? end + 1 : end;
+    }
+    if (!lines.length && from) add(offset, "");   // only blank lines: the offset must still move
+    if (lines[0]) lines[0].at = offset;   // blank lines ahead of it count too: the coordinator takes no batch that leaves a gap
+    return { lines, next: pos + from };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// The end of a command's output, as much as a report's message takes. where: the whole file, while the host keeps it.
+function outputTail(file: string, where: string | null): string {
+  let fd: number;
+  try { fd = openSync(file, "r"); } catch { return ""; }
+  try {
+    const size = fstatSync(fd).size, buf = Buffer.alloc(Math.min(size, MESSAGE_MAX * 4));
+    readSync(fd, buf, 0, buf.length, size - buf.length);
+    const text = buf.toString("utf8"), note = where ? `[earlier output is in ${where}]\n` : "[earlier output cut]\n";
+    return size > buf.length || text.length > MESSAGE_MAX ? note + text.slice(note.length - MESSAGE_MAX) : text;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// codex writes its login's limits into the session file.
+// shortcut: no real limit was ever seen, so what counts as one (a window at 100 %, or rate_limit_reached_type) is read
+// off the fields; check it against the first real one.
+export function codexLimit(home: string, id: string): TurnEnd["usageLimit"] {
+  if (!/^[\w-]+$/.test(id)) return;
+  let text = "";
+  try {
+    const dir = join(home, "sessions");
+    for (const f of new Bun.Glob(`*/*/*/rollout-*-${id}.jsonl`).scanSync({ cwd: dir })) text = readFileSync(join(dir, f), "utf8");
+  } catch { return; }
+  for (const line of text.split("\n").reverse()) {
+    if (!line.includes('"rate_limits"')) continue;
+    const j = parse(line), r = j?.payload?.rate_limits ?? j?.rate_limits;
+    if (!r) continue;
+    const full = [r.primary, r.secondary].filter((w) => w?.used_percent >= 100), at = Math.max(0, ...full.map((w) => Number(w.resets_at) * 1000 || 0));
+    // One that has reset since is an earlier turn's, not why this one failed.
+    if (full.length ? at && at <= Date.now() : !r.rate_limit_reached_type) return;
+    return { resetsAt: at || null };
   }
 }
 
@@ -174,7 +249,10 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     // Up, also without an answer: its runtime limit holds and its input is closed. For a turn found after
     // a restart not before one look found it running: its pid may be another process's by now.
     const up = !ended && wasLive;
-    if (up && Date.now() - meta.startedAt > s.runtimeMaxSec * 1000) await stopTurn(meta, "timeout");
+    // A turn has ended with its runner, in time then. What it left in the background keeps a process group (macOS) up;
+    // systemd ends that itself, and its reason (out of memory) must stand.
+    if (up && existsSync(join(dir, "exit"))) { if (meta.mode === "pgroup") await stopTurn(meta, "finished"); }
+    else if (up && Date.now() - meta.startedAt > s.runtimeMaxSec * 1000) await stopTurn(meta, "timeout");
     // A stream-json run waits for input after each result. Its input is closed once a result is 2 tail periods old, no
     // background task is open and every message written to it was listed in a result (when results list them at all: a
     // CLI that never does is closed without). One that does not exit 30 s later, or a session that stays up 5 min after
@@ -191,7 +269,7 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
       pushing = pushWork(cfg, s).then((w) => { if (w.pushed && w.head) a.pushed = w.head; }).finally(() => { pushing = null; });
     }
     // Read after the liveness check: once the process is gone nothing more can be appended.
-    const { lines, next } = readLines(out, offset.v, gone);
+    const { lines, next } = (s.runner === "command" ? readOutput : readLines)(out, offset.v, gone);
     for (const l of lines) {
       const j = l.result ? parse(l.result) : l.head ?? parse(l.text);
       if (j?.type !== "tool_progress") quietAt = Date.now();
@@ -219,14 +297,24 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
       await sweep(meta);
       const end = await endOf(meta);
       const raw = existsSync(join(dir, "result.json")) ? readFileSync(join(dir, "result.json"), "utf8") : null;
-      const result = raw ? parseResult(raw) : null;
-      noteTurnResult(result);
+      let result = raw ? parseResult(raw) : null, usageLimit: TurnEnd["usageLimit"];
+      if (s.runner === "command") result = { isError: end.exitCode !== 0, text: outputTail(out, end.exitCode === 0 ? null : `${out} on ${cfg.name}`), totalCostUsd: 0, durationMs: Date.now() - meta.startedAt };
+      else if (s.runner === "codex") {
+        // From the whole file: this agent may have started after the answer was written.
+        // shortcut: it and the session file are read into memory, read them in pieces if a turn's ever reach hundreds of MB.
+        const c = parseCodex(existsSync(out) ? readFileSync(out, "utf8") : "");
+        result = c.result;
+        if (!result || result.isError) usageLimit = codexLimit(envFromFile(cfg.envFile).CODEX_HOME ?? join(process.env.HOME ?? "", ".codex"), c.threadId ?? (s.resume ? s.sessionId : ""));
+      } else noteTurnResult(result);
       const err = existsSync(join(dir, "err.log")) ? readFileSync(join(dir, "err.log"), "utf8") : "";
       const noOutput = !existsSync(out) || statSync(out).size === 0;
       // 126/127 is bash failing to start claude; any other failure with no output at all never got going either.
       const kind = end.kind === "exited" && !result && (end.exitCode === 126 || end.exitCode === 127 || (end.exitCode !== 0 && noOutput)) ? "launch-failed" : end.kind;
       const w: Pushed = await pushWork(cfg, s);
-      const te: TurnEnd = { host: cfg.name, thread: s.thread, epoch: s.epoch, turn: s.turn, exitCode: end.exitCode, kind, stderrTail: lastChars(err) || (kind === "launch-failed" ? "the turn never started" : ""), result, head: w.head, pushed: w.pushed, pushError: w.pushError, skippedNote: await uncommitted(cfg, meta.wt), memPeakMb: Math.round(a.memPeakMb), runner: s.runner ?? "claude" };
+      // A verdict is about the commit the job was given, wherever the reviewer has moved HEAD since; and only an exit code of
+      // the runner's own counts against it, not that of a stop after its answer.
+      const stopped = s.verdict && existsSync(join(dir, "reason")) && readFileSync(join(dir, "reason"), "utf8") === "finished";
+      const te: TurnEnd = { host: cfg.name, thread: s.thread, epoch: s.epoch, turn: s.turn, exitCode: stopped ? null : end.exitCode, kind, stderrTail: lastChars(err) || (kind === "launch-failed" ? "the turn never started" : ""), result, head: s.verdict ? baseOf(meta.wt) || null : w.head, pushed: w.pushed, pushError: w.pushError, skippedNote: await uncommitted(cfg, meta.wt), memPeakMb: Math.round(a.memPeakMb), runner: s.runner ?? "claude", usageLimit };
       writeFileSync(sentFile, JSON.stringify(te));   // a restart resends this instead of pushing again
     }
     if (!(await deliverTurnEnd(ctx, JSON.parse(readFileSync(sentFile, "utf8")), Infinity, a))) return;

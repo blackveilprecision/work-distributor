@@ -61,14 +61,14 @@ export function harness(over: Record<string, unknown> = {}) {
 export type H = ReturnType<typeof harness>;
 
 export function hb(host: string, o: { os?: "linux" | "darwin"; memAvailMb?: number; diskFreePct?: number; diskFreeGb?: number; labels?: string[]; maxThreads?: number;
-  problems?: string[]; loginOk?: boolean; piOk?: boolean; accounts?: string[]; units?: Heartbeat["units"]; cores?: number; load1?: number; cpuScore?: number;
+  problems?: string[]; loginOk?: boolean; piOk?: boolean; runners?: string[]; turns?: string[]; accounts?: string[]; units?: Heartbeat["units"]; cores?: number; load1?: number; cpuScore?: number;
   pressure?: { avg10: number; avg60: number }; busy?: number } = {}): Heartbeat {
   return {
-    host, agentVersion: "t", labels: o.labels, maxThreads: o.maxThreads, accounts: o.accounts, units: o.units ?? [],
+    host, agentVersion: "t", labels: o.labels, maxThreads: o.maxThreads, accounts: o.accounts, units: o.units ?? [], turns: o.turns,
     probe: { os: o.os ?? "linux", cores: o.cores ?? 8, load1: o.load1 ?? 0, cpuScore: o.cpuScore, cpuPressure: o.pressure, cpuBusyPct: o.busy, memTotalMb: 32768, memAvailMb: o.memAvailMb ?? 16000, diskFreePct: o.diskFreePct ?? (o.diskFreeGb ?? 250) / 5,   // diskFreeGb: an agent that reports sizes, on a 500 GB disk; diskFreePct alone: one that reports only the percentage
       ...(o.diskFreePct == null ? { diskFreeBytes: (o.diskFreeGb ?? 250) * 1e9, diskTotalBytes: 500e9 } : {}),
       claudeVersion: "2.0", loginOk: o.loginOk ?? true, loginError: null, loginExpiresAt: null,
-      piVersion: o.piOk ? "1.6.1" : null, piOk: o.piOk ?? false, piError: null, problems: o.problems ?? [] },
+      piVersion: o.piOk ? "1.6.1" : null, piOk: o.piOk ?? false, piError: null, runners: o.runners, problems: o.problems ?? [] },
   };
 }
 

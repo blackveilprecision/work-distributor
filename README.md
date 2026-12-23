@@ -196,6 +196,19 @@ wd repo rm <owner/name>
 ```
 Every command takes `--caller <name>` in place of `WD_CALLER`.
 
+### Codex, commands and reviews
+`--runner` picks what runs a thread: `claude` (default), `pi`, `codex` (Codex CLI, on its own login) or `command` (the prompt run with bash, no model). A thread only goes to a host that has its runner; `wd hosts` shows the Codex version, or why Codex is not ready. Neither of these needs a recipe in the repo:
+
+```sh
+# a Codex review of one commit (its full hash), answered as data
+wd submit acme/shop "Review this commit against its parent." --runner codex --verdict --ref <sha>
+# a full check, no model
+wd submit acme/shop "bun install && bunx tsc --noEmit && bun test" --runner command --memory 16G --max-time 2h --size heavy
+```
+- **`--verdict`** (claude, codex): the answer is `{verdict: "approve"|"reject", commit, findings: [{file, case, decision}]}`, shown in the report and in `wd status`. `commit` must be the commit the job started from, and a reject needs a finding; otherwise the job fails with `no valid verdict: …`. A rejecting job is still `done`.
+- **`--runner command`**: `--memory` is what WD reserves for it and caps it at (macOS hosts have no cap); `--max-time` is its longest time (default the coordinator's `runtimeMaxSec`), and being quiet does not stop it. `--size heavy` starts it with up to 8 cores instead of 2, until five such commands of the repo are measured. Exit 0 is `done`, anything else `failed` with `exit N`. `wd tail` follows its output; the report carries the end of it, and of a failed one the host keeps the whole of it in `~/.wd/turns/<thread>-<epoch>-<turn>/out.jsonl` until its worktree is released (`wd release`, or the ttl).
+- Both run once and push nothing.
+
 ### Waiting for reports
 `wd reports --wait` blocks until the caller has an unacknowledged report, prints the pending reports as JSON and exits 0. It does not acknowledge them, so a watcher that is killed and started again loses nothing; `wd ack` them once handled. It retries while the coordinator is unreachable and exits 1 on a bad token. A program that wakes on its children's exits can run it as one, for example with herdr's `hc`, whose children do not inherit the caller's environment:
 ```sh

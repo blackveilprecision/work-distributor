@@ -1,4 +1,4 @@
-// End to end: a real coordinator process, a real agent process (darwin/process-group mode on this Mac) running
+// End to end: a real coordinator process, a real agent process (systemd units on Linux, process groups on macOS) running
 // fake-claude against a local bare repo, driven through the HTTP API, the CLI and the MCP server over stdio.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -77,7 +77,7 @@ beforeAll(async () => {
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(agentCfg, JSON.stringify({
     name: "h1", listen: `127.0.0.1:${agentPort}`, coordUrl, token: HOST_TOKEN, dataDir, claude,
-    heartbeatSec: 1, tailMs: 100, labels: ["e2e-label"], maxThreads: 8, path: process.env.PATH, diskMinPct: 0,
+    heartbeatSec: 1, tailMs: 100, labels: ["e2e-label"], maxThreads: 8, path: process.env.PATH, diskMinPct: 0, codex: "/no-codex",
   }));
   procs.push(Bun.spawn([process.execPath, MAIN, "coord"], { env: { ...process.env, WD_CONFIG: coordCfg }, stdout: "ignore", stderr: "ignore", stdin: "ignore" }));
   await until(async () => (await fetch(coordUrl + "/healthz").catch(() => null))?.ok, 15_000, "coordinator up");
@@ -190,6 +190,8 @@ test("a turn whose process vanished with the host (no exit file) is resumed as t
   agent.kill("SIGTERM");
   await agent.exited;
   process.kill(-pgid, "SIGKILL");
+  // A reboot forgets transient units too; left "failed", the unit would read as killed. stop waits for it to settle.
+  if (process.platform === "linux") for (const c of ["stop", "reset-failed"]) Bun.spawnSync(["systemctl", "--user", c, `wd-${id}-1-1`]);
   expect(existsSync(join(turnDir(id), "exit"))).toBe(false);
   agent = startAgent();
   const rs = await until(async () => { const r = await reportsOf(id); return r.length >= 2 && r; }, 60_000, "two reports");

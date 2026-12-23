@@ -56,7 +56,7 @@ function fakeTarget(o: { uname?: string; ip?: string; claude?: string; pi?: stri
   return { t, log, copied, built, stdinOf };
 }
 const tmp = () => mkdtempSync(join(tmpdir(), "wd-inst-"));
-process.env.HOME = tmp();   // host install copies ~/.config/wd/accounts: never the real one
+const accountsDir = tmp();   // host install copies the accounts folder's tokens: never the real one (homedir() ignores a changed HOME)
 
 test("host install copies this machine's Claude account tokens to the host, never to itself", async () => {
   const dir = tmp();
@@ -119,7 +119,7 @@ test("host install registers with the coordinator, writes the git token from gh 
     calls.push({ method, path, body });
     return path === "/hosts" ? [{ name: "box", state: "ok" }] : { token: "regtoken" };
   };
-  await hostInstall({ host: "u@box", labels: ["gpu"] }, f.t, { client: { url: "http://100.64.0.1:7780", token: "ct", caller: "c" }, call, waitSec: 0, log: (s) => out.push(s) });
+  await hostInstall({ host: "u@box", labels: ["gpu"] }, f.t, { client: { url: "http://100.64.0.1:7780", token: "ct", caller: "c" }, call, waitSec: 0, accountsDir, log: (s) => out.push(s) });
   expect(calls[0]).toEqual({ method: "PUT", path: "/hosts/box", body: { url: "http://100.64.0.9:7781", rotate: true } });
   expect(JSON.parse(f.stdinOf("cat > ~/.config/wd/agent.json")!)).toEqual({
     name: "box", listen: "100.64.0.9:7781", coordUrl: "http://100.64.0.1:7780", token: "regtoken", dataDir: "~/.wd", labels: ["gpu"],
@@ -135,19 +135,26 @@ test("host install registers with the coordinator, writes the git token from gh 
   expect(out.at(-1)).toBe("host box is ok");
 });
 
+test("host install says when an ok host has no claude login", async () => {
+  const f = fakeTarget(), out: string[] = [];
+  const call = async (_c: any, _m: string, path: string) => (path === "/hosts" ? [{ name: "box", state: "ok", loginError: "claude not logged in", accounts: [] }] : { token: "t" });
+  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call, waitSec: 0, accountsDir, log: (s) => out.push(s) });
+  expect(out.at(-1)).toBe("host box is ok, but takes no claude threads: claude not logged in");
+});
+
 test("host install waits for each repo's doctor on the new host and warns about one that fails", async () => {
   const f = fakeTarget(), out: string[] = [];
   let n = 0;
   const views = [{ name: "box", state: "ok", doctorFailed: [], doctorPending: ["o/rust"] }, { name: "box", state: "ok", doctorFailed: ["o/rust"], doctorPending: [] }];
   const call = async (_c: any, _m: string, path: string) => (path === "/hosts" ? [views[Math.min(n++, 1)]] : { token: "t" });
-  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call, waitSec: 0, doctorWaitSec: 30, log: (s) => out.push(s) });
+  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call, waitSec: 0, accountsDir, doctorWaitSec: 30, log: (s) => out.push(s) });
   expect(out.slice(-2)).toEqual(["host box is ok", "warning: the doctor of o/rust fails on box, so none of its threads will run there until it passes (`wd hosts`)"]);
 });
 
 test("host install: an explicit --git-token-file, --coord-url and --host-token skip registration and gh", async () => {
   const f = fakeTarget({ files: { "~/.config/wd/agent.json": "{}" } }), calls: any[] = [];
   await hostInstall({ host: "box", coordUrl: "http://c:7780", hostToken: "given", gitTokenFile: "/x/tok" }, f.t,
-    { client: { url: "", token: "", caller: "" }, call: async (...a: any[]) => { calls.push(a); }, log: () => {} });
+    { client: { url: "", token: "", caller: "" }, call: async (...a: any[]) => { calls.push(a); }, accountsDir, log: () => {} });
   expect(calls).toEqual([]);
   expect(f.log.some((l) => l.stdin?.includes("gh auth token"))).toBe(false);
   expect(JSON.parse(f.stdinOf("cat > ~/.config/wd/agent.json")!)).toMatchObject({ token: "given", gitTokenFile: "/x/tok", listen: "100.64.0.9:7781" });
@@ -155,13 +162,13 @@ test("host install: an explicit --git-token-file, --coord-url and --host-token s
 
 test("host install: an existing agent.json is kept and not re-registered; no client config is a clear error; loopback coordinator is refused", async () => {
   const f = fakeTarget({ files: { "~/.config/wd/agent.json": "{}" } }), calls: any[] = [], out: string[] = [];
-  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:1", token: "ct", caller: "" }, call: async (...a: any[]) => { calls.push(a); return []; }, waitSec: 0, log: (s) => out.push(s) });
+  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:1", token: "ct", caller: "" }, call: async (...a: any[]) => { calls.push(a); return []; }, waitSec: 0, accountsDir, log: (s) => out.push(s) });
   expect(calls.map((c) => c[2])).toEqual(["/hosts"]);       // only the status check
   expect(f.log.some((l) => l.cmd.includes("cat > ~/.config/wd/agent.json"))).toBe(false);
   expect(f.log.some((l) => l.cmd.includes("systemctl --user restart wd-agent.service"))).toBe(true);
   expect(f.log.some((l) => l.cmd.includes("cat > ~/.config/wd/client.json"))).toBe(true);   // added on a re-install too
   const kept = fakeTarget({ files: { "~/.config/wd/agent.json": "{}", "~/.config/wd/client.json": "{}" } }), o2: string[] = [];
-  await hostInstall({ host: "box" }, kept.t, { client: { url: "http://c:1", token: "ct", caller: "" }, call: async () => [], waitSec: 0, log: (s) => o2.push(s) });
+  await hostInstall({ host: "box" }, kept.t, { client: { url: "http://c:1", token: "ct", caller: "" }, call: async () => [], waitSec: 0, accountsDir, log: (s) => o2.push(s) });
   expect(kept.log.some((l) => l.cmd.includes("cat > ~/.config/wd/client.json"))).toBe(false);
   expect(o2).toContain("kept the existing ~/.config/wd/client.json on the host");
   expect(out.at(-1)).toContain("not visible yet");
@@ -172,7 +179,7 @@ test("host install: an existing agent.json is kept and not re-registered; no cli
 test("host install local: no ssh names, loopback addresses without tailscale, macOS LaunchAgent wd.agent, gh without login", async () => {
   const f = fakeTarget({ uname: "Darwin arm64", ip: "", local: true, gh: "none" }), calls: any[] = [], out: string[] = [];
   await hostInstall({ host: "local", name: "mac" }, f.t, {
-    client: { url: "http://127.0.0.1:7780", token: "ct", caller: "" }, waitSec: 0, log: (s) => out.push(s),
+    client: { url: "http://127.0.0.1:7780", token: "ct", caller: "" }, waitSec: 0, accountsDir, log: (s) => out.push(s),
     call: async (_c, m, p, b) => { calls.push([m, p, b]); return p === "/hosts" ? [{ name: "mac", state: "refused", reason: "login" }] : { token: "t1" }; } });
   expect(calls[0]).toEqual(["PUT", "/hosts/mac", { url: "http://127.0.0.1:7781", rotate: true }]);
   const cfg = JSON.parse(f.stdinOf("cat > ~/.config/wd/agent.json")!);
@@ -235,7 +242,7 @@ test("host install: refusals happen before the host is registered or the binary 
   await expect(hostInstall({ host: "box" }, g.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call, log: () => {} })).rejects.toThrow("--agent-url");
   expect(calls).toEqual([]);
   expect(g.built).toEqual([]);
-  await hostInstall({ host: "box", agentUrl: "http://10.0.0.5:7781" }, fakeTarget({ ip: "" }).t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call, waitSec: 0, log: () => {} });
+  await hostInstall({ host: "box", agentUrl: "http://10.0.0.5:7781" }, fakeTarget({ ip: "" }).t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call, waitSec: 0, accountsDir, log: () => {} });
   expect(calls[0]).toEqual([expect.anything(), "PUT", "/hosts/box", { url: "http://10.0.0.5:7781", rotate: true }]);
 });
 
@@ -245,7 +252,7 @@ test("host install: a coord.json host (the coordinator returns no token) needs -
 
 test("probe uses the target's login shell (zsh-only Macs), adds the usual install dirs, and tells gh missing from gh logged out", async () => {
   const f = fakeTarget({ gh: "nogh" }), out: string[] = [];
-  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call: async (_c, _m, p) => (p === "/hosts" ? [] : { token: "t" }), waitSec: 0, log: (s) => out.push(s) });
+  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call: async (_c, _m, p) => (p === "/hosts" ? [] : { token: "t" }), waitSec: 0, accountsDir, log: (s) => out.push(s) });
   const probe = f.log.find((l) => l.stdin?.includes("uname -sm"))!;
   expect(probe.cmd).toBe("bash -s");        // plain bash whatever the remote login shell is
   expect(probe.stdin).toContain('"$SHELL"');
@@ -258,7 +265,7 @@ test("probe uses the target's login shell (zsh-only Macs), adds the usual instal
 
 test("probe prints one line per answer when claude and pi are missing, so the tailnet address stays in its place", async () => {
   const f = fakeTarget();
-  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call: async (_c, _m, p) => (p === "/hosts" ? [] : { token: "t" }), waitSec: 0, log: () => {} });
+  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call: async (_c, _m, p) => (p === "/hosts" ? [] : { token: "t" }), waitSec: 0, accountsDir, log: () => {} });
   const probe = f.log.find((l) => l.stdin?.includes("uname -sm"))!;
   const home = mkdtempSync(join(tmpdir(), "wd-probe-"));
   const script = probe.stdin!.replaceAll("command -v claude", "command -v wd-no-claude").replaceAll("command -v pi", "command -v wd-no-pi");
@@ -269,7 +276,7 @@ test("probe prints one line per answer when claude and pi are missing, so the ta
 
 test("host install: claude is also looked up in an interactive login shell, and a re-install that keeps agent.json does not need it", async () => {
   const f = fakeTarget({ claude: "", files: { "~/.config/wd/agent.json": "{}" } }), out: string[] = [];
-  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:1", token: "ct", caller: "" }, call: async () => [], waitSec: 0, log: (s) => out.push(s) });
+  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:1", token: "ct", caller: "" }, call: async () => [], waitSec: 0, accountsDir, log: (s) => out.push(s) });
   expect(out).toContain('installed wd agent "box" on u@box');
   expect(f.log[0].stdin).toContain(`lp 'command -v claude' || li 'command -v claude'`);
   expect(f.log[0].stdin).toMatch(/li\(\) \{ r=\$\("\$S" -lic /);
@@ -308,7 +315,7 @@ test("without a source checkout: a target of this platform gets this very binary
 
 test("the binary an install replaces stays as wd.prev, and installing the same release again keeps that way back", async () => {
   const f = fakeTarget({ files: { "~/.config/wd/agent.json": "{}" } }), home = tmp(), bin = join(home, ".local/bin"), wd = (v: string) => `#!/bin/sh\necho ${v}\n`;
-  await hostInstall({ host: "box" }, f.t, { source: null, self: { os: "linux", arch: "x64", path: "/x/wd" }, client: { url: "http://c:1", token: "ct", caller: "" }, call: async () => [], waitSec: 0, log: () => {} });
+  await hostInstall({ host: "box" }, f.t, { source: null, self: { os: "linux", arch: "x64", path: "/x/wd" }, client: { url: "http://c:1", token: "ct", caller: "" }, call: async () => [], waitSec: 0, accountsDir, log: () => {} });
   const cmd = f.log.find((l) => l.cmd.includes("wd.prev"))!.cmd;
   mkdirSync(bin, { recursive: true });
   const put = (v: string) => { writeFileSync(join(bin, "wd.new"), wd(v)); expect(Bun.spawnSync(["bash", "-c", cmd], { env: { ...process.env, HOME: home } }).exitCode).toBe(0); };

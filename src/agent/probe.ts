@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from "
 import { cpus, freemem, loadavg, totalmem, userInfo } from "node:os";
 import { join } from "node:path";
 import type { Probe } from "../shared/types";
-import { type AgentConfig, envFromFile, run } from "./config";
+import { type AgentConfig, codexBin, envFromFile, run } from "./config";
 import { accountNames } from "./launch";
 import { USAGE_LIMIT } from "../shared/result";
 
@@ -43,6 +43,24 @@ export async function piCheck(cfg: AgentConfig): Promise<Pi> {
   if (!r.ok || !r.out.trim()) return fail(r.ok ? "pi -p produced no output" : `pi -p failed (exit ${r.code}): ${(r.err || r.out).slice(0, 300)}`, version);
   const out: Pi = { at: Date.now(), ok: true, error: null, version, fails: 0 };
   if (mine === piGen) pi = out;
+  return out;
+}
+
+interface Codex { at: number; ok: boolean; error: string | null; version: string | null; bin: string; fails: number }
+let codex: Codex | null = null, codexGen = 0;
+export const resetCodexCache = () => { codex = null; codexGen++; };
+
+// codex's readiness: the binary answers and `login status` says it is logged in (local, no model call). Nothing that
+// command prints is kept.
+export async function codexCheck(cfg: AgentConfig, bin: string): Promise<Codex> {
+  if (codex && codex.bin === bin && fresh(codex)) return codex;
+  const user = process.env.USER ?? userInfo().username, mine = codexGen;
+  const env = { ...noKeys(envFromFile(cfg.envFile)), HOME: process.env.HOME ?? userInfo().homedir, USER: user, LOGNAME: user, PATH: cfg.path ?? process.env.PATH };
+  const v = await run([bin, "--version"], { timeout: 20_000, env });
+  const l = v.ok ? await run([bin, "login", "status"], { timeout: 20_000, env }) : null;
+  const error = !l ? `codex not runnable (${bin}): ${v.err.slice(0, 200)}` : l.ok ? null : `codex not logged in (codex login status: exit ${l.code})`;
+  const out: Codex = { at: Date.now(), ok: !error, error, version: v.ok ? v.out.split(/\s+/).at(-1) || null : null, bin, fails: error ? (codex?.fails ?? 0) + 1 : 0 };
+  if (mine === codexGen) codex = out;
   return out;
 }
 
@@ -123,6 +141,9 @@ export async function probe(cfg: AgentConfig, waitMs = CHECK_WAIT_MS): Promise<P
   if (!claudeVersion) loginError = `claude not runnable (${cfg.claude}): ${v.err.slice(0, 200)}`;
   else if (lg && !lg.ok) loginError = lg.error;
   const pg = cfg.pi ? await bounded(`pi ${piGen}`, () => piCheck(cfg), pi ?? { at: 0, ok: false, error: "pi check still running", version: null }, waitMs) : null;   // no pi in agent.json: the host simply has no pi runner
+  const bin = codexBin(cfg);
+  const cg = bin ? await bounded(`codex ${codexGen} ${bin}`, () => codexCheck(cfg, bin), codex?.bin === bin ? codex : { at: 0, ok: false, error: "codex check still running", version: null, bin, fails: 0 }, waitMs) : null;
+  const runners = [claudeVersion && (lg?.ok || accountNames(cfg).length) ? "claude" : "", pg?.ok ? "pi" : "", cg?.ok ? "codex" : "", "command"].filter(Boolean);
   const diskFreePct = Math.round((fs.bavail / fs.blocks) * 1000) / 10;
   if (diskFreePct < (cfg.diskMinPct ?? 5)) problems.push(`disk almost full (${diskFreePct}% free)`);
   if (fs.files > 0 && fs.ffree / fs.files < 0.05) problems.push("inodes almost exhausted");
@@ -137,7 +158,8 @@ export async function probe(cfg: AgentConfig, waitMs = CHECK_WAIT_MS): Promise<P
     load1: Math.round(loadavg()[0] * 100) / 100, cpuScore: speed(join(cfg.dataDir, "speed")),
     diskFreePct, diskFreeBytes: fs.bavail * fs.bsize, diskTotalBytes: fs.blocks * fs.bsize, claudeVersion,
     loginOk: !!lg?.ok && !!claudeVersion, loginError, loginExpiresAt: lg?.expires ?? null,
-    piVersion: pg?.version ?? null, piOk: !!pg?.ok, piError: pg && !pg.ok ? pg.error : null, problems,
+    piVersion: pg?.version ?? null, piOk: !!pg?.ok, piError: pg && !pg.ok ? pg.error : null,
+    runners, codexVersion: cg?.version ?? null, codexError: cg && !cg.ok ? cg.error : null, problems,
   };
 }
 
