@@ -1,5 +1,7 @@
 # Working on wd
 
+**This repo is public, and so are its commit messages, pull requests, issues and their edit history.** Never put real names in any of them: hosts, projects, accounts, people, containers, paths, addresses, job ids or text from a real job. Use made-up ones (`worker-a`, `acme/shop`). Editing or deleting later does not take it back.
+
 wd queues Claude Code threads, runs them on hosts and reports back.
 - What it is and how to use it: [README.md](README.md).
 - How it works inside: [docs/how-it-works.md](docs/how-it-works.md). Read it before changing behaviour.
