@@ -14,10 +14,10 @@ The shared types for everything below are in [`src/shared/types.ts`](../src/shar
 Everything is one binary (`src/main.ts`), compiled with `bun build --compile`.
 
 ## Threads, turns and epochs
-- **Thread:** one Claude session working on one branch (`wd/<id>` unless one is given) in one worktree on one host.
-- **Turn:** one `claude -p` process.
-  - Turn 1 runs with `--session-id`.
-  - Later turns, started by `send`, run with `--resume` on the same host.
+- **Thread:** one Claude, Codex or pi session, or one command, working on one branch (`wd/<id>` unless one is given) in one worktree on one host.
+- **Turn:** one process of the thread's runner: `claude -p`, or see [Runners](#runners-commands-and-verdicts) for the others.
+  - Claude's turn 1 runs with `--session-id`.
+  - Later turns, started by `send`, run with `--resume` on the same host. Codex resumes with `codex exec resume`; a command has one turn.
 - **Epoch:** a number that increases every time a thread is placed or resumed. Every message between agent and coordinator carries it.
   - The coordinator rejects anything with an old epoch.
   - When an agent reconnects, it is told to stop turns whose epoch was replaced.
@@ -190,7 +190,7 @@ In a `--no-push` job and in a repo with a recipe, git's push address for the rep
 Every heartbeat (15 s) carries the agent's probe:
 - OS, cores, total and available memory, free disk, in bytes and as a percentage (below `diskMinPct`, default 5%, the host is refused);
 - `claude --version`;
-- a headless login check (and pi's, when configured), cached for an hour; a failing one is rechecked after 2, 4, 8 … minutes, at most hourly. On a host with account tokens it runs with the first account's token, the credential its session-billed claude turns use, so such a host needs no login of its own; its error then starts `account <name>:`. A failing check refuses only a host without accounts; `wd hosts` shows it as `login: …` either way. A usage-limit answer counts as a working login (the usage-limit hold covers it), so a limited subscription is neither probed again soon nor refused for api-billed turns. Each is a real model call of up to 120 s, so a heartbeat waits for one at most 5 s and otherwise carries the last result while the check finishes in the background: a slow check under load must not silence the host, or the coordinator declares it lost. `GET /probe` (doctor, install) waits for the real result;
+- a headless login check (and pi's, when configured), cached for an hour; a failing one is rechecked after 2, 4, 8 … minutes, at most hourly. On a host with account tokens it runs with the first account's token, the credential its session-billed claude turns use, so such a host needs no login of its own; its error then starts `account <name>:`. A failing check keeps claude threads off a host without accounts, which still takes its other runners' threads (`command` always); `wd hosts` shows it as `login: …` either way. A usage-limit answer counts as a working login (the usage-limit hold covers it), so a limited subscription is neither probed again soon nor refused for api-billed turns. Each is a real model call of up to 120 s, so a heartbeat waits for one at most 5 s and otherwise carries the last result while the check finishes in the background: a slow check under load must not silence the host, or the coordinator declares it lost. `GET /probe` (doctor, install) waits for the real result;
 - on Linux, lingering and cgroup v2;
 - running turns whose processes the agent could not look at for 5 min (see Failure handling).
 

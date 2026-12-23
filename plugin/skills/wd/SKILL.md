@@ -1,6 +1,6 @@
 ---
 name: wd
-description: Run Claude Code threads on other hosts through wd (work distributor). Use when work should run in the background on another host, or when a wd report arrives.
+description: Run Claude Code or Codex threads, code reviews and plain commands on other hosts through wd (work distributor). Use when work should run in the background on another host, or when a wd report arrives.
 ---
 
 # wd: submit and move on
@@ -14,6 +14,7 @@ wd queues a thread (repo, ref, prompt), runs it on a host that has room, and pus
 - Do not poll, loop or wait for a result. There is no waiting tool, and `wd_status` is not needed to get a result.
 - A check-in on a long turn is fine: about every 20 min while a turn runs longer than expected, one `wd_queue` call; each running thread shows its latest step. Steer with `wd_send` (`now` if it is wasting time) only when that step contradicts the task; otherwise do nothing. Space check-ins out when they find nothing.
 - Set `tag` to your own label so you can match reports to tasks. Set `requires` only when a host label is really needed.
+- `runner` picks what runs it: `claude` (default), `codex`, `pi`, or `command` (the prompt run with bash, no model: use it for a build or test run; needs `memory`). `verdict: true` (claude, codex) makes a review answer with approve or reject and its findings. Commands and verdicts run once and push nothing.
 - A good prompt pins `ref` to a commit, spells out setup, makes the proof part of the task, and ends with "FINAL message is the report, under N chars: ...". Examples: docs/examples.md in the wd repo.
 
 ## Reports

@@ -1,7 +1,7 @@
 {
   "name": "wd",
-  "version": "0.1.2",
-  "description": "Submit Claude Code threads to wd, a work distributor, and get their reports pushed back.",
+  "version": "0.1.3",
+  "description": "Submit Claude Code and Codex threads and plain commands to wd, a work distributor, and get their reports pushed back.",
   "userConfig": {
     "WD_BIN": {
       "type": "string",

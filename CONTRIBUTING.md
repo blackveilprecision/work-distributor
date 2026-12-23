@@ -11,8 +11,8 @@ smoothed, a host setup that did not work made to work.
   reports on them; planning, PR handling, merging, review and retries belong to the caller and will not be added.
 
 ## Setting up
-You need [Bun](https://bun.sh) 1.3 or newer and `git`. The tests never run a real `claude` and never call GitHub, so
-you need neither a Claude login nor any machines besides your own.
+You need [Bun](https://bun.sh) 1.3 or newer and `git`. The tests never run a real `claude` or `codex` and never call GitHub, so
+you need neither a Claude or Codex login nor any machines besides your own.
 
 ```sh
 bun install

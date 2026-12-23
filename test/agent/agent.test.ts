@@ -38,7 +38,7 @@ describe("a turn", () => {
     const out = join(h.turnDir(t), "out.jsonl");
     expect(h.coord.committed.get(key(t))).toBe(statSync(out).size);
     expect(readFileSync(join(h.turnDir(t), "offset"), "utf8")).toBe(String(statSync(out).size));
-    expect(existsSync(join(h.turnDir(t), "ended"))).toBe(true);
+    await until(() => existsSync(join(h.turnDir(t), "ended")), 5_000, "ended");   // written just after the coordinator has the turn end
     expect(end.memPeakMb).toBeGreaterThanOrEqual(0);
   });
 

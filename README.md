@@ -1,10 +1,10 @@
 # wd: work distributor
 
-`wd` is a queue for Claude Code threads that spreads them across your machines.
+`wd` is a queue for coding-agent jobs that spreads them across your machines. A job, called a thread, is a Claude Code, Codex or pi session, or a plain command with no model.
 
-1. An agent or a person **submits** a thread: a repo, a git ref and a prompt.
-2. wd holds it until a host has room, then runs it there as a headless `claude -p` session in its own git worktree.
-3. When the turn ends, wd pushes the work branch and sends a **report** back to whoever submitted it.
+1. An agent or a person **submits** a thread: a repo, a git ref and a prompt (or a command).
+2. wd holds it until a host has room, then runs it there headless (`claude -p`, `codex exec`, `pi -p` or `bash`) in its own git worktree.
+3. When the turn ends, wd pushes the work branch (commands and `--verdict` reviews push nothing) and sends a **report** back to whoever submitted it.
 
 The submitter never waits or polls. Reports arrive on their own: in a Claude Code session through the bundled plugin, or anywhere else through a webhook or the CLI.
 
@@ -26,7 +26,7 @@ flowchart TB
     a1 & a2 & a3 -- "push work branch" --> origin
 ```
 
-Each agent runs `claude -p` turns in their own git worktrees and pushes the work branch to origin.
+Each agent runs its threads in their own git worktrees and pushes their work branches to origin.
 
 ## How it works
 - **Coordinator (`wd coord`):** one process holding the queue in SQLite.
@@ -34,11 +34,12 @@ Each agent runs `claude -p` turns in their own git worktrees and pushes the work
   - It stores reports until they are acknowledged.
 - **Agent (`wd agent`):** one per host.
   - It keeps a mirror of each repo and creates a worktree per thread.
-  - It runs each turn as `claude -p --output-format stream-json`, contained in a systemd user unit with memory and time limits on Linux, or in its own process tree on macOS.
+  - It runs each turn as a headless process of the thread's runner (`claude -p`, `codex exec`, `pi -p`, or `bash` for a command), contained in a systemd user unit with memory and time limits on Linux, or in its own process tree on macOS.
   - It streams the turn's events to the coordinator, pushes the branch (fast-forward only), and heartbeats its free memory, disk and running turns.
 - **Turns:**
-  - A thread is a Claude session. Its first turn runs the prompt; `send` adds follow-up turns that resume the same session on the same host.
+  - A thread is one Claude, Codex or pi session. Its first turn runs the prompt; `send` adds follow-up turns that resume the same session on the same host.
   - After each turn the thread is `idle` with its worktree kept, until it is released.
+  - A command, a `--verdict` review or a `--once` thread has one turn and takes no follow-ups.
 - **Failures are reported and never retried:**
   - a turn with no output and no CPU for 20 min (`stalled`);
   - a launch error or an out-of-memory kill (`failed`).
@@ -69,7 +70,8 @@ From a source checkout, the installers build each machine's binary from it. An i
 ## Requirements
 - On every host that runs threads:
   - `git`;
-  - a logged-in `claude` CLI that works headless (`claude -p "ok"` must succeed in a clean environment);
+  - the `claude` CLI, which the installer needs. For Claude threads it must be logged in and work headless (`claude -p "ok"` must succeed in a clean environment);
+  - for Codex threads, the `codex` CLI, logged in (`codex login status` must succeed);
   - a GitHub login for pushes: `gh auth login` there (the installer copies its token), or pass `--git-token-file`.
 - For a host or coordinator other than the machine you are on: key-based `ssh <host>` that works without a prompt, and `scp`.
 - Linux hosts need systemd (the installer enables user lingering). WSL2 works as a Linux host for the coordinator or an agent once systemd is on (`[boot]` `systemd=true` in `/etc/wsl.conf`, then `wsl --shutdown`) and the other machines can reach it: run Tailscale inside WSL, or use WSL's mirrored networking. A Windows machine that sleeps takes WSL with it, so it suits the coordinator or an agent only if it stays awake. macOS hosts run wd as a LaunchAgent in the logged-in user's session, which is what gives `claude` access to its keychain login, so someone must be logged in there.
@@ -197,7 +199,7 @@ wd repo rm <owner/name>
 Every command takes `--caller <name>` in place of `WD_CALLER`.
 
 ### Codex, commands and reviews
-`--runner` picks what runs a thread: `claude` (default), `pi`, `codex` (Codex CLI, on its own login) or `command` (the prompt run with bash, no model). A thread only goes to a host that has its runner; `wd hosts` shows the Codex version, or why Codex is not ready. Neither of these needs a recipe in the repo:
+`--runner` picks what runs a thread: `claude` (default), `pi`, `codex` (Codex CLI, on its own login) or `command` (the prompt run with bash, no model). A thread only goes to a host that has its runner; `wd hosts` shows the Codex version, or why Codex is not ready. A host whose Claude login fails still takes Codex and command threads. Neither of these needs a recipe in the repo:
 
 ```sh
 # a Codex review of one commit (its full hash), answered as data

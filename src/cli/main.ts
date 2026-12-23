@@ -487,7 +487,7 @@ const initLocal = defineCommand({
 export const main = defineCommand({
   meta: {
     name: "wd", version: VERSION,
-    description: "Queue Claude Code threads, run them on your hosts, and get reports back. The coordinator's address and token come from WD_URL and WD_TOKEN, or ~/.config/wd/client.json (WD_CLIENT_CONFIG names another file).",
+    description: "Queue Claude Code, Codex and pi threads and plain commands, run them on your hosts, and get reports back. The coordinator's address and token come from WD_URL and WD_TOKEN, or ~/.config/wd/client.json (WD_CLIENT_CONFIG names another file).",
   },
   subCommands: {
     submit, ls, status, send, revive, priority, billing, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, freeze, pause, usage: usageCmd, hosts, repo,

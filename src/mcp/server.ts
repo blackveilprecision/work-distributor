@@ -11,7 +11,7 @@ import { VERSION } from "../shared/version.ts";
 export function createServer(cfg: Cfg): { server: Server; refresh: () => Promise<void> } {
   const server = new Server({ name: "wd", version: VERSION }, {
     capabilities: { tools: { listChanged: true }, experimental: { "claude/channel": {} } },
-    instructions: "wd runs Claude Code threads on other hosts. Submit with wd_submit and carry on; never poll for results. " +
+    instructions: "wd runs threads on other hosts: Claude Code, Codex or pi sessions, and plain commands. Submit with wd_submit and carry on; never poll for results. " +
       "A queued thread is normal and starts when a host has room: submit each unit as soon as it is unblocked, never hold work back for room, and don't report host load or queue position. " +
       "On a turn running longer than expected, a check-in about every 20 min (one wd_queue call: each running thread's latest step) is fine; steer with wd_send only when it contradicts the task. " +
       "When a thread ends its report arrives as a <channel source=\"wd\"> event (meta: report, thread, state, kind, tag). " +

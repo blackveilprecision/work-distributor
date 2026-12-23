@@ -5,7 +5,7 @@
     {
       "name": "wd",
       "source": "./plugin",
-      "description": "Submit Claude Code threads to wd and get their reports pushed back (MCP tools, channel, hooks, skill)."
+      "description": "Submit Claude Code and Codex threads and plain commands to wd and get their reports pushed back (MCP tools, channel, hooks, skill)."
     }
   ]
 }
