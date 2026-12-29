@@ -93,7 +93,7 @@ interface Facts { uname: string; home: string; loginPath: string; claude?: strin
 const PROBE_PRELUDE = `S="$SHELL"; case "\${S##*/}" in bash|zsh) ;; *) S=bash;; esac
 FIX='for d in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do [ -d "$d" ] && case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d";; esac; done;'
 lp() { "$S" -lc "$FIX $1" </dev/null; }
-li() { r=$("$S" -lic "$FIX $1" </dev/null 2>/dev/null | tail -1); [ -n "$r" ] && echo "$r"; }
+li() { r=$("$S" -lic "$FIX $1 || echo" </dev/null 2>/dev/null | tail -1); [ -n "$r" ] && echo "$r"; }
 `;
 // Workers get the target's login PATH (cargo, bun, ...); the services bind to its tailnet address. claude and pi may be on PATH only in an
 // interactive shell (~/.bashrc adds linuxbrew), so that is tried too; tail keeps its answer and drops what rc files print.
