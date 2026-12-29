@@ -268,9 +268,12 @@ test("probe prints one line per answer when claude and pi are missing, so the ta
   await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call: async (_c, _m, p) => (p === "/hosts" ? [] : { token: "t" }), waitSec: 0, accountsDir, log: () => {} });
   const probe = f.log.find((l) => l.stdin?.includes("uname -sm"))!;
   const home = mkdtempSync(join(tmpdir(), "wd-probe-"));
+  const shell = join(home, "bash");
+  writeFileSync(shell, '#!/bin/sh\necho welcome\nexec /bin/bash "$@"\n', { mode: 0o755 });
   const script = probe.stdin!.replaceAll("command -v claude", "command -v wd-no-claude").replaceAll("command -v pi", "command -v wd-no-pi");
-  const r = Bun.spawnSync(["bash", "-s"], { stdin: Buffer.from(script), env: { HOME: home, SHELL: "/bin/bash", PATH: "/usr/bin:/bin" } });
+  const r = Bun.spawnSync(["bash", "-s"], { stdin: Buffer.from(script), env: { HOME: home, SHELL: shell, PATH: "/usr/bin:/bin" } });
   const lines = r.stdout.toString().split("\n");
+  expect(lines[2]).toContain("/usr/bin");
   expect(lines.slice(3, 5)).toEqual(["", ""]);   // claude and pi each still take their line
 });
 
