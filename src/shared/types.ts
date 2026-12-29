@@ -52,7 +52,10 @@ export interface SubmitResponse { id: string; position: number; listening?: bool
 // waits for the next turn. queued counts the thread's messages that no turn has answered yet.
 export interface SendResponse { queued: number; state: "delivered" | "queued" }
 
+export const COMMAND_LIMIT_SEC = 7 * 86400; // systemd backstop for extendible turns
+export interface CommandRuntime { startedAt: number; maxSec: number }
 export interface ThreadView {
+  runtime?: CommandRuntime & { requestedSec: number; pending: boolean };
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;
   state: ThreadState; host: string | null; epoch: number; turns: number;
   head: string | null; costUsd: number; lastMessage: string | null; reason: string | null;
@@ -227,7 +230,7 @@ export interface Probe {
 // thread-epoch-turn: names a turn's directory and unit on its host, and the turn in Heartbeat.turns.
 export const turnKey = (s: { thread: string; epoch: number; turn: number }) => `${s.thread}-${s.epoch}-${s.turn}`;
 // memMb: used now; memPeakMb: the most so far.
-export interface UnitStatus { thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; memMb?: number; paused?: boolean; pushed?: string; cpuQuota?: number }
+export interface UnitStatus { extendable?: CommandRuntime; thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; memMb?: number; paused?: boolean; pushed?: string; cpuQuota?: number }
 
 // labels and maxThreads come from the agent's own config (agent.json); the coordinator falls back to coord.json if absent.
 // accounts: names of the Claude subscription tokens in the agent's accountsDir (<name>.token, from `claude setup-token`).
@@ -244,7 +247,7 @@ export interface Heartbeat { host: string; agentVersion: string; probe: Probe; u
 // version: the release this host was told to run (wd host update), until it reports it. Before 0.4.88 every reply named the coordinator's.
 // `update`: the release the host was told to change to. `version` says the same to agents before 0.4.88, which follow it to
 // any coordinator's own release; newer ones ignore it, so an older coordinator does not take them along.
-export interface HeartbeatReply { stop: StopTurn[]; update?: string; version?: string; pause?: StopTurn[]; resume?: StopTurn[]; quota?: (StopTurn & { cores: number })[]; diskFloorBytes?: number; frozen?: boolean }
+export interface HeartbeatReply { extend?: (StopTurn & { turn: number; maxSec: number })[]; stop: StopTurn[]; update?: string; version?: string; pause?: StopTurn[]; resume?: StopTurn[]; quota?: (StopTurn & { cores: number })[]; diskFloorBytes?: number; frozen?: boolean }
 
 export interface EventsBatch {
   host: string; thread: string; epoch: number; turn: number;
@@ -255,6 +258,7 @@ export interface EventsBatch {
 export interface EventsAck { committed: number }  // agent resends from here; stale epoch => 409
 
 export interface TurnEnd {
+  runtime?: CommandRuntime;
   host: string; thread: string; epoch: number; turn: number;
   exitCode: number | null;
   kind: "exited" | "oom" | "timeout" | "killed" | "launch-failed" | "lost";

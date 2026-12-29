@@ -84,7 +84,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
     }
     if (method === "POST" && path === "/threads") return json({ ...s.submit(body as SubmitRequest), listening: reports.listening(body.caller) }, 201);
     if (method === "GET" && path === "/threads") return json(s.views(caller));
-    if ((m = path.match(/^\/threads\/([\w-]+)(?:\/(send|cancel|release|steps|priority|billing|revive))?$/))) {
+    if ((m = path.match(/^\/threads\/([\w-]+)(?:\/(send|cancel|release|steps|extend|priority|billing|revive))?$/))) {
       const [, id, act] = m;
       if (method === "GET" && act === "steps") {
         const num = (k: string) => (url.searchParams.has(k) ? Number(url.searchParams.get(k)) : undefined);
@@ -93,13 +93,17 @@ export function makeHandler(s: Scheduler, reports: Reports) {
         return json(r);
       }
       if (method === "GET" && !act) {
-        const t = s.get(id), v = { ...threadView(t), endings: endings(s.db, id), verdict: verdictOf(s.db, id), load: loadOf(s.db.turn(id, t.turns)), ...pausesOf(s.db, id, t.turns) };
+        const t = s.get(id), v = { ...threadView(t), runtime: s.runtime(t), endings: endings(s.db, id), verdict: verdictOf(s.db, id), load: loadOf(s.db.turn(id, t.turns)), ...pausesOf(s.db, id, t.turns) };
         // last_message and reports are cut at 16000 chars; the turn keeps the whole text.
         if (url.searchParams.get("full")) {
           v.messages = s.db.all<{ n: number; result: string }>("SELECT n, result FROM turns WHERE thread=? AND result IS NOT NULL ORDER BY n", id).map((u) => ({ turn: u.n, text: u.result }));
           v.lastMessage = v.messages.at(-1)?.text ?? v.lastMessage;
         }
         return json(v);
+      }
+      if (method === "POST" && act === "extend") {
+        const runtime = s.extend(id, body?.maxTime);
+        return json(runtime, runtime.pending ? 202 : 200);
       }
       if (method === "POST" && act === "send") return json(await s.send(id, body?.text, body?.now === true), 202);
       if (method === "POST" && act === "cancel") return json(threadView(await s.cancel(id)));

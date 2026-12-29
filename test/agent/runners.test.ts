@@ -195,3 +195,21 @@ test("codex's answer is its final message, never a comment on the way or an earl
   expect(out(say("draft"), say("on it", "commentary"), done)).toBeNull();
   expect(out(say("old", "final_answer"), { type: "turn.started" }, say("on it", "commentary"), done)).toBeNull();
 });
+
+test.skipIf(process.platform !== "linux")("the unit enforces the new total while its agent is down", async () => {
+  const a = await agent({ heartbeatSec: 0.2 });
+  const t = a.turn({ runner: "command", prompt: "sleep 20", noPush: true, runtimeMaxSec: 3 });
+  const dir = a.turnDir(t), e = { thread: t.thread, epoch: t.epoch, turn: t.turn, maxSec: 5 };
+  a.coord.extendReply = [{ ...e, epoch: e.epoch + 1 }, { ...e, turn: e.turn + 1 }, { ...e, maxSec: 1 }];
+  await a.call("/start", t);
+  await until(() => existsSync(join(dir, "runtime")));
+  await Bun.sleep(650);
+  expect(existsSync(join(dir, "extend"))).toBe(false);
+  a.coord.extendReply = [e];
+  await until(() => Number(readFileSync(join(dir, "runtime"), "utf8")) === 5, 3000, "watchdog took extension");
+  await a.agent.close();
+  await until(() => existsSync(join(dir, "reason")), 6500, "unit deadline");
+  expect(readFileSync(join(dir, "reason"), "utf8").trim()).toBe("timeout");
+  await a.restartAgent();
+  expect(await until(() => a.coord.ends(t.thread)[0])).toMatchObject({ kind: "timeout", runtime: { maxSec: 5 } });
+});

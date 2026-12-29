@@ -4,13 +4,14 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { userInfo } from "node:os";
-import { RUNNERS, type StartTurn, type TurnEnd, turnKey } from "../shared/types";
+import { COMMAND_LIMIT_SEC, RUNNERS, type StartTurn, type TurnEnd, turnKey } from "../shared/types";
 import { VERDICT_NOTE, VERDICT_SCHEMA } from "../shared/verdict";
 import { type AgentConfig, codexBin, envFromFile, run, type Ran, sleep } from "./config";
 import { recipeOf } from "./workspace";
 
 export interface TurnMeta {
   s: StartTurn; key: string; dir: string; wt: string; mode: "systemd" | "pgroup";
+  watchdog?: boolean;
   pid: number | null; unit: string | null; startedAt: number;
 }
 // unknown: systemctl or ps gave no answer, so running: false proves nothing and the other numbers are not measured.
@@ -123,17 +124,66 @@ export function accountNames(cfg: AgentConfig, ext = ".token"): string[] {
 // waits for more input; the agent ends the run by killing that tail (closeInput). A named pipe would not do: claude did
 // not exit when its writer closed. pi and codex read the prompt file.
 // merged: a command job, with nothing on stdin and one file for stdout and stderr.
-export function runScript(dir: string, claude: string, args: string[], stream = false, merged = false): string {
+export function runScript(dir: string, claude: string, args: string[], stream = false, merged = false, watch?: TurnMeta): string {
   const cmd = `env -i /bin/sh -c '. "$0"; exec "$@"' "$JOB/env.sh" ${[claude, ...args].map(quote).join(" ")}`;
-  return [
+
+  const header = [
     `JOB=${quote(dir)}`,
     `mkdir "$JOB/lock" 2>/dev/null || exit 0`,
     `echo $$ > "$JOB/pid"`,
+  ];
+  if (watch) return [...header, watchedCommand(watch, cmd)].join("\n");
+  return [...header,
     // The tail never notices that claude has gone, and bash waits for the whole pipeline, so the claude side kills it.
     stream ? `/bin/sh -c 'echo $$ > "$1/tail.pid"; exec tail -n +1 -f "$1/in.jsonl"' sh "$JOB" | { ${cmd} > "$JOB/out.jsonl" 2> "$JOB/err.log"; echo $? > "$JOB/exit.tmp"; until [ -s "$JOB/tail.pid" ]; do sleep 1; done; kill "$(cat "$JOB/tail.pid")" 2>/dev/null; }`
       : `${cmd} ${merged ? `< /dev/null > "$JOB/out.jsonl" 2>&1` : `< "$JOB/prompt.txt" > "$JOB/out.jsonl" 2> "$JOB/err.log"`}; echo $? > "$JOB/exit.tmp"`,
     `mv "$JOB/exit.tmp" "$JOB/exit"`,
   ].join("\n") + "\n";
+}
+
+// RuntimeMaxSec cannot be changed on a live service. The unit's main shell waits for its
+// child over a pipe. Exiting on timeout makes systemd stop the whole cgroup, even with the
+// agent down. /proc/uptime counts centiseconds here, independent of wall clock adjustments.
+function watchedCommand(meta: TurnMeta, cmd: string) {
+  const start = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
+  if (!Number.isFinite(start)) throw new Error("cannot read uptime");
+  return `start=${Math.round(start * 100)}
+limit=${meta.s.runtimeMaxSec}
+publish() {
+  echo "$limit" > "$JOB/runtime.tmp" && mv "$JOB/runtime.tmp" "$JOB/runtime" || exit 1
+}
+publish
+while true; do
+  read -r up rest < /proc/uptime || exit 1
+  left=$((start + limit * 100 - 10#\${up/./}))
+  if (( left <= 0 )); then
+    echo timeout > "$JOB/reason"
+    exit 0
+  fi
+  if [[ -s "$JOB/extend" ]] && read -r next < "$JOB/extend" &&
+     [[ $next =~ ^[1-9][0-9]{0,5}$ ]] && (( next > limit && next <= ${COMMAND_LIMIT_SEC} )); then
+    limit=$next
+    publish
+  fi
+  printf -v delay '0.%02d' "$((left < 25 ? left : 25))"
+  if read -r -t "$delay" code; then
+    echo "$code" > "$JOB/exit.tmp" && mv "$JOB/exit.tmp" "$JOB/exit"
+    exit
+  elif (( $? <= 128 )); then
+    exit 1
+  fi
+done < <(
+  ${cmd} < /dev/null > "$JOB/out.jsonl" 2>&1
+  echo $?
+)
+`;
+}
+
+export function commandRuntime(meta: TurnMeta) {
+  if (!meta.watchdog || meta.mode !== "systemd" || meta.s.runner !== "command") return;
+  const maxSec = Number(read(join(meta.dir, "runtime")));
+  if (Number.isSafeInteger(maxSec) && maxSec >= meta.s.runtimeMaxSec && maxSec <= COMMAND_LIMIT_SEC)
+    return { startedAt: meta.startedAt, maxSec };
 }
 
 // tokenFile: the account token is read when the turn starts, so it is never written into a file of the turn.
@@ -180,18 +230,21 @@ export async function launch(cfg: AgentConfig, s: StartTurn, wt: string): Promis
   const deadPush = s.noPush || (await recipeOf(cfg, s, wt).then(Boolean, () => true));   // one that cannot be read may forbid
   writeFileSync(join(dir, "prompt.txt"), runner === "codex" ? codexPrompt(s) : s.prompt);
   if (stream) writeFileSync(join(dir, "in.jsonl"), userLine(crypto.randomUUID(), s.prompt));
-  let env = turnEnv(s, wt, { path: cfg.path, extra, deadPush });
+  if (runner === "command") meta.startedAt = Date.now();
+  let env = turnEnv(s, wt, { path: cfg.path, extra, deadPush, now: runner === "command" ? meta.startedAt : undefined });
   // A command is no agent: it gets none of its settings, and nothing from the envFile, which holds keys: what it prints is reported.
   if (runner === "command") env = Object.fromEntries(Object.entries(env).filter(([k]) => !/^ANTHROPIC_|^CLAUDE_|^BASH_(DEFAULT|MAX)_TIMEOUT/.test(k)));
   writeFileSync(join(dir, "env.sh"), envScript(env, token), { mode: 0o600 });
-  writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, stream, runner === "command"));
+  if (mode === "systemd" && runner === "command" && Number.isSafeInteger(s.runtimeMaxSec) && s.runtimeMaxSec > 0 && s.runtimeMaxSec < COMMAND_LIMIT_SEC)
+    meta.watchdog = true;
+  writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, stream, runner === "command", meta.watchdog ? meta : undefined));
   const save = () => { writeFileSync(join(dir, "meta.tmp"), JSON.stringify(meta)); renameSync(join(dir, "meta.tmp"), join(dir, "meta.json")); };   // never half written
   // Written before the turn's processes start: an agent that dies in between finds the turn again (launch-failed, if it never
   // came up) instead of leaving processes nobody watches. A failure removes the directory (start()).
   if (mode === "systemd") {
     if (/[$%]/.test(dir + wt)) throw new Error(`a path with "$" or "%" cannot go on a systemd-run line: ${dir} ${wt}`);
     save();
-    const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: s.runtimeMaxSec, cpuQuota: s.cpuQuota, cpuWeight: s.cpuWeight })]);
+    const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: meta.watchdog ? COMMAND_LIMIT_SEC : s.runtimeMaxSec, cpuQuota: s.cpuQuota, cpuWeight: s.cpuWeight })]);
     if (!r.ok) {
       // It may have started the unit all the same (a timeout), so the turn counts as not started only when run.sh never
       // began (its first act is the lock) and cannot any more: the request never reached systemd, or the unit is stopped or

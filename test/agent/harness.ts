@@ -3,7 +3,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { StartTurn, StopTurn, TurnEnd } from "../../src/shared/types";
+import type { HeartbeatReply, StartTurn, StopTurn, TurnEnd } from "../../src/shared/types";
 import type { AgentConfig } from "../../src/agent/config";
 import { startAgent } from "../../src/agent/server";
 
@@ -23,6 +23,7 @@ export class FakeCoord {
   lines = new Map<string, string[]>();
   stale = new Set<string>();           // thread ids answered with 409
   stopReply: StopTurn[] = [];
+  extendReply: HeartbeatReply["extend"];
   failEvents = 0;                      // answer the next n events posts with 500
   failTurnEnd = false;
   live: string[] | null = null;        // answer to GET /agent/threads; null means the request fails
@@ -38,7 +39,7 @@ export class FakeCoord {
         this.reqs.push({ path, body });
         if (body?.thread && this.stale.has(body.thread)) return Response.json({ error: "stale epoch" }, { status: 409 });
         if (path === "/agent/threads") return this.live ? Response.json({ threads: this.live }) : Response.json({ error: "down" }, { status: 503 });
-        if (path === "/agent/heartbeat") return Response.json({ stop: this.stopReply });
+        if (path === "/agent/heartbeat") return Response.json({ stop: this.stopReply, extend: this.extendReply });
         if (path === "/agent/turn-end" && this.failTurnEnd) return Response.json({ error: "boom" }, { status: 503 });
         if (path === "/agent/events") {
           if (this.failEvents > 0) { this.failEvents--; return Response.json({ error: "boom" }, { status: 500 }); }

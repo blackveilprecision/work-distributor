@@ -16,6 +16,7 @@ export interface ThreadRow {
   created: number; updated: number; idle_at: number | null; final_at: number | null;
 }
 export interface TurnRow {
+  command_start: number | null; confirmed_sec: number | null; requested_sec: number | null;
   thread: string; n: number; epoch: number; host: string; started: number; ended: number | null; kind: string | null;
   cost: number; mem_peak: number; result: string | null; est_mb: number; mem_max: number;
   last_activity: number; cpu_ms: number; committed: number;
@@ -92,6 +93,8 @@ export class Db {
       try { this.raw.exec(`ALTER TABLE ${c}`); } catch {}   // a database from before 0.4.88
     for (const c of ["threads ADD COLUMN verdict INTEGER", "threads ADD COLUMN mem_mb INTEGER", "threads ADD COLUMN max_sec INTEGER", "turns ADD COLUMN verdict TEXT"])
       try { this.raw.exec(`ALTER TABLE ${c}`); } catch {}   // a database from before 0.4.90
+    for (const c of ["command_start", "confirmed_sec", "requested_sec"])
+      try { this.raw.exec(`ALTER TABLE turns ADD COLUMN ${c} INTEGER`); } catch {}
     // Before 0.4.65 every thread stored its TTL, 24 by default; NULL now means the default, which is 6 hours. SQLite cannot change a column's
     // default, and a stored 24 cannot be told from an explicit one, so those rows (explicit ones too) take the new default once.
     if ((this.raw.query("PRAGMA user_version").get() as { user_version: number }).user_version === 0) {

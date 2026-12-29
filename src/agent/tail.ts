@@ -4,7 +4,7 @@ import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, sta
 import { join } from "node:path";
 import { type EventsAck, type EventsBatch, MESSAGE_MAX, type StartTurn, STALL_CPU, type TurnEnd } from "../shared/types";
 import { type AgentConfig, envFromFile, lastChars, post, sleep } from "./config";
-import { closeInput, endOf, status, stopTurn, surelyEnded, sweep, type TurnMeta } from "./launch";
+import { commandRuntime, closeInput, endOf, status, stopTurn, surelyEnded, sweep, type TurnMeta } from "./launch";
 import { noteTurnResult } from "./probe";
 import { baseOf, pushWork, uncommitted, type Pushed } from "./workspace";
 import { parseCodex, parseResult } from "../shared/result";
@@ -252,7 +252,7 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     // A turn has ended with its runner, in time then. What it left in the background keeps a process group (macOS) up;
     // systemd ends that itself, and its reason (out of memory) must stand.
     if (up && existsSync(join(dir, "exit"))) { if (meta.mode === "pgroup") await stopTurn(meta, "finished"); }
-    else if (up && Date.now() - meta.startedAt > s.runtimeMaxSec * 1000) await stopTurn(meta, "timeout");
+    else if (up && Date.now() - meta.startedAt > (commandRuntime(meta)?.maxSec ?? s.runtimeMaxSec) * 1000) await stopTurn(meta, "timeout");
     // A stream-json run waits for input after each result. Its input is closed once a result is 2 tail periods old, no
     // background task is open and every message written to it was listed in a result (when results list them at all: a
     // CLI that never does is closed without). One that does not exit 30 s later, or a session that stays up 5 min after
@@ -314,7 +314,7 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
       // A verdict is about the commit the job was given, wherever the reviewer has moved HEAD since; and only an exit code of
       // the runner's own counts against it, not that of a stop after its answer.
       const stopped = s.verdict && existsSync(join(dir, "reason")) && readFileSync(join(dir, "reason"), "utf8") === "finished";
-      const te: TurnEnd = { host: cfg.name, thread: s.thread, epoch: s.epoch, turn: s.turn, exitCode: stopped ? null : end.exitCode, kind, stderrTail: lastChars(err) || (kind === "launch-failed" ? "the turn never started" : ""), result, head: s.verdict ? baseOf(meta.wt) || null : w.head, pushed: w.pushed, pushError: w.pushError, skippedNote: await uncommitted(cfg, meta.wt), memPeakMb: Math.round(a.memPeakMb), runner: s.runner ?? "claude", usageLimit };
+      const te: TurnEnd = { runtime: commandRuntime(meta), host: cfg.name, thread: s.thread, epoch: s.epoch, turn: s.turn, exitCode: stopped ? null : end.exitCode, kind, stderrTail: lastChars(err) || (kind === "launch-failed" ? "the turn never started" : ""), result, head: s.verdict ? baseOf(meta.wt) || null : w.head, pushed: w.pushed, pushError: w.pushError, skippedNote: await uncommitted(cfg, meta.wt), memPeakMb: Math.round(a.memPeakMb), runner: s.runner ?? "claude", usageLimit };
       writeFileSync(sentFile, JSON.stringify(te));   // a restart resends this instead of pushing again
     }
     if (!(await deliverTurnEnd(ctx, JSON.parse(readFileSync(sentFile, "utf8")), Infinity, a))) return;

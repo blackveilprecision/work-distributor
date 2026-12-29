@@ -1,9 +1,9 @@
 // The agent's HTTP side (start, stop, release, doctor, probe), the heartbeat loop and the restart recovery.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { RUNNERS, type Deliver, type DoctorRequest, type DoctorResult, type Heartbeat, type HeartbeatReply, type Release, type StartTurn, type StopTurn, type TurnEnd, turnKey, type UnitStatus } from "../shared/types";
+import { COMMAND_LIMIT_SEC, RUNNERS, type Deliver, type DoctorRequest, type DoctorResult, type Heartbeat, type HeartbeatReply, type Release, type StartTurn, type StopTurn, type TurnEnd, turnKey, type UnitStatus } from "../shared/types";
 import { type AgentConfig, lastChars, loginPath, post, run } from "./config";
-import { accountNames, launch, readMeta, turnDir, userLine, quotaArgs, weightArgs } from "./launch";
+import { commandRuntime, accountNames, launch, readMeta, turnDir, userLine, quotaArgs, weightArgs } from "./launch";
 import { probe } from "./probe";
 import { SWEEP_EVERY_MS, sweepOrphans, trimCaches, trimming } from "./sweep";
 import { type Active, type Ctx, deliverTurnEnd, type Preparing, stopStale, tailTurn } from "./tail";
@@ -122,6 +122,12 @@ function unendedTurns(cfg: AgentConfig): string[] {
 // must not look gone while its processes may run.
 const heldTurns = (ctx: Ctx) => [...new Set([...ctx.preparing.keys(), ...unendedTurns(ctx.cfg)])];
 
+function liveRuntime(a: Active) {
+  const dir = a.meta.dir;
+  if (!a.meta.watchdog || a.stale || !a.running || a.blind || existsSync(join(dir, "exit")) || existsSync(join(dir, "reason"))) return;
+  return commandRuntime(a.meta);
+}
+
 async function beat(ctx: Ctx) {
   const { cfg } = ctx;
   const p = await probe(cfg).catch((e) => ({
@@ -130,13 +136,24 @@ async function beat(ctx: Ctx) {
   } as const));
   const blind = [...ctx.active.values()].filter((a) => a.blind).length;
   const problems = blind ? [...p.problems, `${blind} running turn(s) cannot be checked: ${process.platform === "linux" ? "systemctl --user show" : "ps"} gives no answer`] : p.problems;
-  const units: UnitStatus[] = [...ctx.active.values()].map((a) => ({ thread: a.meta.s.thread, epoch: a.meta.s.epoch, turn: a.meta.s.turn, running: a.running, cpuMs: Math.round(a.cpuMs), memMb: Math.round(a.memMb), memPeakMb: Math.round(a.memPeakMb), paused: !!a.paused, pushed: a.pushed, cpuQuota: a.cpuQuota }));
+  const units: UnitStatus[] = [...ctx.active.values()].map((a) => ({ thread: a.meta.s.thread, epoch: a.meta.s.epoch, turn: a.meta.s.turn, running: a.running, extendable: liveRuntime(a), cpuMs: Math.round(a.cpuMs), memMb: Math.round(a.memMb), memPeakMb: Math.round(a.memPeakMb), paused: !!a.paused, pushed: a.pushed, cpuQuota: a.cpuQuota }));
   const hb: Heartbeat = { host: cfg.name, agentVersion: VERSION, probe: { ...p, problems } as Heartbeat["probe"], units, turns: heldTurns(ctx), labels: cfg.labels, maxThreads: cfg.maxThreads, accounts: accountNames(cfg), disabledAccounts: accountNames(cfg, ".token.disabled") };
   const r = await post(cfg, "/agent/heartbeat", hb);
   // The coordinator names turns whose epoch is stale or whose thread was cancelled; they die here.
   if (r.status !== 200) return;
   const reply = r.body as HeartbeatReply | null;
   for (const st of reply?.stop ?? []) stop(ctx, st).catch((e) => console.error("wd agent:", (e as Error).message));   // the next heartbeat's reply names it again
+  for (const e of reply?.extend ?? []) {
+    const a = ctx.active.get(turnKey(e)), r = a && liveRuntime(a);
+    if (ctx.closed || !a || !r || a.meta.s.thread !== e.thread || a.meta.s.epoch !== e.epoch || a.meta.s.turn !== e.turn ||
+        !Number.isSafeInteger(e.maxSec) || e.maxSec <= r.maxSec || e.maxSec > COMMAND_LIMIT_SEC ||
+        Date.now() >= r.startedAt + r.maxSec * 1000) continue;
+    const path = join(a.meta.dir, "extend");
+    try {
+      writeFileSync(path + ".tmp", e.maxSec + "\n");
+      renameSync(path + ".tmp", path);
+    } catch (err) { console.error("wd agent: extension pending", a.meta.key, err); }
+  }
   // CPU weight (pause, resume) and quota of an overloaded host's turns (Linux units only): the coordinator resends until a
   // heartbeat reports the new state.
   const set = <T extends StopTurn>(list: T[] | undefined, args: (a: Active, st: T) => string[]) => {

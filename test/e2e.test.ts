@@ -238,3 +238,23 @@ test("the CLI lists hosts and threads", async () => {
   expect(l.out).toContain(commitId);
   expect((await cli({ WD_TOKEN: "wrong" }, "hosts")).code).toBe(1);
 });
+
+test.skipIf(process.platform !== "linux")("extend survives agent recovery and runs the command once past its first deadline", async () => {
+  const marker = join(root, "runs");
+  const { id } = await submit(`echo run >> '${marker}'; sleep 10; echo finished`, { runner: "command", memory: "256M", maxTime: "8s" });
+  await until(async () => (await view(id)).runtime?.maxSec === 8, 30_000, "live watchdog");
+  const denied = await fetch(`${coordUrl}/threads/${id}/extend`, { method: "POST", headers: { authorization: `Bearer ${HOST_TOKEN}` }, body: JSON.stringify({ maxTime: "30s" }) });
+  expect(denied.status).toBe(401);
+  const result = await cli({}, "extend", id, "--max-time", "20s");
+  expect(result.code).toBe(0);
+  expect(JSON.parse(result.out)).toMatchObject({ maxSec: 8, requestedSec: 20, pending: true });
+  await until(async () => (await view(id)).runtime?.maxSec === 20, 10_000, "watchdog ack");
+  expect(await api("POST", `/threads/${id}/extend`, { maxTime: "20s" })).toMatchObject({ pending: false, maxSec: 20 });
+  agent.kill("SIGTERM");
+  await agent.exited;
+  agent = startAgent();
+  await until(async () => (await reportsOf(id)).length, 30_000, "command report");
+  expect(await reportsOf(id)).toMatchObject([{ state: "done", exitCode: 0, message: "finished\n" }]);
+  expect(readFileSync(marker, "utf8")).toBe("run\n");
+  expect(await view(id)).toMatchObject({ runtime: { maxSec: 20, pending: false } });
+}, 60_000);

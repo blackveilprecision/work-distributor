@@ -190,6 +190,9 @@ const billing = apiCmd("billing", "Change who pays for a thread's turns from its
 
 const revive = apiCmd("revive", "Make a failed, stalled or lost thread whose worktree was not released idle again, with its session and branch. A send does this by itself. Prints the thread.",
   thread, (a) => ["POST", `/threads/${a.id}/revive`]);
+const extend = apiCmd("extend", "Request a longer total runtime for a running Linux command. Check status for confirmation.",
+  { ...thread, "max-time": { type: "string", required: true, valueHint: "TOTAL", description: "Total since launch, e.g. 3h, 90m or 120s" } },
+  (a) => ["POST", `/threads/${a.id}/extend`, { maxTime: a["max-time"] }]);
 const priority = apiCmd("priority", "Give a thread priority: placed before threads without it, and paused last on an overloaded host. Keeps its queued follow-ups. Prints the thread.",
   { ...thread, off: { type: "boolean", description: "Take the priority away instead" } }, (a) => ["POST", `/threads/${a.id}/priority`, { priority: !a.off }]);
 
@@ -490,7 +493,7 @@ export const main = defineCommand({
     description: "Queue Claude Code, Codex and pi threads and plain commands, run them on your hosts, and get reports back. The coordinator's address and token come from WD_URL and WD_TOKEN, or ~/.config/wd/client.json (WD_CLIENT_CONFIG names another file).",
   },
   subCommands: {
-    submit, ls, status, send, revive, priority, billing, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, freeze, pause, usage: usageCmd, hosts, repo,
+    submit, ls, status, extend, send, revive, priority, billing, cancel, release, tail: tailCmd, reports, ack: ackCmd, queue, hold, freeze, pause, usage: usageCmd, hosts, repo,
     coord, host, agent, mcp, "init-local": initLocal,
   },
 });

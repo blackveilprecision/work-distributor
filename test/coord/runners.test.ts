@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { Scheduler } from "../../src/coord/scheduler";
 import type { TurnEnd } from "../../src/shared/types";
 import { checkVerdict } from "../../src/shared/verdict";
 import { endings, verdictOf } from "../../src/coord/db";
@@ -272,4 +273,67 @@ test("a claude usage-limit hold keeps no command waiting", async () => {
   const c = command(), agent = job();
   await ready(h, ["a"], NEW);
   expect([thread(c).state, body(c).account, thread(agent).state]).toEqual(["running", undefined, "queued"]);
+});
+
+test("a live extension waits for its watchdog and survives coordinator replacement", async () => {
+  const id = command({ maxTime: "1h" }), startedAt = h.clock.t;
+  const extend = (total: string) => h.sched.extend(id, total);
+  expect(() => extend("2h")).toThrow("running command");
+  await ready(h, ["a"], NEW);
+  const unit = { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1 };
+  const beat = (maxSec = 3600, changes = {}) => h.sched.onHeartbeat(hb("a", { ...NEW, turns: [`${id}-1-1`], units: [{ ...unit, extendable: { maxSec, startedAt }, ...changes }] }));
+  h.sched.onHeartbeat(hb("a", { ...NEW, units: [unit] }));
+  expect(() => extend("2h")).toThrow("watchdog");
+  h.sched.onHeartbeat(hb("a", { ...NEW, os: "darwin", units: [{ ...unit, extendable: { startedAt, maxSec: 3600 } }] }));
+  expect(() => extend("2h")).toThrow("Linux");
+  beat();
+  for (const invalid of ["0s", "2", "169h", "-1h", "9".repeat(500) + "m"]) expect(() => extend(invalid)).toThrow("maxTime");
+  expect(() => extend("10m")).toThrow("shorten");
+  h.db.setMeta("schedule:a", JSON.stringify({ off: "05:00-06:00", tz: "UTC", marginMin: 60 }));
+  expect(() => extend("190m")).toThrow("off");
+  h.advance(10 * MIN);
+  beat();
+  const pending = extend("185m");
+  expect(pending).toEqual({ startedAt, maxSec: 3600, requestedSec: 11100, pending: true });
+  expect(extend("185m")).toEqual(pending);
+  expect(() => extend("2h")).toThrow("shorten");
+  h.sched = new Scheduler(h.db, h.cfg, h.agent, h.reports, () => h.clock.t);
+  expect(beat().extend).toEqual([{ thread: id, epoch: 1, turn: 1, maxSec: 11100 }]);
+  for (const change of [{ epoch: 2 }, { turn: 2 }, { running: false }]) expect(beat(11100, change).extend).toBeUndefined();
+  beat(12000);
+  expect(h.sched.runtime(thread(id))).toEqual(pending);
+  expect(beat(11100).extend).toBeUndefined();
+  expect(extend("185m")).toEqual({ ...pending, maxSec: 11100, pending: false });
+  expect(h.agent.started).toHaveLength(1);
+  end(id);
+  expect(() => extend("4h")).toThrow("running command");
+});
+
+test("cancellation fences a pending command extension", async () => {
+  const id = command({ maxTime: "30s" }), startedAt = h.clock.t;
+  await ready(h, ["a"], NEW);
+  const beat = (maxSec: number) => h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt, maxSec } }] }));
+  beat(30);
+  h.sched.extend(id, "1m");
+  await h.sched.cancel(id);
+  expect(beat(60).stop).toContainEqual({ thread: id, epoch: 1 });
+  expect(h.sched.runtime(thread(id))).toMatchObject({ maxSec: 30, pending: false });
+  expect(() => h.sched.extend(id, "2m")).toThrow("running command");
+});
+
+test("only the matching command end can confirm an extension between heartbeats", async () => {
+  const id = command({ maxTime: "30s" }), other = job(), startedAt = h.clock.t;
+  await ready(h, ["a"], NEW);
+  expect(() => h.sched.extend(other, "6h")).toThrow("running command");
+  const live = { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt, maxSec: 30 } };
+  h.sched.onHeartbeat(hb("a", { ...NEW, units: [live] }));
+  const pending = h.sched.extend(id, "1m");
+  expect(() => h.sched.extend(id, "2m")).toThrow("pending");
+  const runtime = { startedAt, maxSec: 60 };
+  expect(h.sched.onTurnEnd(turnEnd("b", id, 1, 1, { runner: "command", runtime }))).toBe(false);
+  expect(h.sched.runtime(thread(id))).toEqual(pending);
+  end(id, { runtime });
+  expect(h.sched.runtime(thread(id))).toEqual({ ...pending, pending: false, maxSec: 60 });
+  expect(h.sched.onHeartbeat(hb("a", { ...NEW, units: [live] })).extend).toBeUndefined();
+  expect(thread(id).state).toBe("done");
 });

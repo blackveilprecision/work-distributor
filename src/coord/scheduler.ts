@@ -1,4 +1,4 @@
-import { RUNNERS, type Effort, EFFORTS, FINAL, STALL_CPU, turnKey } from "../shared/types";
+import { COMMAND_LIMIT_SEC, type CommandRuntime, RUNNERS, type Effort, EFFORTS, FINAL, STALL_CPU, turnKey } from "../shared/types";
 import type {
   Probe, Deliver, DoctorRequest, DoctorResult, EventsAck, EventsBatch, Heartbeat, HeartbeatReply, Release, Report, StartTurn,
   StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, UnitStatus, HostView, QueueView, Schedule, AccountState, Freeze,
@@ -119,6 +119,9 @@ const amount = (v: unknown, re: RegExp, units: Record<string, number>) => {
   const m = typeof v === "string" ? re.exec(v) : null;
   return m ? Math.round(Number(m[1]) * units[m[2]!.toLowerCase()]!) : 0;
 };
+const seconds = (v: unknown) => amount(v, /^(\d+(?:\.\d+)?)([smh])$/, { s: 1, m: 60, h: 3600 });
+const commandOff = (s: Schedule, now: number, remaining: number) =>
+  offWhy({ ...s, marginMin: Math.max(s.marginMin, Math.ceil(remaining / 60) + 5) }, now);
 // A coordinator before 0.4.90 starts what it does not know as claude: this label, which no host has, keeps such a thread
 // queued there if one is ever put back on this database. fit() leaves it out.
 const SINCE = "wd>=0.4.90";
@@ -174,8 +177,8 @@ export class Scheduler {
     if (!command && (r.memory != null || r.maxTime != null)) throw new HttpError(400, "memory and maxTime are for --runner command");
     const memMb = command ? amount(r.memory, /^(\d+(?:\.\d+)?)\s*([MG])B?$/i, { m: 1, g: 1024 }) : null;
     if (memMb === 0) throw new HttpError(400, 'a command needs memory, as "16G" or "512M"');
-    const maxSec = r.maxTime != null ? amount(r.maxTime, /^(\d+(?:\.\d+)?)([smh])$/, { s: 1, m: 60, h: 3600 }) : null;
-    if (maxSec === 0) throw new HttpError(400, 'maxTime is a time as "2h", "30m" or "90s"');
+    const maxSec = r.maxTime != null ? seconds(r.maxTime) : null;
+    if (maxSec === 0 || (maxSec !== null && !Number.isSafeInteger(maxSec * 1000))) throw new HttpError(400, 'maxTime is a time as "2h", "30m" or "90s"');
     // A command and a verdict run once and push nothing; a command also holds its memory until it ends.
     const once = r.once || r.verdict || command, noPush = r.noPush || r.verdict || command, holdMemory = r.holdMemory || command;
     if (r.effort && !EFFORTS.includes(r.effort)) throw new HttpError(400, `effort is one of ${EFFORTS.join(", ")}`);
@@ -265,6 +268,41 @@ export class Scheduler {
     return !t.released && !!t.host && this.began(t.id);
   }
   private began(id: string) { return !!this.db.get("SELECT 1 FROM turns WHERE thread=? AND kind NOT IN ('launch-failed','never-started')", id); }
+
+  runtime(t: ThreadRow) {
+    const u = t.runner === "command" && this.db.turn(t.id, t.turns);
+    if (!u || !u.command_start || !u.confirmed_sec || !u.requested_sec) return;
+    return { startedAt: u.command_start, maxSec: u.confirmed_sec, requestedSec: u.requested_sec,
+      pending: t.state === "running" && !u.ended && u.requested_sec > u.confirmed_sec };
+  }
+
+  extend(id: string, maxTime: unknown) {
+    const t = this.get(id), total = seconds(maxTime), now = this.now();
+    if (!total || total > COMMAND_LIMIT_SEC) throw new HttpError(400, "maxTime must be a positive total up to 168h");
+    if (t.runner !== "command" || t.state !== "running" || !t.host) throw new HttpError(409, "requires a running command");
+    const host = this.db.host(t.host), hb: Heartbeat | undefined = host && JSON.parse(host.hb);
+    const live = hb?.units.find(u => u.thread === id && u.epoch === t.epoch && u.turn === t.turns && u.running)?.extendable;
+    const r = this.runtime(t), u = this.db.turn(id, t.turns);
+    if (!host || now - host.seen > this.cfg.lostAfterSec * 1000 || hb?.probe.os !== "linux" || !live || !r ||
+        live.startedAt !== r.startedAt || live.maxSec !== r.maxSec || !u || u.ended || u.epoch !== t.epoch || u.host !== t.host)
+      throw new HttpError(409, "no live Linux command watchdog confirmed by this agent");
+    if (total < r.requestedSec) throw new HttpError(409, "cannot shorten the requested runtime");
+    if (total === r.requestedSec) return r;
+    if (r.pending) throw new HttpError(409, "wait for the pending extension to be confirmed");
+    if (now >= r.startedAt + r.maxSec * 1000) throw new HttpError(409, "command deadline passed");
+    const sched = this.schedule(t.host), why = sched && commandOff(sched, now, total - (now - r.startedAt) / 1000);
+    if (why) throw new HttpError(409, why);
+    this.db.run("UPDATE turns SET requested_sec=? WHERE thread=? AND n=?", total, id, t.turns);
+    return this.runtime(t)!;
+  }
+
+  // Only the watchdog can acknowledge a limit. A turn end can carry the last ack between heartbeats.
+  private confirm(u: TurnRow, r: CommandRuntime) {
+    if (!u.requested_sec || !Number.isSafeInteger(r.startedAt) || r.startedAt <= 0 ||
+        (u.command_start && u.command_start !== r.startedAt) || r.maxSec !== u.requested_sec) return;
+    if (r.maxSec !== u.confirmed_sec)
+      this.db.run("UPDATE turns SET command_start=?, confirmed_sec=? WHERE thread=? AND n=?", r.startedAt, r.maxSec, u.thread, u.n);
+  }
 
   // Priority orders the queue and which turns an overloaded host pauses last, so it can change until the thread ends.
   setPriority(id: string, on: boolean) {
@@ -402,13 +440,23 @@ export class Scheduler {
       this.db.run("UPDATE turns SET last_activity=? WHERE ended IS NULL AND host=?", now, hb.host);
       this.db.run("UPDATE threads SET reason=NULL WHERE host=? AND state='running' AND reason='host-asleep'", hb.host);
     }
-    const stop: StopTurn[] = [];
+    const stop: StopTurn[] = [], extend: NonNullable<HeartbeatReply["extend"]> = [];
     for (const u of hb.units) {
       if (!u.running) continue;
       const t = this.db.thread(u.thread);
       if (!t || t.host !== hb.host || t.epoch !== u.epoch || t.state !== "running") { stop.push({ thread: u.thread, epoch: u.epoch }); continue; }
       const cur = this.db.turn(u.thread, u.turn);
-      if (!cur || cur.ended) continue;
+      if (!cur || cur.ended || cur.epoch !== t.epoch || cur.host !== hb.host || u.turn !== t.turns) continue;
+      const r = u.extendable;
+      if (r && p.os === "linux" && t.runner === "command") {
+        this.confirm(cur, r);
+        if (cur.command_start === r.startedAt && cur.confirmed_sec === r.maxSec && cur.requested_sec && cur.requested_sec > r.maxSec &&
+            now < r.startedAt + r.maxSec * 1000) {
+          const sched = this.schedule(hb.host);
+          if (!sched || !commandOff(sched, now, cur.requested_sec - (now - r.startedAt) / 1000))
+            extend.push({ thread: t.id, epoch: t.epoch, turn: u.turn, maxSec: cur.requested_sec });
+        }
+      }
       // cpu_rate: cores used since the last heartbeat. A turn that resumes restarts the stall clock: it was paused, not stuck.
       // Only real work counts as activity: a session idling on a hung command still uses about 0.01 cores.
       const rate = cur.cpu_at ? Math.max(0, u.cpuMs - cur.cpu_ms) / Math.max(1, now - cur.cpu_at) : 0;
@@ -423,7 +471,7 @@ export class Scheduler {
     const frozen = !!this.freeze(), trim = p.diskTotalBytes && !(frozen && newer("0.4.82", hb.agentVersion ?? "0"));
     const to = this.db.meta(`update:${hb.host}`);
     if (to && to === hb.agentVersion) this.db.run("DELETE FROM meta WHERE k=?", `update:${hb.host}`);
-    return { stop, ...(to && to !== hb.agentVersion ? { update: to, version: to } : {}), ...(trim ? { diskFloorBytes: diskFloor(p, this.cfg.floors) } : {}), ...(frozen ? { frozen } : {}),
+    return { stop, ...(extend.length ? { extend } : {}), ...(to && to !== hb.agentVersion ? { update: to, version: to } : {}), ...(trim ? { diskFloorBytes: diskFloor(p, this.cfg.floors) } : {}), ...(frozen ? { frozen } : {}),
       ...(state === "ok" ? this.pace(hb.host, p, hb.units) : {}) };
   }
 
@@ -652,6 +700,7 @@ export class Scheduler {
       this.finish(b.thread, "failed", `ran as ${b.runner}, not ${want}`);
       return true;
     }
+    if (want === "command" && b.runtime && t.turns === b.turn && u.host === b.host) this.confirm(u, b.runtime);
     // Wall time: claude's duration_ms leaves out time spent in tools.
     const cost = total - t.cost, secs = (now - u.started) / 1000;
     this.db.run("UPDATE turns SET ended=?, kind=?, cost=?, mem_peak=?, result=?, exit_code=?, is_error=?, error=?, head=?, pushed=?, push_error=?, runner=? WHERE thread=? AND n=?",
@@ -841,8 +890,8 @@ export class Scheduler {
     const claimed = this.db.tx(() => {
       const r = this.db.run("UPDATE threads SET state='running',host=?,epoch=?,turns=?,account=?,reason=NULL,updated=? WHERE id=? AND state=? AND epoch=?", host, epoch, n, account || null, now, t.id, back, t.epoch);
       if (r.changes === 0) return false;
-      this.db.run("INSERT INTO turns(thread,n,epoch,host,started,est_mb,est_cpu,mem_max,cpu_max,last_activity,taken) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-        t.id, n, epoch, host, now, est.mb, est.cpu, memMax, full, now, sends.length ? JSON.stringify(sends) : null);
+      this.db.run("INSERT INTO turns(thread,n,epoch,host,started,est_mb,est_cpu,mem_max,cpu_max,last_activity,taken,requested_sec) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        t.id, n, epoch, host, now, est.mb, est.cpu, memMax, full, now, sends.length ? JSON.stringify(sends) : null, command ? t.max_sec ?? this.cfg.runtimeMaxSec : null);
       // The turn has these messages from here on; unstarted() gives them back.
       if (sends.length) this.db.run("DELETE FROM sends WHERE thread=? AND id<=?", t.id, sends[sends.length - 1].id);
       if (account) this.db.setMeta(`used:${account}`, String(now));
@@ -984,7 +1033,7 @@ export class Scheduler {
     if (s.older) return `going back to ${s.older}`;
     const runner = t.runner ?? "claude";
     // A command starts only when its longest time, and 5 min to prepare its worktree, still end before the off window.
-    const off = runner === "command" && s.sched ? offWhy({ ...s.sched, marginMin: Math.max(s.sched.marginMin, Math.ceil((t.max_sec ?? this.cfg.runtimeMaxSec) / 60) + 5) }, this.now()) : s.off;
+    const off = runner === "command" && s.sched ? commandOff(s.sched, this.now(), t.max_sec ?? this.cfg.runtimeMaxSec) : s.off;
     if (off) return off;
     if (s.reserve !== null && t.caller !== s.reserve) return `reserved for ${s.reserve}`;
     const repo = this.repo(t.repo), need: string[] = [...JSON.parse(t.requires).filter((l: string) => l !== SINCE), ...(repo?.requires ?? [])];   // no repo: launch fails the thread
