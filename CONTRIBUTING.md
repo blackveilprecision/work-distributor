@@ -16,7 +16,7 @@ you need neither a Claude or Codex login nor any machines besides your own.
 
 ```sh
 bun install
-bun test            # about a minute, including end-to-end tests against a fake claude and a local bare repo
+bun test            # several minutes, including end-to-end tests against a fake claude and a local bare repo
 bunx tsc --noEmit
 bun run build       # dist/wd
 ```

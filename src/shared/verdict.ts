@@ -9,7 +9,7 @@ export const VERDICT_SCHEMA = object({
   findings: { type: "array", items: object({ file: text, case: text, decision: { type: ["string", "null"] } }) },
 });
 
-export const VERDICT_NOTE = "Your final answer is a verdict as JSON: verdict is approve or reject; commit is the full hash of the commit you reviewed, the one checked out here when you started (git rev-parse HEAD, before anything else); findings lists what is wrong, each with the file, case (the situation in which it goes wrong and what happens) and decision (the settled decision it breaks, or null). A reject needs at least one finding.";
+export const VERDICT_NOTE = "This replaces the report format above: your final answer is only a verdict as JSON, with no text around it, and what others must read goes in the findings. verdict is approve or reject; commit is the full hash of the commit you reviewed, the one checked out here when you started (git rev-parse HEAD, before anything else); findings lists what is wrong, each with the file, case (the situation in which it goes wrong and what happens) and decision (the settled decision it breaks, or null). A reject needs at least one finding.";
 
 const filled = (v: unknown) => typeof v === "string" && v.trim() !== "";
 const keys = (o: any, want: string) => !!o && typeof o === "object" && !Array.isArray(o) && Object.keys(o).sort().join() === want;
