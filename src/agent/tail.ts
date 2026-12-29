@@ -252,7 +252,8 @@ export async function tailTurn(ctx: Ctx, a: Active): Promise<void> {
     // A turn has ended with its runner, in time then. What it left in the background keeps a process group (macOS) up;
     // systemd ends that itself, and its reason (out of memory) must stand.
     if (up && existsSync(join(dir, "exit"))) { if (meta.mode === "pgroup") await stopTurn(meta, "finished"); }
-    else if (up && Date.now() - meta.startedAt > (commandRuntime(meta)?.maxSec ?? s.runtimeMaxSec) * 1000) await stopTurn(meta, "timeout");
+    // The watchdog owns its monotonic deadline, including while publishing an extension.
+    else if (up && !meta.watchdog && Date.now() - meta.startedAt > s.runtimeMaxSec * 1000) await stopTurn(meta, "timeout");
     // A stream-json run waits for input after each result. Its input is closed once a result is 2 tail periods old, no
     // background task is open and every message written to it was listed in a result (when results list them at all: a
     // CLI that never does is closed without). One that does not exit 30 s later, or a session that stays up 5 min after

@@ -101,15 +101,26 @@ export function parseSchedule(b: any): Schedule {
   if (!Number.isInteger(marginMin) || marginMin < 0 || marginMin >= 1440) throw new HttpError(400, "marginMin is a whole number of minutes, 0 to 1439");
   return { off, tz, marginMin };
 }
-// Why a host on this schedule starts no turn at `now`, or null: inside the window, or within the margin before it.
-// shortcut: a fixed margin, not the turn's expected length; use the repo's measured turn durations (turns.started/ended)
-// if turns still run into the window or the margin idles hosts too long.
+// Search elapsed minutes, so skipped and repeated local times have their actual length.
+// Placement checks the same schedule for every queued thread. Share the scan for one minute.
+const offIn = new Map<string, number>();
+let scannedAt = -1;
 export function offWhy(s: Schedule, now: number): string | null {
-  const [h, m] = new Intl.DateTimeFormat("en-GB", { timeZone: s.tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(now).split(":").map(Number);
-  const min = (x: string) => Number(x.slice(0, 2)) * 60 + Number(x.slice(3, 5)), start = min(s.off.slice(0, 5));
-  const into = (h * 60 + m - start + 1440) % 1440;   // minutes since the window last opened
-  if (into < (min(s.off.slice(6)) - start + 1440) % 1440) return `off ${s.off}`;
-  return 1440 - into < s.marginMin ? `off ${s.off} in ${1440 - into} min, no start within ${s.marginMin} min of it` : null;
+  const minute = Math.floor(now / 60000), key = s.tz + "/" + s.off;
+  if (minute !== scannedAt) { offIn.clear(); scannedAt = minute; }
+  let left = offIn.get(key);
+  if (left === undefined) {
+    const fmt = new Intl.DateTimeFormat("en-GB", { timeZone: s.tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    const start = s.off.slice(0, 5), end = s.off.slice(6);
+    // A spring gap can skip a whole daily window. Include the next day as well.
+    for (left = 0; left < 3 * 1440; left++) {
+      const at = fmt.format((minute + left) * 60000);
+      if (start < end ? at >= start && at < end : at >= start || at < end) break;
+    }
+    offIn.set(key, left);
+  }
+  if (!left) return `off ${s.off}`;
+  return left < s.marginMin ? `off ${s.off} in ${left} min, no start within ${s.marginMin} min of it` : null;
 }
 
 // The key of the one usage-limit hold of all hosts' Codex login: it takes an account's place, but no account can have this name.
@@ -471,7 +482,10 @@ export class Scheduler {
     const frozen = !!this.freeze(), trim = p.diskTotalBytes && !(frozen && newer("0.4.82", hb.agentVersion ?? "0"));
     const to = this.db.meta(`update:${hb.host}`);
     if (to && to === hb.agentVersion) this.db.run("DELETE FROM meta WHERE k=?", `update:${hb.host}`);
-    return { stop, ...(extend.length ? { extend } : {}), ...(to && to !== hb.agentVersion ? { update: to, version: to } : {}), ...(trim ? { diskFloorBytes: diskFloor(p, this.cfg.floors) } : {}), ...(frozen ? { frozen } : {}),
+    // An older agent would enforce the original wall-clock limit on recovery.
+    const defer = to && (hb.units.some(u => u.running && u.extendable) ||
+      this.db.get("SELECT 1 FROM turns WHERE host=? AND ended IS NULL AND command_start IS NOT NULL LIMIT 1", hb.host));
+    return { stop, ...(extend.length ? { extend } : {}), ...(to && to !== hb.agentVersion && !defer ? { update: to, version: to } : {}), ...(trim ? { diskFloorBytes: diskFloor(p, this.cfg.floors) } : {}), ...(frozen ? { frozen } : {}),
       ...(state === "ok" ? this.pace(hb.host, p, hb.units) : {}) };
   }
 

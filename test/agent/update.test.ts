@@ -58,3 +58,12 @@ test("the binary it replaces stays beside it: the way back needs no download, an
   await replaceBinary("9.9.8", exe, "linux", "x64", none);
   expect(readFileSync(`${exe}.prev`, "utf8")).toBe(bin("9.9.9"));
 });
+
+test("a command started during download defers binary replacement without a retry penalty", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wd-upd-")), exe = join(dir, "wd"), target = "9.9.9";
+  writeFileSync(exe, "old");
+  expect(wantUpdate(target, 0, exe)).toBe(true);
+  expect(await replaceBinary(target, exe, "linux", "x64", releases(target), () => false)).toBe(false);
+  expect(readFileSync(exe, "utf8")).toBe("old");
+  expect(wantUpdate(target, 1, exe)).toBe(true);
+});

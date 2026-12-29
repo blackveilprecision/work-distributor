@@ -228,3 +228,35 @@ wait`;
   await a.restartAgent();
   expect(await until(() => a.coord.ends(t.thread)[0])).toMatchObject({ kind: "timeout", runtime: { maxSec: 5 } });
 });
+
+test.skipIf(process.platform !== "linux")("a failed watchdog publication keeps the old limit and retries through a wall-clock jump", async () => {
+  const a = await agent({ heartbeatSec: 0.2 });
+  const t = a.turn({ runner: "command", prompt: "sleep 5; echo done", noPush: true, runtimeMaxSec: 4 });
+  const dir = a.turnDir(t), tmp = join(dir, "runtime.tmp");
+  await a.call("/start", t);
+  await until(() => existsSync(join(dir, "runtime")));
+  mkdirSync(tmp);
+  const active = await until(() => [...a.agent.ctx.active.values()][0]);
+  active.meta.startedAt -= 3600_000;   // a wall clock an hour ahead of launch
+  a.coord.extendReply = [{ thread: t.thread, epoch: t.epoch, turn: t.turn, maxSec: 9 }];
+  await until(() => existsSync(join(dir, "extend")), 2500);
+  await Bun.sleep(600);
+  expect(commandRuntime(active.meta)?.maxSec).toBe(4);
+  expect(a.coord.ends(t.thread)).toHaveLength(0);
+  rmSync(tmp, { recursive: true });
+  await until(() => commandRuntime(active.meta)?.maxSec === 9, 2000);
+  expect(await until(() => a.coord.ends(t.thread)[0])).toMatchObject({ kind: "exited", exitCode: 0, runtime: { maxSec: 9 } });
+});
+
+test.skipIf(process.platform !== "linux")("an unacknowledged extension never moves the deadline", async () => {
+  const a = await agent({ heartbeatSec: 0.2 });
+  const t = a.turn({ runner: "command", prompt: "sleep 20", noPush: true, runtimeMaxSec: 3 });
+  const dir = a.turnDir(t);
+  await a.call("/start", t);
+  await until(() => existsSync(join(dir, "runtime")));
+  mkdirSync(join(dir, "runtime.tmp"));
+  a.coord.extendReply = [{ thread: t.thread, epoch: t.epoch, turn: t.turn, maxSec: 15 }];
+  await until(() => existsSync(join(dir, "extend")), 2500);
+  const end = await until(() => a.coord.ends(t.thread)[0], 6000);
+  expect(end).toMatchObject({ kind: "timeout", runtime: { maxSec: 3 } });
+});

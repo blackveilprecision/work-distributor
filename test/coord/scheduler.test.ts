@@ -1580,3 +1580,11 @@ describe("review fixes", () => {
   });
 });
 
+
+test("daily windows include the repeated hour and skip nonexistent minutes", () => {
+  const why = (off: string, at: string, marginMin: number) => offWhy({ off, tz: "America/New_York", marginMin }, Date.parse(at));
+  expect(why("01:10-01:20", "2026-11-01T05:50:00Z", 30)).toContain("in 20 min");
+  expect(why("02:15-02:45", "2026-03-08T06:45:00Z", 60)).toBeNull();
+  expect(why("02:15-02:45", "2026-03-08T06:45:00Z", 2880)).toContain("in 1410 min");
+  expect(why("02:15-03:15", "2026-03-08T06:45:00Z", 20)).toContain("in 15 min");
+});

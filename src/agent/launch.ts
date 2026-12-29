@@ -150,9 +150,9 @@ function watchedCommand(meta: TurnMeta, cmd: string) {
   return `start=${Math.round(start * 100)}
 limit=${meta.s.runtimeMaxSec}
 publish() {
-  echo "$limit" > "$JOB/runtime.tmp" && mv "$JOB/runtime.tmp" "$JOB/runtime" || exit 1
+  [[ ! -d "$JOB/runtime" ]] && echo "$1" > "$JOB/runtime.tmp" && mv "$JOB/runtime.tmp" "$JOB/runtime"
 }
-publish
+published=0
 while true; do
   read -r up rest < /proc/uptime || exit 1
   left=$((start + limit * 100 - 10#\${up/./}))
@@ -160,10 +160,13 @@ while true; do
     echo timeout > "$JOB/reason"
     exit 0
   fi
-  if [[ -s "$JOB/extend" ]] && read -r next < "$JOB/extend" &&
+  if (( !published )); then
+    if publish "$limit"; then published=1; fi
+  elif [[ -s "$JOB/extend" ]] && read -r next < "$JOB/extend" &&
      [[ $next =~ ^[1-9][0-9]{0,5}$ ]] && (( next > limit && next <= ${COMMAND_LIMIT_SEC} )); then
+    old=$limit
     limit=$next
-    publish
+    publish "$limit" || limit=$old
   fi
   printf -v delay '0.%02d' "$((left < 25 ? left : 25))"
   if read -r -t "$delay" code; then
@@ -181,7 +184,8 @@ done < <(
 
 export function commandRuntime(meta: TurnMeta) {
   if (!meta.watchdog || meta.mode !== "systemd" || meta.s.runner !== "command") return;
-  const maxSec = Number(read(join(meta.dir, "runtime")));
+  let maxSec: number;
+  try { maxSec = Number(read(join(meta.dir, "runtime"))); } catch { return; }
   if (Number.isSafeInteger(maxSec) && maxSec >= meta.s.runtimeMaxSec && maxSec <= COMMAND_LIMIT_SEC)
     return { startedAt: meta.startedAt, maxSec };
 }

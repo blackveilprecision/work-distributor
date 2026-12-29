@@ -23,8 +23,8 @@ const versionOf = (bin: string) => { try { return Bun.spawnSync([bin, "--version
 // Takes the release from `<exe>.prev` when that is it, else downloads it, checks the new binary reports the version, then
 // renames it over `exe` (a new inode, so the running image is untouched) and keeps the old one as `<exe>.prev`: the way back,
 // also by hand when the new one does not start. Throws without touching `exe` on any failure.
-export async function replaceBinary(target: string, exe: string, os: string = process.platform, arch: string = process.arch, base?: string) {
-  if (versionOf(exe) === target) return;   // `wd coord install` put it there: a restart is all it takes
+export async function replaceBinary(target: string, exe: string, os: string = process.platform, arch: string = process.arch, base?: string, safe = () => true) {
+  if (versionOf(exe) === target) return true;   // `wd coord install` put it there: a restart is all it takes
   const tmp = `${exe}.new`, prev = `${exe}.prev`;
   try {
     if (versionOf(prev) === target) copyFileSync(prev, tmp);
@@ -37,11 +37,13 @@ export async function replaceBinary(target: string, exe: string, os: string = pr
     chmodSync(tmp, 0o755);
     const got = versionOf(tmp);
     if (got !== target) throw new Error(`downloaded binary reports ${JSON.stringify(got)}, not ${target}`);
+    // A watchdog turn may have started during the download. Even a later manual restart must keep its agent.
+    if (!safe()) { tried.delete(target); return false; }
     rmSync(prev, { force: true });
     linkSync(exe, prev);
     renameSync(tmp, exe);
-  } catch (e) {
+    return true;
+  } finally {
     rmSync(tmp, { force: true });
-    throw e;
   }
 }

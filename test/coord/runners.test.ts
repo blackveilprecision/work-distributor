@@ -337,3 +337,30 @@ test("only the matching command end can confirm an extension between heartbeats"
   expect(h.sched.onHeartbeat(hb("a", { ...NEW, units: [live] })).extend).toBeUndefined();
   expect(thread(id).state).toBe("done");
 });
+
+test("updates wait through pending and confirmed extensions, including rollback to 0.4.90", async () => {
+  const id = command({ maxTime: "30s" }), startedAt = h.clock.t;
+  await ready(h, ["a"], NEW);
+  const beat = (maxSec?: number) => h.sched.onHeartbeat(hb("a", { ...NEW, units: maxSec ? [
+    { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt, maxSec } },
+  ] : [] }));
+  h.db.setMeta("prev:a", "0.4.90");
+  h.sched.update("a", true);
+  expect(beat(30).update).toBeUndefined();
+  h.sched.extend(id, "60s");
+  expect(beat(30).version).toBeUndefined();
+  expect(beat(60).update).toBeUndefined();
+  expect(beat().update).toBeUndefined();
+  end(id);
+  expect(beat().update).toBe("0.4.90");
+});
+
+test("extensions respect actual time to shutdown across spring forward and whole days", async () => {
+  h.clock.t = Date.parse("2026-03-08T06:30:00Z");
+  const id = command({ maxTime: "10m" });
+  h.db.setMeta("schedule:a", JSON.stringify({ off: "03:00-07:00", tz: "America/New_York", marginMin: 0 }));
+  await ready(h, ["a"], NEW);
+  h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt: h.clock.t, maxSec: 600 } }] }));
+  for (const total of ["45m", "24h", "49h"]) expect(() => h.sched.extend(id, total)).toThrow("in 30 min");
+  expect(h.sched.extend(id, "20m").pending).toBe(true);
+});

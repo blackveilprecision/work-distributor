@@ -146,8 +146,7 @@ async function beat(ctx: Ctx) {
   for (const e of reply?.extend ?? []) {
     const a = ctx.active.get(turnKey(e)), r = a && liveRuntime(a);
     if (ctx.closed || !a || !r || a.meta.s.thread !== e.thread || a.meta.s.epoch !== e.epoch || a.meta.s.turn !== e.turn ||
-        !Number.isSafeInteger(e.maxSec) || e.maxSec <= r.maxSec || e.maxSec > COMMAND_LIMIT_SEC ||
-        Date.now() >= r.startedAt + r.maxSec * 1000) continue;
+        !Number.isSafeInteger(e.maxSec) || e.maxSec <= r.maxSec || e.maxSec > COMMAND_LIMIT_SEC) continue;
     const path = join(a.meta.dir, "extend");
     try {
       writeFileSync(path + ".tmp", e.maxSec + "\n");
@@ -166,10 +165,11 @@ async function beat(ctx: Ctx) {
   set(reply?.quota, (a, st) => quotaArgs(a.meta.unit!, st.cores));
   if (reply?.diskFloorBytes && !trim) trim = trimCaches(ctx, reply.diskFloorBytes, !!reply.frozen).catch((e) => console.error("wd agent: cache trim:", e)).finally(() => { trim = null; });
   // In the background: heartbeats go on while the binary downloads, or a slow download gets the host marked lost.
-  if (!updating && !ctx.preparing.size && wantUpdate(reply?.update)) {   // not while a worktree is being set up for a start
+  const safe = () => !ctx.closed && !ctx.preparing.size && ![...ctx.active.values()].some(a => a.meta.watchdog);
+  if (!updating && safe() && wantUpdate(reply?.update)) {
     const v = reply!.update!;
-    updating = replaceBinary(v, process.execPath).then(() => {
-      if (ctx.preparing.size) return;   // a start began meanwhile: the new binary is in place, the next restart runs it
+    updating = replaceBinary(v, process.execPath, process.platform, process.arch, undefined, safe).then((installed) => {
+      if (!installed || !safe()) return;
       console.error(`wd agent: updated ${VERSION} -> ${v}; exiting for the service manager to restart it`);
       process.exit(0);
     }, (e) => console.error(`wd agent: update to ${v} failed (retrying in 10 minutes):`, (e as Error).message)).finally(() => { updating = null; });
