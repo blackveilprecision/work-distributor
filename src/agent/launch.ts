@@ -11,7 +11,7 @@ import { recipeOf } from "./workspace";
 
 export interface TurnMeta {
   s: StartTurn; key: string; dir: string; wt: string; mode: "systemd" | "pgroup";
-  watchdog?: boolean;
+  watchdog?: boolean; watchdogStartCs?: number;   // centiseconds from /proc/uptime, shared with run.sh
   pid: number | null; unit: string | null; startedAt: number;
 }
 // unknown: systemctl or ps gave no answer, so running: false proves nothing and the other numbers are not measured.
@@ -144,10 +144,14 @@ export function runScript(dir: string, claude: string, args: string[], stream = 
 // RuntimeMaxSec cannot be changed on a live service. The unit's main shell waits for its
 // child over a pipe. Exiting on timeout makes systemd stop the whole cgroup, even with the
 // agent down. /proc/uptime counts centiseconds here, independent of wall clock adjustments.
+function uptimeCs() {
+  const up = readFileSync("/proc/uptime", "utf8").match(/^(\d+)\.(\d{2}) /);
+  if (!up) throw new Error("cannot read uptime");
+  return Number(up[1] + up[2]);
+}
+
 function watchedCommand(meta: TurnMeta, cmd: string) {
-  const start = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
-  if (!Number.isFinite(start)) throw new Error("cannot read uptime");
-  return `start=${Math.round(start * 100)}
+  return `start=${meta.watchdogStartCs}
 limit=${meta.s.runtimeMaxSec}
 publish() {
   [[ ! -d "$JOB/runtime" ]] && echo "$1" > "$JOB/runtime.tmp" && mv "$JOB/runtime.tmp" "$JOB/runtime"
@@ -188,6 +192,14 @@ export function commandRuntime(meta: TurnMeta) {
   try { maxSec = Number(read(join(meta.dir, "runtime"))); } catch { return; }
   if (Number.isSafeInteger(maxSec) && maxSec >= meta.s.runtimeMaxSec && maxSec <= COMMAND_LIMIT_SEC)
     return { startedAt: meta.startedAt, maxSec };
+}
+
+export function watchdogSample(meta: TurnMeta) {
+  const runtime = commandRuntime(meta), start = meta.watchdogStartCs;
+  if (!runtime || start === undefined || !Number.isSafeInteger(start) || start < 0) return;
+  let elapsedMs: number;
+  try { elapsedMs = (uptimeCs() - start) * 10; } catch { return; }
+  if (elapsedMs >= 0) return { ...runtime, elapsedMs };
 }
 
 // tokenFile: the account token is read when the turn starts, so it is never written into a file of the turn.
@@ -240,8 +252,10 @@ export async function launch(cfg: AgentConfig, s: StartTurn, wt: string): Promis
   // A command is no agent: it gets none of its settings, and nothing from the envFile, which holds keys: what it prints is reported.
   if (runner === "command") env = Object.fromEntries(Object.entries(env).filter(([k]) => !/^ANTHROPIC_|^CLAUDE_|^BASH_(DEFAULT|MAX)_TIMEOUT/.test(k)));
   writeFileSync(join(dir, "env.sh"), envScript(env, token), { mode: 0o600 });
-  if (mode === "systemd" && runner === "command" && Number.isSafeInteger(s.runtimeMaxSec) && s.runtimeMaxSec > 0 && s.runtimeMaxSec < COMMAND_LIMIT_SEC)
+  if (mode === "systemd" && runner === "command" && Number.isSafeInteger(s.runtimeMaxSec) && s.runtimeMaxSec > 0 && s.runtimeMaxSec < COMMAND_LIMIT_SEC) {
     meta.watchdog = true;
+    meta.watchdogStartCs = uptimeCs();
+  }
   writeFileSync(join(dir, "run.sh"), runScript(dir, bin, args, stream, runner === "command", meta.watchdog ? meta : undefined));
   const save = () => { writeFileSync(join(dir, "meta.tmp"), JSON.stringify(meta)); renameSync(join(dir, "meta.tmp"), join(dir, "meta.json")); };   // never half written
   // Written before the turn's processes start: an agent that dies in between finds the turn again (launch-failed, if it never

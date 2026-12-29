@@ -281,10 +281,10 @@ test("a live extension waits for its watchdog and survives coordinator replaceme
   expect(() => extend("2h")).toThrow("running command");
   await ready(h, ["a"], NEW);
   const unit = { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1 };
-  const beat = (maxSec = 3600, changes = {}) => h.sched.onHeartbeat(hb("a", { ...NEW, turns: [`${id}-1-1`], units: [{ ...unit, extendable: { maxSec, startedAt }, ...changes }] }));
+  const beat = (maxSec = 3600, changes = {}) => h.sched.onHeartbeat(hb("a", { ...NEW, turns: [`${id}-1-1`], units: [{ ...unit, extendable: { maxSec, startedAt, elapsedMs: h.clock.t - startedAt }, ...changes }] }));
   h.sched.onHeartbeat(hb("a", { ...NEW, units: [unit] }));
   expect(() => extend("2h")).toThrow("older jobs and macOS jobs have fixed limits");
-  h.sched.onHeartbeat(hb("a", { ...NEW, os: "darwin", units: [{ ...unit, extendable: { startedAt, maxSec: 3600 } }] }));
+  h.sched.onHeartbeat(hb("a", { ...NEW, os: "darwin", units: [{ ...unit, extendable: { elapsedMs: 0, startedAt, maxSec: 3600 } }] }));
   expect(() => extend("2h")).toThrow("Linux");
   beat();
   for (const invalid of ["0s", "2", "169h", "-1h", "9".repeat(500) + "m"]) expect(() => extend(invalid)).toThrow("maxTime");
@@ -294,14 +294,14 @@ test("a live extension waits for its watchdog and survives coordinator replaceme
   h.advance(10 * MIN);
   beat();
   const pending = extend("185m");
-  expect(pending).toEqual({ startedAt, maxSec: 3600, requestedSec: 11100, pending: true });
+  expect(pending).toEqual({ startedAt, elapsedMs: 10 * MIN, maxSec: 3600, requestedSec: 11100, pending: true });
   expect(extend("185m")).toEqual(pending);
   expect(() => extend("2h")).toThrow("shorten");
   h.sched = new Scheduler(h.db, h.cfg, h.agent, h.reports, () => h.clock.t);
   expect(beat().extend).toEqual([{ thread: id, epoch: 1, turn: 1, maxSec: 11100 }]);
   for (const change of [{ epoch: 2 }, { turn: 2 }, { running: false }]) expect(beat(11100, change).extend).toBeUndefined();
   beat(12000);
-  expect(h.sched.runtime(thread(id))).toEqual(pending);
+  expect(h.sched.runtime(thread(id))).toMatchObject({ pending: true, maxSec: 3600 });
   expect(beat(11100).extend).toBeUndefined();
   expect(extend("185m")).toEqual({ ...pending, maxSec: 11100, pending: false });
   expect(h.agent.started).toHaveLength(1);
@@ -312,7 +312,7 @@ test("a live extension waits for its watchdog and survives coordinator replaceme
 test("cancellation fences a pending command extension", async () => {
   const id = command({ maxTime: "30s" }), startedAt = h.clock.t;
   await ready(h, ["a"], NEW);
-  const beat = (maxSec: number) => h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt, maxSec } }] }));
+  const beat = (maxSec: number) => h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { elapsedMs: 0, startedAt, maxSec } }] }));
   beat(30);
   h.sched.extend(id, "1m");
   await h.sched.cancel(id);
@@ -325,7 +325,7 @@ test("only the matching command end can confirm an extension between heartbeats"
   const id = command({ maxTime: "30s" }), other = job(), startedAt = h.clock.t;
   await ready(h, ["a"], NEW);
   expect(() => h.sched.extend(other, "6h")).toThrow("running command");
-  const live = { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt, maxSec: 30 } };
+  const live = { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { elapsedMs: 0, startedAt, maxSec: 30 } };
   h.sched.onHeartbeat(hb("a", { ...NEW, units: [live] }));
   const pending = h.sched.extend(id, "1m");
   expect(() => h.sched.extend(id, "2m")).toThrow("pending");
@@ -333,7 +333,7 @@ test("only the matching command end can confirm an extension between heartbeats"
   expect(h.sched.onTurnEnd(turnEnd("b", id, 1, 1, { runner: "command", runtime }))).toBe(false);
   expect(h.sched.runtime(thread(id))).toEqual(pending);
   end(id, { runtime });
-  expect(h.sched.runtime(thread(id))).toEqual({ ...pending, pending: false, maxSec: 60 });
+  expect(h.sched.runtime(thread(id))).toEqual({ ...pending, elapsedMs: undefined, pending: false, maxSec: 60 });
   expect(h.sched.onHeartbeat(hb("a", { ...NEW, units: [live] })).extend).toBeUndefined();
   expect(thread(id).state).toBe("done");
 });
@@ -342,7 +342,7 @@ test("updates wait through pending and confirmed extensions, including rollback 
   const id = command({ maxTime: "30s" }), startedAt = h.clock.t;
   await ready(h, ["a"], NEW);
   const beat = (maxSec?: number) => h.sched.onHeartbeat(hb("a", { ...NEW, units: maxSec ? [
-    { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt, maxSec } },
+    { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { elapsedMs: 0, startedAt, maxSec } },
   ] : [] }));
   h.db.setMeta("prev:a", "0.4.90");
   h.sched.update("a", true);
@@ -360,7 +360,45 @@ test("extensions respect actual time to shutdown across spring forward and whole
   const id = command({ maxTime: "10m" });
   h.db.setMeta("schedule:a", JSON.stringify({ off: "03:00-07:00", tz: "America/New_York", marginMin: 0 }));
   await ready(h, ["a"], NEW);
-  h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt: h.clock.t, maxSec: 600 } }] }));
+  h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { elapsedMs: 0, startedAt: h.clock.t, maxSec: 600 } }] }));
   for (const total of ["45m", "24h", "49h"]) expect(() => h.sched.extend(id, total)).toThrow("in 30 min");
   expect(h.sched.extend(id, "20m").pending).toBe(true);
+});
+
+test("clock skew cannot fit an unsafe extension before shutdown at request or dispatch", async () => {
+  h.clock.t = Date.parse("2026-05-01T12:00:00Z");
+  const id = command({ maxTime: "20m" }), startedAt = h.clock.t - 10 * MIN;
+  await ready(h, ["a"], NEW);
+  const beat = (elapsedMs: number) => h.sched.onHeartbeat(hb("a", { ...NEW, turns: [`${id}-1-1`], units: [
+    { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt, maxSec: 1200, elapsedMs } },
+  ] }));
+  const schedule = (off: string) => h.db.setMeta("schedule:a", JSON.stringify({ off, tz: "UTC", marginMin: 0 }));
+  beat(1000);
+  schedule("12:30-13:00");
+  expect(() => h.sched.extend(id, "35m")).toThrow("in 30 min");
+  schedule("12:45-13:00");
+  expect(h.sched.extend(id, "35m")).toMatchObject({ elapsedMs: 1000, pending: true });
+  schedule("12:30-13:00");
+  expect(beat(2000).extend).toBeUndefined();
+  schedule("12:45-13:00");
+  expect(beat(3000).extend).toHaveLength(1);
+});
+
+test("only watchdog elapsed time gates deadline checks and retries", async () => {
+  const id = command({ maxTime: "60s" }), startedAt = h.clock.t - 10 * MIN;
+  await ready(h, ["a"], NEW);
+  const beat = (elapsedMs: number) => h.sched.onHeartbeat(hb("a", { ...NEW, units: [
+    { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt, maxSec: 60, elapsedMs } },
+  ] }));
+  for (const bad of [NaN, -1, 1.5]) {
+    beat(bad);
+    expect(() => h.sched.extend(id, "2m")).toThrow("watchdog");
+  }
+  beat(1000);
+  expect(h.sched.extend(id, "2m")).toMatchObject({ elapsedMs: 1000, pending: true });
+  expect(beat(2000).extend).toHaveLength(1);
+  h.advance(9000);
+  expect(beat(11000).extend).toHaveLength(1);
+  expect(beat(NaN).extend).toBeUndefined();
+  expect(beat(60000).extend).toBeUndefined();
 });

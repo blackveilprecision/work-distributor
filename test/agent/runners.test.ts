@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeArgs, codexArgs, commandRuntime, readMeta, stopTurn, type TurnMeta } from "../../src/agent/launch";
+import { claudeArgs, codexArgs, commandRuntime, watchdogSample, readMeta, stopTurn, type TurnMeta } from "../../src/agent/launch";
 import { probe, resetCodexCache, resetLoginCache } from "../../src/agent/probe";
 import { codexLimit, readOutput } from "../../src/agent/tail";
 import type { AgentConfig } from "../../src/agent/config";
@@ -210,6 +210,8 @@ wait`;
   await until(() => existsSync(join(dir, "runtime")));
   const meta = readMeta(dir);
   expect(commandRuntime({ ...meta, watchdog: undefined })).toBeUndefined();
+  expect(watchdogSample({ ...meta, watchdogStartCs: undefined })).toBeUndefined();
+  expect(readFileSync(join(dir, "run.sh"), "utf8")).toContain(`start=${meta.watchdogStartCs}\n`);
   const child = join(meta.wt, "child");
   await until(() => existsSync(child));
   const pids = [join(dir, "pid"), join(meta.wt, "parent"), child].map(file => Number(readFileSync(file, "utf8")));

@@ -250,9 +250,12 @@ test.skipIf(process.platform !== "linux")("extend survives agent recovery and ru
   expect(JSON.parse(result.out)).toMatchObject({ maxSec: 8, requestedSec: 20, pending: true });
   await until(async () => (await view(id)).runtime?.maxSec === 20, 10_000, "watchdog ack");
   expect(await api("POST", `/threads/${id}/extend`, { maxTime: "20s" })).toMatchObject({ pending: false, maxSec: 20 });
+  const before = (await view(id)).runtime!.elapsedMs!;
+  expect(before).toBeGreaterThan(0);
   agent.kill("SIGTERM");
   await agent.exited;
   agent = startAgent();
+  await until(async () => ((await view(id)).runtime?.elapsedMs ?? 0) > before, 7000, "recovered watchdog clock");
   await until(async () => (await reportsOf(id)).length, 30_000, "command report");
   expect(await reportsOf(id)).toMatchObject([{ state: "done", exitCode: 0, message: "finished\n" }]);
   expect(readFileSync(marker, "utf8")).toBe("run\n");

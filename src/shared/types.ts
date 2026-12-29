@@ -55,7 +55,7 @@ export interface SendResponse { queued: number; state: "delivered" | "queued" }
 export const COMMAND_LIMIT_SEC = 7 * 86400; // systemd backstop for extendible turns
 export interface CommandRuntime { startedAt: number; maxSec: number }
 export interface ThreadView {
-  runtime?: CommandRuntime & { requestedSec: number; pending: boolean };
+  runtime?: CommandRuntime & { elapsedMs?: number; requestedSec: number; pending: boolean };
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;
   state: ThreadState; host: string | null; epoch: number; turns: number;
   head: string | null; costUsd: number; lastMessage: string | null; reason: string | null;
@@ -230,7 +230,7 @@ export interface Probe {
 // thread-epoch-turn: names a turn's directory and unit on its host, and the turn in Heartbeat.turns.
 export const turnKey = (s: { thread: string; epoch: number; turn: number }) => `${s.thread}-${s.epoch}-${s.turn}`;
 // memMb: used now; memPeakMb: the most so far.
-export interface UnitStatus { extendable?: CommandRuntime; thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; memMb?: number; paused?: boolean; pushed?: string; cpuQuota?: number }
+export interface UnitStatus { extendable?: CommandRuntime & { elapsedMs: number }; thread: string; epoch: number; turn: number; running: boolean; cpuMs: number; memPeakMb: number; memMb?: number; paused?: boolean; pushed?: string; cpuQuota?: number }
 
 // labels and maxThreads come from the agent's own config (agent.json); the coordinator falls back to coord.json if absent.
 // accounts: names of the Claude subscription tokens in the agent's accountsDir (<name>.token, from `claude setup-token`).

@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { join } from "node:path";
 import { COMMAND_LIMIT_SEC, RUNNERS, type Deliver, type DoctorRequest, type DoctorResult, type Heartbeat, type HeartbeatReply, type Release, type StartTurn, type StopTurn, type TurnEnd, turnKey, type UnitStatus } from "../shared/types";
 import { type AgentConfig, lastChars, loginPath, post, run } from "./config";
-import { commandRuntime, accountNames, launch, readMeta, turnDir, userLine, quotaArgs, weightArgs } from "./launch";
+import { watchdogSample, accountNames, launch, readMeta, turnDir, userLine, quotaArgs, weightArgs } from "./launch";
 import { probe } from "./probe";
 import { SWEEP_EVERY_MS, sweepOrphans, trimCaches, trimming } from "./sweep";
 import { type Active, type Ctx, deliverTurnEnd, type Preparing, stopStale, tailTurn } from "./tail";
@@ -125,7 +125,7 @@ const heldTurns = (ctx: Ctx) => [...new Set([...ctx.preparing.keys(), ...unended
 function liveRuntime(a: Active) {
   const dir = a.meta.dir;
   if (!a.meta.watchdog || a.stale || !a.running || a.blind || existsSync(join(dir, "exit")) || existsSync(join(dir, "reason"))) return;
-  return commandRuntime(a.meta);
+  return watchdogSample(a.meta);
 }
 
 async function beat(ctx: Ctx) {
@@ -146,7 +146,7 @@ async function beat(ctx: Ctx) {
   for (const e of reply?.extend ?? []) {
     const a = ctx.active.get(turnKey(e)), r = a && liveRuntime(a);
     if (ctx.closed || !a || !r || a.meta.s.thread !== e.thread || a.meta.s.epoch !== e.epoch || a.meta.s.turn !== e.turn ||
-        !Number.isSafeInteger(e.maxSec) || e.maxSec <= r.maxSec || e.maxSec > COMMAND_LIMIT_SEC) continue;
+        r.elapsedMs >= r.maxSec * 1000 || !Number.isSafeInteger(e.maxSec) || e.maxSec <= r.maxSec || e.maxSec > COMMAND_LIMIT_SEC) continue;
     const path = join(a.meta.dir, "extend");
     try {
       writeFileSync(path + ".tmp", e.maxSec + "\n");

@@ -131,6 +131,9 @@ const amount = (v: unknown, re: RegExp, units: Record<string, number>) => {
   return m ? Math.round(Number(m[1]) * units[m[2]!.toLowerCase()]!) : 0;
 };
 const seconds = (v: unknown) => amount(v, /^(\d+(?:\.\d+)?)([smh])$/, { s: 1, m: 60, h: 3600 });
+// The last sample is a lower bound on elapsed time. Extrapolating it could understate
+// the time still needed before shutdown. Agent and coordinator clocks may disagree.
+const validElapsed = (ms: number) => Number.isSafeInteger(ms) && ms >= 0;
 const commandOff = (s: Schedule, now: number, remaining: number) =>
   offWhy({ ...s, marginMin: Math.max(s.marginMin, Math.ceil(remaining / 60) + 5) }, now);
 // A coordinator before 0.4.90 starts what it does not know as claude: this label, which no host has, keeps such a thread
@@ -283,7 +286,15 @@ export class Scheduler {
   runtime(t: ThreadRow) {
     const u = t.runner === "command" && this.db.turn(t.id, t.turns);
     if (!u || !u.command_start || !u.confirmed_sec || !u.requested_sec) return;
-    return { startedAt: u.command_start, maxSec: u.confirmed_sec, requestedSec: u.requested_sec,
+    const host = t.state === "running" && t.host && this.db.host(t.host);
+    let elapsedMs: number | undefined;
+    if (host && this.now() - host.seen <= this.cfg.lostAfterSec * 1000 && u.host === t.host && u.epoch === t.epoch && !u.ended) {
+      const hb: Heartbeat = JSON.parse(host.hb);
+      const live = hb.units.find(x => x.thread === t.id && x.epoch === t.epoch && x.turn === t.turns && x.running)?.extendable;
+      if (hb.probe.os === "linux" && live && live.startedAt === u.command_start && live.maxSec === u.confirmed_sec && validElapsed(live.elapsedMs))
+        elapsedMs = live.elapsedMs;
+    }
+    return { startedAt: u.command_start, elapsedMs, maxSec: u.confirmed_sec, requestedSec: u.requested_sec,
       pending: t.state === "running" && !u.ended && u.requested_sec > u.confirmed_sec };
   }
 
@@ -291,17 +302,14 @@ export class Scheduler {
     const t = this.get(id), total = seconds(maxTime), now = this.now();
     if (!total || total > COMMAND_LIMIT_SEC) throw new HttpError(400, "maxTime must be a positive total up to 168h");
     if (t.runner !== "command" || t.state !== "running" || !t.host) throw new HttpError(409, "requires a running command");
-    const host = this.db.host(t.host), hb: Heartbeat | undefined = host && JSON.parse(host.hb);
-    const live = hb?.units.find(u => u.thread === id && u.epoch === t.epoch && u.turn === t.turns && u.running)?.extendable;
-    const r = this.runtime(t), u = this.db.turn(id, t.turns);
-    if (!host || now - host.seen > this.cfg.lostAfterSec * 1000 || hb?.probe.os !== "linux" || !live || !r ||
-        live.startedAt !== r.startedAt || live.maxSec !== r.maxSec || !u || u.ended || u.epoch !== t.epoch || u.host !== t.host)
+    const r = this.runtime(t);
+    if (r?.elapsedMs === undefined)
       throw new HttpError(409, "no live Linux command watchdog confirmed by this agent; older jobs and macOS jobs have fixed limits");
     if (total < r.requestedSec) throw new HttpError(409, "cannot shorten the requested runtime");
     if (total === r.requestedSec) return r;
     if (r.pending) throw new HttpError(409, "wait for the pending extension to be confirmed");
-    if (now >= r.startedAt + r.maxSec * 1000) throw new HttpError(409, "command deadline passed");
-    const sched = this.schedule(t.host), why = sched && commandOff(sched, now, total - (now - r.startedAt) / 1000);
+    if (r.elapsedMs >= r.maxSec * 1000) throw new HttpError(409, "command deadline passed");
+    const sched = this.schedule(t.host), why = sched && commandOff(sched, now, total - r.elapsedMs / 1000);
     if (why) throw new HttpError(409, why);
     this.db.run("UPDATE turns SET requested_sec=? WHERE thread=? AND n=?", total, id, t.turns);
     return this.runtime(t)!;
@@ -462,9 +470,9 @@ export class Scheduler {
       if (r && p.os === "linux" && t.runner === "command") {
         this.confirm(cur, r);
         if (cur.command_start === r.startedAt && cur.confirmed_sec === r.maxSec && cur.requested_sec && cur.requested_sec > r.maxSec &&
-            now < r.startedAt + r.maxSec * 1000) {
+            validElapsed(r.elapsedMs) && r.elapsedMs < r.maxSec * 1000) {
           const sched = this.schedule(hb.host);
-          if (!sched || !commandOff(sched, now, cur.requested_sec - (now - r.startedAt) / 1000))
+          if (!sched || !commandOff(sched, now, cur.requested_sec - r.elapsedMs / 1000))
             extend.push({ thread: t.id, epoch: t.epoch, turn: u.turn, maxSec: cur.requested_sec });
         }
       }
