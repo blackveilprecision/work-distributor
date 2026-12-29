@@ -283,7 +283,7 @@ test("a live extension waits for its watchdog and survives coordinator replaceme
   const unit = { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1 };
   const beat = (maxSec = 3600, changes = {}) => h.sched.onHeartbeat(hb("a", { ...NEW, turns: [`${id}-1-1`], units: [{ ...unit, extendable: { maxSec, startedAt }, ...changes }] }));
   h.sched.onHeartbeat(hb("a", { ...NEW, units: [unit] }));
-  expect(() => extend("2h")).toThrow("watchdog");
+  expect(() => extend("2h")).toThrow("older jobs and macOS jobs have fixed limits");
   h.sched.onHeartbeat(hb("a", { ...NEW, os: "darwin", units: [{ ...unit, extendable: { startedAt, maxSec: 3600 } }] }));
   expect(() => extend("2h")).toThrow("Linux");
   beat();

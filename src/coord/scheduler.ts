@@ -285,7 +285,7 @@ export class Scheduler {
     const r = this.runtime(t), u = this.db.turn(id, t.turns);
     if (!host || now - host.seen > this.cfg.lostAfterSec * 1000 || hb?.probe.os !== "linux" || !live || !r ||
         live.startedAt !== r.startedAt || live.maxSec !== r.maxSec || !u || u.ended || u.epoch !== t.epoch || u.host !== t.host)
-      throw new HttpError(409, "no live Linux command watchdog confirmed by this agent");
+      throw new HttpError(409, "no live Linux command watchdog confirmed by this agent; older jobs and macOS jobs have fixed limits");
     if (total < r.requestedSec) throw new HttpError(409, "cannot shorten the requested runtime");
     if (total === r.requestedSec) return r;
     if (r.pending) throw new HttpError(409, "wait for the pending extension to be confirmed");

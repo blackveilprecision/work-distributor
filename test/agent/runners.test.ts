@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeArgs, codexArgs, stopTurn, type TurnMeta } from "../../src/agent/launch";
+import { claudeArgs, codexArgs, commandRuntime, readMeta, stopTurn, type TurnMeta } from "../../src/agent/launch";
 import { probe, resetCodexCache, resetLoginCache } from "../../src/agent/probe";
 import { codexLimit, readOutput } from "../../src/agent/tail";
 import type { AgentConfig } from "../../src/agent/config";
@@ -198,17 +198,32 @@ test("codex's answer is its final message, never a comment on the way or an earl
 
 test.skipIf(process.platform !== "linux")("the unit enforces the new total while its agent is down", async () => {
   const a = await agent({ heartbeatSec: 0.2 });
-  const t = a.turn({ runner: "command", prompt: "sleep 20", noPush: true, runtimeMaxSec: 3 });
+  // Give the child its own process group and make it survive the unit's initial SIGTERM.
+  const prompt = `set -m
+echo $$ > parent
+(trap '' TERM; echo "$BASHPID" > child; exec sleep 40) &
+wait`;
+  const t = a.turn({ runner: "command", prompt, noPush: true, runtimeMaxSec: 3 });
   const dir = a.turnDir(t), e = { thread: t.thread, epoch: t.epoch, turn: t.turn, maxSec: 5 };
   a.coord.extendReply = [{ ...e, epoch: e.epoch + 1 }, { ...e, turn: e.turn + 1 }, { ...e, maxSec: 1 }];
   await a.call("/start", t);
   await until(() => existsSync(join(dir, "runtime")));
+  const meta = readMeta(dir);
+  expect(commandRuntime({ ...meta, watchdog: undefined })).toBeUndefined();
+  const child = join(meta.wt, "child");
+  await until(() => existsSync(child));
+  const pids = [join(dir, "pid"), join(meta.wt, "parent"), child].map(file => Number(readFileSync(file, "utf8")));
+  const alive = (pid: number) => existsSync(`/proc/${pid}`);
+  expect(pids.every(alive)).toBe(true);
   await Bun.sleep(650);
   expect(existsSync(join(dir, "extend"))).toBe(false);
   a.coord.extendReply = [e];
   await until(() => Number(readFileSync(join(dir, "runtime"), "utf8")) === 5, 3000, "watchdog took extension");
   await a.agent.close();
+  await Bun.sleep(Math.max(0, meta.startedAt + 3500 - Date.now()));
+  expect(pids.every(alive)).toBe(true);
   await until(() => existsSync(join(dir, "reason")), 6500, "unit deadline");
+  await until(() => !pids.some(alive), 15_000, "unit and TERM-resistant descendant gone without agent");
   expect(readFileSync(join(dir, "reason"), "utf8").trim()).toBe("timeout");
   await a.restartAgent();
   expect(await until(() => a.coord.ends(t.thread)[0])).toMatchObject({ kind: "timeout", runtime: { maxSec: 5 } });

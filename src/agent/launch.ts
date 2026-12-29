@@ -201,9 +201,10 @@ export function closeInput(dir: string) {
 }
 
 // Fixed words and paths only. Never --collect: the plain unit plus the exit file keeps every ending readable.
-export function systemdRunArgs(o: { unit: string; dir: string; cwd: string; memoryMb: number; seconds: number; cpuQuota?: number; cpuWeight?: number }): string[] {
+export function systemdRunArgs(o: { unit: string; dir: string; cwd: string; memoryMb: number; seconds: number; watchdog?: boolean; cpuQuota?: number; cpuWeight?: number }): string[] {
   return [
-    "--user", "--quiet", `--unit=${o.unit}`, "-p", `MemoryMax=${o.memoryMb}M`, "-p", `RuntimeMaxSec=${o.seconds || "infinity"}`,
+    "--user", "--quiet", `--unit=${o.unit}`, "-p", `MemoryMax=${o.memoryMb}M`, "-p", `RuntimeMaxSec=${o.watchdog ? COMMAND_LIMIT_SEC : o.seconds || "infinity"}`,
+    ...(o.watchdog ? ["-p", "KillMode=control-group", "-p", "SendSIGKILL=yes"] : []),
     ...(o.cpuQuota ? ["-p", `CPUQuota=${Math.round(o.cpuQuota * 100)}%`] : []),
     ...(o.cpuWeight ? ["-p", `CPUWeight=${o.cpuWeight}`] : []),
     "-p", "TimeoutStopSec=10", `--working-directory=${o.cwd}`, "/bin/bash", join(o.dir, "run.sh"),
@@ -244,7 +245,7 @@ export async function launch(cfg: AgentConfig, s: StartTurn, wt: string): Promis
   if (mode === "systemd") {
     if (/[$%]/.test(dir + wt)) throw new Error(`a path with "$" or "%" cannot go on a systemd-run line: ${dir} ${wt}`);
     save();
-    const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: meta.watchdog ? COMMAND_LIMIT_SEC : s.runtimeMaxSec, cpuQuota: s.cpuQuota, cpuWeight: s.cpuWeight })]);
+    const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: s.runtimeMaxSec, watchdog: meta.watchdog, cpuQuota: s.cpuQuota, cpuWeight: s.cpuWeight })]);
     if (!r.ok) {
       // It may have started the unit all the same (a timeout), so the turn counts as not started only when run.sh never
       // began (its first act is the lock) and cannot any more: the request never reached systemd, or the unit is stopped or
