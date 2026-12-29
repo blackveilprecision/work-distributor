@@ -189,7 +189,7 @@ Releasing writes no report.
 
 A session that runs many threads at once (an "orchestrator") worked best with these habits:
 - **Never poll.** Submit, then end the turn or do other work. Reports wake the session (with the channel) or show up on
-  the next prompt. A loop over `wd status` or `wd reports --wait` inside a session only burns context.
+  the next prompt. A loop over `wd status` or `wd reports --wait` inside a plugin session only burns context; without the channel the hook shows them at the next prompt, and `wd reports --wait` is for an external caller that has neither (README, Waiting for reports).
 - **Check in on long turns, rarely.** wd reports dead, lost and stalled threads itself; it cannot tell busy from
   busy on the wrong thing. About every 20 min while a turn runs longer than expected, look once at `wd queue` (each
   running thread's latest step) and steer with `wd send` (`--now` if it is wasting time) only when that contradicts
