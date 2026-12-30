@@ -37,9 +37,11 @@ export async function backup(s: Scheduler, config: string): Promise<void> {
     if (!h) throw new Error("no such host");
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { mode: 0o700 });   // the copy holds tokens
+    // Give the large upload the unused time of the small one, with room before the next round.
+    const signal = AbortSignal.timeout(BACKUP_MS - 30_000);
     copyDb(s.db, copy);
     for (const [name, file] of [["wd.sqlite", copy], ["coord.json", config]]) {
-      const r = await fetch(`${h.url}/backup/${name}`, { method: "POST", headers: { authorization: `Bearer ${h.token}` }, body: Bun.file(file), signal: AbortSignal.timeout(120_000) });
+      const r = await fetch(`${h.url}/backup/${name}`, { method: "POST", headers: { authorization: `Bearer ${h.token}` }, body: Bun.file(file), signal });
       if (!r.ok) throw new Error(`agent ${r.status}: ${(await r.text()).slice(0, 200)}`);
     }
     s.db.setMeta("backup", String(s.now()));
