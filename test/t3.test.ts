@@ -87,7 +87,7 @@ test("different stale run views cannot claim the same completion", async () => {
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
-test("only a sole awaited watch on a linked PR permits a waiting recipient", async () => {
+test("only distinct awaited watches on linked PRs permit a waiting recipient", async () => {
   const pr = { host: "github.com", repository: "acme/shop", number: 42, watching: true };
   const task = { kind: "monitor", awaited: true, taskId: "pull-request-watch:github.com/acme/shop#42" };
   const detail = { ...view, status: "waiting", projectId: "project", updatedAt: "now", pullRequests: [pr] };
@@ -104,17 +104,26 @@ test("only a sole awaited watch on a linked PR permits a waiting recipient", asy
   for (const change of [{activeRunId:"busy"}, {pendingRequestCount:1}, {queuedMessageCount:1}, {pendingQuestionRequestIds:["q"]},
     {title:"HELD"}, {archived:true}, {pullRequests:[{...pr,watching:false}]}])
     expect(idle(read({},change), thread)).toBe(false);
+  const other = { ...pr, repository: "acme/tools" };
+  const second = { ...task, taskId: "pull-request-watch:github.com/acme/tools#42" };
+  const pair = (patch = {}, change = {}) => read({pendingBackgroundTasks:[task,second], ...patch},
+    {pullRequests:[pr,other], ...change});
+  expect(idle(pair(), thread)).toBe(true);
+  for (const extra of [{...second,kind:"subagent"}, {...second,awaited:false}, {...second,taskId:"unknown"}, {...task}])
+    expect(idle(pair({pendingBackgroundTasks:[task,extra]}), thread)).toBe(false);
+  expect(idle(pair({}, {pullRequests:[pr,{...other,watching:false}]}), thread)).toBe(false);
+  expect(idle(pair({waitingForInput:true}), thread)).toBe(false);
   const dir = mkdtempSync(join(tmpdir(), "monitor-"));
   try {
     const messages: string[] = [];
     const run = (show: () => Record<string, unknown>) =>
       deliver(thread, dir, async () => [report], show, s => { messages.push(s); });
     let calls = 0;
-    await run(() => read({}, {pendingRequestCount:calls++}));
+    await run(() => pair({}, {pendingRequestCount:calls++}));
     expect(messages).toHaveLength(0);
-    await run(() => read());
-    await run(() => read());
+    await run(() => pair());
+    await run(() => pair());
     expect(messages).toHaveLength(1);
-    expect(pr.watching).toBe(true);
+    expect(pr.watching && other.watching).toBe(true);
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });

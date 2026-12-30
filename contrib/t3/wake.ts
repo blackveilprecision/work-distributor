@@ -12,10 +12,11 @@ type View = Record<string, unknown>;
 function monitorOnly(t: View) {
   const tasks = t.pendingBackgroundTasks;
   if (t.status !== "waiting" || t.waitingForInput !== false || t.blockedOnThreadWait !== false ||
-      !Array.isArray(tasks) || tasks.length !== 1 || !Array.isArray(t.pullRequests)) return false;
-  const task = tasks[0];
-  return task?.kind === "monitor" && task.awaited === true && t.pullRequests.some(pr =>
-    pr?.watching === true && task.taskId === `pull-request-watch:${pr.host}/${pr.repository}#${pr.number}`);
+      !Array.isArray(tasks) || tasks.length === 0 || !Array.isArray(t.pullRequests)) return false;
+  const watches = new Set(t.pullRequests.filter(pr => pr?.watching === true)
+    .map(pr => `pull-request-watch:${pr.host}/${pr.repository}#${pr.number}`));
+  // Consume each match once so duplicate task IDs fail closed.
+  return tasks.every(task => task?.kind === "monitor" && task.awaited === true && watches.delete(task.taskId));
 }
 
 export function idle(t: View, id: string) {
