@@ -9,13 +9,24 @@ import type { Report } from "../../src/shared/types";
 export { inbox };
 
 type View = Record<string, unknown>;
+function monitorOnly(t: View) {
+  const tasks = t.pendingBackgroundTasks;
+  if (t.status !== "waiting" || t.waitingForInput !== false || t.blockedOnThreadWait !== false ||
+      !Array.isArray(tasks) || tasks.length !== 1 || !Array.isArray(t.pullRequests)) return false;
+  const task = tasks[0];
+  return task?.kind === "monitor" && task.awaited === true && t.pullRequests.some(pr =>
+    pr?.watching === true && task.taskId === `pull-request-watch:${pr.host}/${pr.repository}#${pr.number}`);
+}
+
 export function idle(t: View, id: string) {
-  return t.threadId === id && t.status === "completed" && t.activeRunId === null &&
+  const monitor = monitorOnly(t);
+  return t.threadId === id && (t.status === "completed" || monitor) && t.activeRunId === null &&
+    !t.waitingForInput && !t.blockedOnThreadWait &&
     typeof t.latestRunId === "string" && !!t.latestRunId &&
     t.archived === false && t.snoozed === false && t.settled === false &&
     typeof t.title === "string" && !/(^|[^a-z0-9])(retired|held|hold|paused)($|[^a-z0-9])/i.test(t.title) &&
     t.pendingRequestCount === 0 && !Object.entries(t).some(([k,v]) =>
-      /pending/i.test(k) && (Array.isArray(v) ? v.length : !!v));
+      !(monitor && k === "pendingBackgroundTasks") && /pending|queued/i.test(k) && (Array.isArray(v) ? v.length : !!v));
 }
 
 function t3(args: string[], input?: string) {
@@ -51,8 +62,20 @@ export function receipts(dir: string) {
   }
 }
 
+// The CLI summary identifies awaited tasks. Show carries the active run and approval count.
+export function readThread(thread: string, read = (args: string[]) => JSON.parse(t3(args))) {
+  const t: View = read(["show", "--json", "--messages", "1", thread]).thread;
+  if (t.status !== "waiting") return t;
+  if (t.threadId !== thread || typeof t.projectId !== "string" || typeof t.updatedAt !== "string") return {};
+  const rows: View[] = read(["list", "--json", "--project", t.projectId]);
+  const row = rows.find(r => r.threadId === thread && r.projectId === t.projectId);
+  if (!row || row.status !== t.status || row.latestRunId !== t.latestRunId ||
+      row.updatedAt !== t.updatedAt || row.snoozed !== false || row.settled !== false) return {};
+  return { ...row, ...t };
+}
+
 export async function deliver(thread: string, dir: string, pending: () => Promise<Report[]>,
-  show = () => JSON.parse(t3(["show", "--json", "--messages", "1", thread])).thread as View,
+  show = () => readThread(thread),
   send = (text: string) => { t3(["send", thread, "-"], text); }) {
   const caller = inbox(thread);
   const hold = join(dir, "hold");
