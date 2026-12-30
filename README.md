@@ -1,259 +1,120 @@
-# wd: work distributor
+# wd · Work Distributor
 
-`wd` is a queue for coding-agent jobs that spreads them across your machines. A job, called a thread, is a Claude Code, Codex or pi session, or a plain command with no model.
+Run coding agents and shell commands across your own Linux and macOS machines. Submit a job once and let **wd** find a host with room, run it in a fresh Git worktree, and deliver the result to your inbox.
 
-1. An agent or a person **submits** a thread: a repo, a git ref and a prompt (or a command).
-2. wd holds it until a host has room, then runs it there headless (`claude -p`, `codex exec`, `pi -p` or `bash`) in its own git worktree.
-3. When the turn ends, wd pushes the work branch (commands and `--verdict` reviews push nothing) and sends a **report** back to whoever submitted it.
+[Install](#install) · [Try it locally](#try-it-on-one-machine) · [Connect machines](docs/guide.md#setup) · [CLI reference](docs/guide.md#cli) · [Examples](docs/examples.md)
 
-The submitter never waits or polls. Reports arrive on their own: in a Claude Code session through the bundled plugin, or anywhere else through a webhook or the CLI.
-
-wd only runs work and reports on it. It does not plan, review, open PRs or merge. Those belong to whatever submits the work.
-
-```mermaid
-flowchart TB
-    orch["Orchestrator<br/>Claude session with the wd plugin, a service, or the CLI"]
-    coord["wd coord<br/>queue · placement · reports · SQLite"]
-    a1["wd agent (Linux)"]
-    a2["wd agent (Linux)"]
-    a3["wd agent (macOS)"]
-    origin[("git origin")]
-
-    orch -- "submit, send, cancel" --> coord
-    coord -. "reports: channel, hook, webhook" .-> orch
-    coord -- "start / stop" --> a1 & a2 & a3
-    a1 & a2 & a3 -. "heartbeats, events, turn ends" .-> coord
-    a1 & a2 & a3 -- "push work branch" --> origin
+```sh
+# On a configured queue, run a test suite and review a commit on the same revision.
+wd submit acme/shop "bun install && bun test" --runner command --memory 2G --ref "$SHA"
+wd submit acme/shop "Review this commit against its parent." --runner codex --verdict --ref "$SHA"
+wd queue
 ```
 
-Each agent runs its threads in their own git worktrees and pushes their work branches to origin.
+Use a registered repository and set `SHA` to the full commit hash. Each job gets its own report. Neither of these jobs pushes a branch.
 
-## How it works
-- **Coordinator (`wd coord`):** one process holding the queue in SQLite.
-  - Every few seconds it places queued threads. Each thread goes to the host it would run fastest on (each host's measured single-core speed and idle cores, shared with the turns already there), among hosts that have every label the thread requires (each host's name is one of its labels, so `requires: ["gpu-box"]` pins a thread), pass the repo's doctor check, and have room for the thread's memory estimate, which comes from the peak memory of the repo's recent turns. CPU works like Kubernetes requests: each turn requests cores (measured from the repo's recent turns), and a host takes new turns only while the requests there fit in its cores. On Linux, CPU pressure (the share of time tasks wait for a CPU) is the safety net: at 40% nothing new starts there, and at 80% running turns are paused, lowest priority first. macOS reports no pressure, so there a 1-minute load above 1.5 times the cores stops new starts instead. The first thread that fits nowhere holds the host that will have room for it soonest, so a stream of small threads cannot keep a heavy one waiting.
-  - It stores reports until they are acknowledged.
-- **Agent (`wd agent`):** one per host.
-  - It keeps a mirror of each repo and creates a worktree per thread.
-  - It runs each turn as a headless process of the thread's runner (`claude -p`, `codex exec`, `pi -p`, or `bash` for a command), contained in a systemd user unit with memory and time limits on Linux, or in its own process tree on macOS.
-  - It streams the turn's events to the coordinator, pushes the branch (fast-forward only), and heartbeats its free memory, disk and running turns.
-- **Turns:**
-  - A thread is one Claude, Codex or pi session. Its first turn runs the prompt; `send` adds follow-up turns that resume the same session on the same host.
-  - After each turn the thread is `idle` with its worktree kept, until it is released.
-  - A command, a `--verdict` review or a `--once` thread has one turn and takes no follow-ups.
-- **Failures are reported and never retried:**
-  - a turn with no output and no CPU for 20 min (`stalled`);
-  - a launch error or an out-of-memory kill (`failed`).
-  - The one exception is a turn killed by a host restart or a host that stops heartbeating: it is resumed once on the same host when the host is back. Follow-ups wait for their host too; a host removed with `wd host rm` ends them `lost`.
-  - Retrying anything else is the submitter's decision. Once a turn has run, the worktree is kept for the thread's `ttl`, so a `send` can go on where the turn stopped.
+| What you want | Runner | What comes back |
+| --- | --- | --- |
+| Fix a bug and ask for follow-up changes | Claude Code (default), Codex or pi | A reply and a work branch you can inspect |
+| Review a specific commit | Claude Code or Codex with `--verdict` | An approve or reject verdict with the commit and findings |
+| Build, test or run a script | Bash with `--runner command` | Exit status and the end of the output |
 
-The full protocol, the placement rules and the config reference are in [docs/how-it-works.md](docs/how-it-works.md).
+> [!IMPORTANT]
+> Workers run as the host user. A Git worktree separates checkouts but provides no security sandbox. Use trusted callers and repositories, and keep WD on a private network. [Worker permissions](docs/guide.md#what-a-worker-session-gets)
 
 ## Install
-On the machine you run the setup commands from (the other machines get the binary from the installers below):
+
+With Homebrew on macOS or Linux, run
 
 ```sh
-# Homebrew (macOS, or Linux with Homebrew)
 brew tap blackveilprecision/wd https://github.com/blackveilprecision/work-distributor
 brew install blackveilprecision/wd/wd
-
-# or a release binary: wd-darwin-arm64, wd-darwin-x64, wd-linux-x64 or wd-linux-arm64
-curl -fsSL -o ~/.local/bin/wd https://github.com/blackveilprecision/work-distributor/releases/latest/download/wd-darwin-arm64
-chmod +x ~/.local/bin/wd
-
-# or from source, with Bun 1.3 or newer: `wd` below is then dist/wd
-git clone https://github.com/blackveilprecision/work-distributor && cd work-distributor
-bun install && bun run build && export PATH="$PWD/dist:$PATH"   # from a checkout; skip with an installed wd
 ```
 
-From a source checkout, the installers build each machine's binary from it. An installed `wd` copies itself to machines of its own platform and has the others download the same version from the GitHub release.
+Or download the [latest release](https://github.com/blackveilprecision/work-distributor/releases/latest) for Linux or macOS (arm64 or x64). Make the binary executable and put it on your `PATH` as `wd`.
 
-## Requirements
-- On every host that runs threads:
-  - `git`;
-  - the `claude` CLI, which the installer needs. For Claude threads it must be logged in and work headless (`claude -p "ok"` must succeed in a clean environment);
-  - for Codex threads, the `codex` CLI, logged in (`codex login status` must succeed);
-  - a GitHub login for pushes: `gh auth login` there (the installer copies its token), or pass `--git-token-file`.
-- For a host or coordinator other than the machine you are on: key-based `ssh <host>` that works without a prompt, and `scp`.
-- Linux hosts need systemd (the installer enables user lingering). WSL2 works as a Linux host for the coordinator or an agent once systemd is on (`[boot]` `systemd=true` in `/etc/wsl.conf`, then `wsl --shutdown`) and the other machines can reach it: run Tailscale inside WSL, or use WSL's mirrored networking. A Windows machine that sleeps takes WSL with it, so it suits the coordinator or an agent only if it stays awake. macOS hosts run wd as a LaunchAgent in the logged-in user's session, which is what gives `claude` access to its keychain login, so someone must be logged in there.
-- The machines must reach each other, for example over Tailscale. wd uses bearer tokens but no TLS, so keep it on a private network. With Tailscale running, the installers pick each machine's tailnet address by themselves.
-
-## Setup
-Run these in order, with `wd` installed as above. `<ssh-host>` is anything `ssh` accepts; the word `local` means this machine and needs no ssh.
+<details>
+<summary>Build from source with Bun 1.3 or newer</summary>
 
 ```sh
-# 1. Install the coordinator on one always-on machine.
-wd coord install <ssh-host|local> [--listen <ip>:7780]
-
-# 2. Register the repos threads may run on.
-wd repo add acme/shop --doctor "bun --version"
-
-# 3. Install an agent on every machine that should run threads (this one included, with `local`).
-wd host install <ssh-host|local> [--label gpu]...
-wd hosts                    # each host should say ok (and its wd version), or give the reason it was refused
-wd hosts --repo acme/shop   # per host: eligible, or why its threads would not go there (a failing doctor, no room, ...)
-
-# 4. Install the plugin for the Claude Code sessions that will submit work. It runs `wd mcp`, so `wd` must be on PATH in
-#    those sessions (brew's, or ~/.local/bin, where the `local` installs above put it).
-#    See "From a Claude Code session" for which channel flag to use.
-claude plugin marketplace add blackveilprecision/work-distributor   # or the path of a checkout
-claude plugin install wd@wd
-claude --channels plugin:wd@wd                               # with the managed settings below
-claude --dangerously-load-development-channels plugin:wd@wd  # without them
+git clone https://github.com/blackveilprecision/work-distributor
+cd work-distributor
+bun install && bun run build
+export PATH="$PWD/dist:$PATH"
 ```
 
-What the commands do:
-- **`wd coord install`** builds the binary for that machine and copies it to `~/.local/bin/wd`. If there is no `~/.config/wd/coord.json` there, it writes one with a random `callerToken`, listening on the machine's Tailscale address (or `127.0.0.1` without Tailscale) on port 7780. It installs and starts a systemd user unit `wd-coord` (Linux) or the LaunchAgent `wd.coord` (macOS). Finally it writes this machine's `~/.config/wd/client.json` (`url`, `token`) so that the other `wd` commands work. It leaves out `caller` on purpose: a fixed one would give every Claude Code session on the machine, in every project, the same inbox. It never overwrites an existing `client.json`; it prints the values instead, and warns when the file (or `WD_CLIENT_CONFIG`) points at a different coordinator, because `wd host install` registers hosts with whatever coordinator the client config names.
-- **`wd repo add <owner/name>`** registers a repo with the coordinator. The URL defaults to `https://github.com/<owner/name>.git`; use `--url` for anything else, `--ref` for the default branch (`main`), `--doctor <cmd>` for a command a host must pass in the repo before it gets its threads, `--require <label>` for host labels every thread needs. `wd repo ls` and `wd repo rm <owner/name>` list and remove. Repos can also be listed in `coord.json`; those win over registered ones.
-- **`wd host install`** registers the host with the coordinator (which creates its token), builds and copies the binary, writes `~/.config/wd/agent.json` on the host, and installs and starts the `wd-agent` systemd user unit or the `wd.agent` LaunchAgent. It finds `claude` on the host's login PATH (`--claude <path>` overrides). When the host has `gh` logged in, it writes the token to `~/.config/wd/git-token` there (mode 600) for pushes and says so; `--git-token-file` uses a file you already have instead. It then waits up to a minute for the host to report `ok`. `--name` sets the host name (default: the ssh host, or this machine's hostname for `local`), and `--agent-url` the URL the coordinator reaches the agent at (default `http://<tailscale ip>:7781`; a remote host without Tailscale needs `--agent-url`, because its ssh name may not resolve from the coordinator). It probes the host with the host's own login shell (bash or zsh), so Homebrew and `~/.local/bin` tools are found. On a remote host without a `~/.config/wd/client.json` it writes one with this machine's coordinator url and token (no `caller`), so sessions there can submit and read reports. Registering creates a new token for the host; the coordinator never returns an existing token.
+From a checkout, the installers build binaries for the target machines. An installed WD copies itself to matching platforms and uses the same release for other platforms.
 
-**Several Claude accounts.** Run `claude setup-token` once per subscription and save each token as `~/.config/wd/accounts/<name>.token` (mode 600) on the machine you install from; `wd host install` copies them to the host, replacing its copies. Session-billed threads are then spread over those accounts. When one reaches its usage limit, only that account is held and its threads go on under another one; wd waits only when every account on a host is held. An account with usage credits (extra usage) keeps running past its limit and is not held. `wd hosts` lists each host's accounts and any not ok there (`held until`, `unhealthy`: the login check, which uses the first account, fails; `absent`: another host has it, this one has no token; `disabled`: you renamed it `<name>.token.disabled`, which wd never undoes). An account going absent or unhealthy is reported once to callers with work that could go there. A turn stopped on a usage limit says so, and which account a `wd send` would continue on and when. A host with tokens needs no `claude` login of its own.
-
-Both installers can be run again at any time to upgrade the binary and restart the service. For an agent `wd host update <host>` is enough: it installs the coordinator's release there, and `--back` returns to the one before. No agent changes its release by itself. Open Claude Code sessions get the new `wd_*` tools from the coordinator without restarting. They leave an existing `coord.json` or `agent.json` alone (delete the `agent.json` to register the host again). The commands that read the coordinator's address use `~/.config/wd/client.json`, or `WD_URL`, `WD_TOKEN` and `WD_CALLER`, or the file named by `WD_CLIENT_CONFIG`.
-
-### Submitting from another machine
-Copy the `client.json` that `wd coord install` wrote (its `url` must be reachable from there) to `~/.config/wd/client.json`. The caller names the inbox: reports go to the caller that submitted the thread. By default it is `<hostname>:<project directory>` (the Claude Code session's project, even after a `cd`), so each project has its own inbox, and `wd submit` warns when nothing listens to the inbox it used; set `WD_CALLER` or pass `--caller <name>` to any command to choose one. Adding `caller` to `client.json` makes every session on that machine share one inbox.
-
-The caller token is an admin credential: whoever holds it can submit and cancel threads, register and rotate hosts and repos, and point a registered host at another URL. Copy it only to machines you trust.
-
-### Without the installers
-`wd coord` runs the coordinator and `wd agent` an agent from the files `~/.config/wd/coord.json` and `~/.config/wd/agent.json` (or `--config <file>`). The keys are in [docs/how-it-works.md](docs/how-it-works.md#configuration). Hosts and repos can be registered with the API (`PUT /hosts/<name>`, `PUT /repos/<id>`) or listed in `coord.json`.
+</details>
 
 ## Try it on one machine
-Everything on this machine, on `127.0.0.1` and its own data directory. It does not touch `~/.config/wd` or `~/.wd` and needs no ssh, no Tailscale and no installed service. It runs the real `claude` (a small task on `--model haiku` costs a few tenths of a cent), so it needs a logged-in one. Set `D` to any empty directory; `--port-base N` uses ports N and N+1 (default 17780, 17781).
+
+Run a command against a temporary local Git repo. This trial uses Git, Python 3 and WD on macOS or [Linux with systemd](docs/guide.md#requirements). It needs no GitHub account, model login or installed WD service.
+
+On Linux, [host checks](docs/how-it-works.md#host-checks) require cgroup v2 and a systemd user session with lingering enabled. Check for `/sys/fs/cgroup/cgroup.controllers` and run `loginctl show-user "$USER" -p Linger`. If it says `Linger=no`, `loginctl enable-linger` enables it beyond this trial. Use `loginctl disable-linger` afterward only if you changed it and no other service needs it.
+
+**1. Start a private queue.** Use a fresh shell for the trial. The coordinator and agent listen on loopback ports 17780 and 17781. The Python step disables model login probes only in the trial.
 
 ```sh
-D=~/wd-trial
-bun install && bun run build && export PATH="$PWD/dist:$PATH"   # from a checkout; skip with an installed wd
-wd init-local $D                          # writes coord.json, agent.json and client.json there, and prints these commands
-export WD_CLIENT_CONFIG=$D/client.json    # now, before any other wd command: without it wd talks to ~/.config/wd, a real install if you have one
-nohup wd coord --config $D/coord.json >$D/coord.log 2>&1 & echo $! >$D/coord.pid
-nohup wd agent --config $D/agent.json >$D/agent.log 2>&1 & echo $! >$D/agent.pid
-wd hosts                                  # "local" says ok after a few seconds
-
-# A repo to work on: any git repo with at least one commit (an empty repo fails: no ref to branch from).
-git init -q --bare -b main $D/origin.git
-git clone -q $D/origin.git $D/seed && (cd $D/seed && git commit -q --allow-empty -m seed && git push -q origin HEAD:main)
-wd repo add trial/hello --url file://$D/origin.git
-wd submit trial/hello "Create hello.txt containing hi, commit it, reply done." --model haiku --tag try
-wd ls                                     # the thread goes queued, running, idle (about 5 s)
-wd reports                                # the report: state "idle", isError false, pushed true
-git -C $D/origin.git branch               # the work branch wd/<id> is there
+D=$(mktemp -d)
+unset WD_URL WD_TOKEN
+export WD_CLIENT_CONFIG="$D/client.json"
+wd init-local "$D"
+python3 - "$D/agent.json" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+config = json.loads(path.read_text())
+config.update(claude="/usr/bin/false", codex="/usr/bin/false")
+path.write_text(json.dumps(config))
+PY
+wd coord --config "$D/coord.json" >"$D/coord.log" 2>&1 &
+coord_pid=$!
+wd agent --config "$D/agent.json" >"$D/agent.log" 2>&1 &
+agent_pid=$!
 ```
-Use a shell where you do not later run the real installers, or `unset WD_CLIENT_CONFIG` first: `wd coord install` and `wd host install` also read it. In two terminals, run the two `wd coord`/`wd agent` lines without the `nohup` and the redirects.
 
-- **The repo id** (`trial/hello`) is only a name: `wd repo add` and `wd submit` must use the same one. Without `--url` it means `https://github.com/<id>.git`.
-- **Success:** `wd reports` prints JSON. A finished turn is a report with `"state":"idle"`, `"isError":false` and `"pushed":true`; `message` is claude's final text, cut at 16,000 characters, with `"truncated":true` when it was cut (`wd status <id> --full` prints the whole text). `wd reports` lists the reports not yet acknowledged; `wd ack <report id>` clears one and prints nothing. `wd status <id>` and `wd release <id>` print JSON as well.
-- **Follow-ups:** `wd send <id> "..."` to a running thread delivers the message into the running turn, which reads it after its current tool call and carries on in the same turn; it prints `{"queued":1,"state":"delivered"}`. A message the turn cannot take any more (it is ending, or a Codex or pi turn) prints `"state":"queued"` and becomes a follow-up turn, as does a send to an idle thread; every message queued before the next turn starts goes into it, oldest first. A message to a thread that is still queued joins its first turn. `wd send --now <id> "..."` stops a running turn (background work included) and starts the follow-up at once in the same session; the stopped turn writes no report. The turn starts on the next scheduler tick (a few seconds), and until then the thread still says `idle`. So do not poll for `idle`: wait for a new report (`wd reports --wait`), or for `turns` in `wd status` to go up.
-- **Queued and not starting:** a thread stays `queued` when the host is under a placement floor: less than 20 GB free disk (or 5% of the disk, if larger), or less than the memory estimate plus 2048 MB available, the CPU requests of its turns already filling its cores, CPU pressure of 40% or more on Linux (a 1-minute load above 1.5 times its cores on macOS), a turn paused there for overload, or while the host is held for an earlier thread. `wd queue` says which. That is normal: the thread starts when room frees, so don't hold work back for it. Only a wait no host can clear by itself (disk floor, no host with the label, a usage-limit hold, hosts lost, draining, in an off-window or reserved for another caller) sends the caller a report after 15 min. `--max-load` is a wait that clears by itself. `wd hosts` shows `requested=` (cores requested by running turns / cores), `cpu=` (% busy), `load=`, `paused=`, `mem=` (used/total) and `disk=` (GB and % free); CPU pressure is in `wd hosts --json`. On a busy machine lower them in `$D/coord.json`, for example `"floors": {"diskFreeGb": 10, "diskFreePct": 2, "memReserveMb": 512, "loadPerCore": 3}`, and restart the coordinator.
-- **Stopping:** `kill $(cat $D/coord.pid $D/agent.pid)`; the agent can take a few seconds to exit. Running turns are not stopped by this.
-- **Starting over:** delete `$D`. Claude Code also keeps its own session files for the worker's worktrees outside it, in `~/.claude/projects/` (directories whose name contains the `$D` path) and in its temp directory.
-- Pushing to GitHub needs a token: add `"gitTokenFile": "/path/to/token"` to `agent.json`. A `file://` repo needs none.
-- The agent name is `local`. Its `claude` is the first one found on PATH. `init-local` never rewrites an initialised directory.
-
-## Usage
-For worked examples from real sessions (handing off a fix, reviews, follow-ups, stuck threads), see [docs/examples.md](docs/examples.md).
-
-### CLI
-`wd --help` lists the commands, and `wd <command> --help` (or `wd help <command>`) explains one with each of its options.
+**2. Give the queue a repo.** After a few seconds, run `wd hosts` and look for `local` with status `ok`. Claude and Codex will be unavailable by design. If the host fails to register, check `$D/coord.log` and `$D/agent.log` for errors such as occupied ports.
 
 ```sh
-wd submit acme/shop "Fix the failing date test in src/date.ts and commit the fix." --model sonnet --tag date-fix
-wd submit acme/shop "Redesign the order sync." --model opus --effort high   # --effort low|medium|high|xhigh|max;
-                            # default: the host's settings for the model. pi threads get it as --thinking
-wd submit acme/shop "Port the parser." --max-load 8
-                            # start only on a host whose load= is at most 8; wd queue says "worker-a: load 12 > 8"
-wd submit acme/shop "Review the diff." --once        # one turn and no more: no sends, never resumed; it survives 10 minutes without its host
-wd submit acme/shop "Run the big build." --hold-memory   # its memory estimate stays reserved until it ends, also after the peak
-wd submit acme/shop "Check the build." --no-push     # nothing it commits leaves its host, also not at release (kept there on refs/wd/left/<id>/)
-wd ls                       # this caller's threads
-wd status <id> [--full]     # --full: every turn's whole message (reports cut them at 16,000 chars); load: the host's load over the latest turn; pausedSec, pauses: its overload pauses
-wd send <id> "Also add a regression test."   # or `wd send <id> -` to read it from stdin
-wd reports --pending        # unacknowledged reports
-wd reports --wait           # block until there is one, print it, exit 0
-wd ack <report id>
-wd release <id>             # remove the worktree; the branch stays pushed; no report (you asked for it)
-wd cancel <id>
-wd revive <id>              # a failed, stalled or lost thread whose worktree is still there: idle again (a send does this too)
-wd priority <id> [--off]    # move a queued thread ahead (or back) without losing its queued follow-ups; a running one is paused last on an overloaded host
-wd billing <id> api|session # switch who pays for a thread's next turns
-wd hosts [--repo <owner/name>]   # --repo: per host, why a thread of that repo would not start there
-wd host drain <host> [--undo]    # start no new turn there (before a reboot); wait for run=0. Ends after two hours unless run again
-wd freeze --allow <id,...>       # hold everything: only these threads start turns; no ttl, stall stop or release; ends after two hours unless run again, or with --undo
-wd host reserve <host> --caller <caller> [--undo]   # start only that caller's threads there; ends after two hours unless run again
-wd host update <host> [--back]   # put the host on the coordinator's release, or back on the one before
-wd pause <owner/name> [--note <text>] [--undo]   # start no turn of one project; has no end, so every status names it first
-wd host schedule <host> --off 21:00-07:00 [--tz Europe/Berlin] [--margin 60] [--undo]
-                                 # a daily off-window: no new turn inside it, nor within --margin minutes before it
-wd host rm <host>                # unregister a drained host, then stop its wd-agent service (wd.agent on macOS)
-wd queue [--json]           # every caller: queued threads and why they wait, pending follow-ups, idle threads,
-                            # what runs on each host and the last thing each running thread did,
-                            # and callers with reports unacknowledged for over 30 min
-wd usage [--since 'YYYY-MM-DD HH:MM'] [--json]   # since then (default midnight): when queued work waited with no or fewer
-                            # turns running, and why (account hold, host state, floors, no ready work, unknown), totals per reason
-wd hold [--clear]           # usage-limit holds (per account) from Claude's reset time; --clear ends them after an early reset
-wd tail <id> [-n 20] [--turn n] [-f]   # a turn's recent steps: tool calls, text, results; -f follows until it ends
-wd repo add <owner/name> [--url u] [--ref r] [--doctor cmd] [--require label]...
-wd repo ls
-wd repo rm <owner/name>
+git init -q -b main "$D/demo"
+git -C "$D/demo" -c user.name=Demo -c user.email=demo@example.org -c commit.gpgSign=false commit -q --allow-empty -m "First commit"
+wd repo add trial/demo --url "file://$D/demo"
+wd submit trial/demo 'git log -1 --format=%s' --runner command --memory 256M
+wd reports --wait
 ```
-Every command takes `--caller <name>` in place of `WD_CALLER`.
 
-### Codex, commands and reviews
-`--runner` picks what runs a thread: `claude` (default), `pi`, `codex` (Codex CLI, on its own login) or `command` (the prompt run with bash, no model). A thread only goes to a host that has its runner; `wd hosts` shows the Codex version, or why Codex is not ready. A host whose Claude login fails still takes Codex and command threads. Neither of these needs a recipe in the repo:
+**3. Read the result.** Look for `"state":"done"` and `First commit` in the report. Run `wd ack <report-id>` with the report’s numeric ID after reading it. If the job stays queued, `wd queue` explains why. See [placement and resource limits](docs/how-it-works.md#placement).
+
+**4. Stop the trial.** Once the job finishes, run the following in the same shell. The printed directory contains the repo, logs, queue database and trial tokens. Delete that directory when finished and close the trial shell.
 
 ```sh
-# a Codex review of one commit (its full hash), answered as data
-wd submit acme/shop "Review this commit against its parent." --runner codex --verdict --ref <sha>
-# a full check, no model
-wd submit acme/shop "bun install && bunx tsc --noEmit && bun test" --runner command --memory 16G --max-time 2h --size heavy
-```
-- **`--verdict`** (claude, codex): the answer is `{verdict: "approve"|"reject", commit, findings: [{file, case, decision}]}`, shown in the report and in `wd status`. `commit` must be the commit the job started from, and a reject needs a finding; otherwise the job fails with `no valid verdict: …`. A rejecting job is still `done`.
-- **`--runner command`**: `--memory` is what WD reserves for it and caps it at (macOS hosts have no cap); `--max-time` is its longest time (default the coordinator's `runtimeMaxSec`), and being quiet does not stop it. `--size heavy` starts it with up to 8 cores instead of 2, until five such commands of the repo are measured. Exit 0 is `done`, anything else `failed` with `exit N`. `wd tail` follows its output; the report carries the end of it, and of a failed one the host keeps the whole of it in `~/.wd/turns/<thread>-<epoch>-<turn>/out.jsonl` until its worktree is released (`wd release`, or the ttl).
-- **`wd extend <id> --max-time 3h`** requests three hours **total from launch** for a running Linux command. Repeating the same total is safe. Allow several heartbeats and check `wd status <id>`. Only `runtime.maxSec` is confirmed. `runtime.elapsedMs` shows time used at the latest live heartbeat, measured by the watchdog clock. While `runtime.pending` is true, the earlier limit may still stop the command. Wait for confirmation before asking for more. Requires a new agent and a command launched with its watchdog. The largest extension total is 168h. macOS and older turns keep their original limits. Agent updates and rollbacks wait until watchdog commands finish.
-- Both run once and push nothing.
-
-### Waiting for reports
-`wd reports --wait` blocks until the caller has an unacknowledged report, prints the pending reports as JSON and exits 0. It does not acknowledge them, so a watcher that is killed and started again loses nothing; `wd ack` them once handled. It retries while the coordinator is unreachable and exits 1 on a bad token. A program that wakes on its children's exits can run it as one, for example with herdr's `hc`, whose children do not inherit the caller's environment:
-```sh
-hc run --bg --name wdwatch -- wd reports --wait --caller "$WD_CALLER"
-hc wait --children any      # returns when a report arrives
+kill "$agent_pid" "$coord_pid"
+wait "$agent_pid" "$coord_pid"
+echo "$D"
 ```
 
-### From a Claude Code session (plugin)
-The plugin gives a session these tools:
-- `wd_submit`, `wd_send`, `wd_cancel`, `wd_release`, `wd_priority`;
-- `wd_status`, `wd_hosts`, `wd_queue` (why queued work waits, and the usage-limit holds);
-- `wd_inbox`, `wd_ack`.
+Ready for a coding task? Try a [Claude session with a local branch push](docs/guide.md#try-it-on-one-machine) or [install WD across machines](docs/guide.md#setup).
 
-It also brings a short skill. Reports reach the session in two ways:
-- **Channel:** pushed into the session as `<channel source="wd">` events, which wake an idle session.
-- **Hook backup:** on the next prompt, any report that wasn't acknowledged is added to the context.
+## How it works
 
-Step 4 of Setup installs it and starts a session with it.
-- Channels are a Claude Code research preview. With managed settings (`/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `/etc/claude-code/managed-settings.json` on Linux) that set `"channelsEnabled": true` and list wd in `"allowedChannelPlugins": [{"plugin": "wd", "marketplace": "wd"}]`, start sessions with `claude --channels plugin:wd@wd`. Otherwise `--dangerously-load-development-channels plugin:wd@wd` still works, but asks for confirmation on every start.
-- Without the flag, the tools and the hook still work; reports just arrive on your next prompt instead of waking the session.
-- Headless `claude -p` sessions can't receive channel events.
-- The plugin runs `wd mcp`, so `wd` must be on PATH. Otherwise, set the plugin's `WD_BIN` option with `claude plugin configure wd@wd`.
-
-### From a service
-Register a webhook for your caller:
-```sh
-curl -X PUT -H "authorization: Bearer $WD_TOKEN" -d '{"webhook":"http://..."}' $WD_URL/callers/orch:shop
+```mermaid
+flowchart LR
+    caller["CLI · plugin · service"] -->|submit| coord["Coordinator · SQLite"]
+    coord -->|dispatch| linux["Linux agent"]
+    coord -->|dispatch| mac["macOS agent"]
+    linux & mac -->|results| coord
+    coord -->|report| caller
 ```
-Reports are then POSTed to it and acknowledged when it returns a 2xx. You can also read `GET /reports?caller=…` or the SSE stream at `/reports/stream?caller=…`.
 
-## What a worker session gets
-- Its own worktree on branch `wd/<thread>`, created from the requested ref.
-- `--dangerously-skip-permissions`, with only user settings and no MCP servers.
-- A fixed environment with no GitHub tokens.
+- **Placement.** The coordinator checks runner availability, required labels, repo checks and capacity. Use `wd hosts --repo acme/shop` to see which hosts qualify.
+- **Follow-ups.** WD calls a job a *thread*. For an interactive coding thread, `wd send <id> "Add a regression test"` continues in the same worktree. `wd release <id>` removes the worktree and leaves the pushed branch in place.
+- **Delivery.** Use `wd reports --wait` for the next pending report, the [Claude Code plugin](docs/guide.md#from-a-claude-code-session-plugin) for session notifications, or a [webhook](docs/guide.md#from-a-service) for a service. Reports stay pending until acknowledged.
 
-wd pushes the thread's branch; the worker doesn't. The worker runs as the host user, so git and `gh` use that user's own GitHub login where the host has one (host setup, not wd). Send work that needs GitHub (tags, releases, `gh` calls) to hosts with a label for it (`requires`); the worker checks `gh auth status` and reports a failure. This is not a sandbox.
+You decide what to retry, open as a pull request or merge. See [scheduling and failure handling](docs/guide.md#how-it-works) and the [protocol and configuration reference](docs/how-it-works.md).
 
-## Herdr panel
-[contrib/herdr](contrib/herdr/README.md) has a panel for the [Herdr](https://herdr.dev) app that shows `wd queue` live: what waits and why, what each host is running and doing, and what is idle.
+## More ways to use WD
 
-## Development
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md).
+- [Worked examples](docs/examples.md) pair CLI commands with plugin calls.
+- [Herdr panel](contrib/herdr/README.md) shows the live queue and host activity.
 
-## License
-[MIT](LICENSE).
+[Contributing](CONTRIBUTING.md) · [Development rules](AGENTS.md) · [MIT license](LICENSE)

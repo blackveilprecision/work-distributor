@@ -21,8 +21,8 @@ bunx tsc --noEmit
 bun run build       # dist/wd
 ```
 
-`wd init-local` in the [README](README.md#try-it-on-one-machine) starts a coordinator and an agent on one machine, if you
-want to see a change working with a real `claude`.
+For a local smoke test, try the [command quickstart](README.md#try-it-on-one-machine) or the
+[Claude session and branch push](docs/guide.md#try-it-on-one-machine).
 
 ## Making a change
 - `src/shared/types.ts` is the contract between the coordinator, the agent and the clients: change it first.
