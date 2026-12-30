@@ -232,3 +232,15 @@ test("client calls wait out a coordinator that is restarting, but not forever", 
   } finally { server?.stop(true); }
   await expect(call(cfg, "GET", "/hosts", undefined, 1000, 0)).rejects.toThrow();
 });
+
+test("only opted-in T3 threads get a dedicated inbox, and explicit callers still win", () => {
+  const f = join(mkdtempSync(join(tmpdir(), "wd-route-")), "client.json");
+  writeFileSync(f, JSON.stringify({ caller: "ordinary", t3Threads: ["thread:a", "thread:b"] }));
+  const env = { WD_CLIENT_CONFIG: f, T3CODE_THREAD_ID: "thread:a" };
+  const a = loadCfg(env).caller;
+  expect(a).toMatch(/^t3-[0-9a-f]{32}$/);
+  expect(loadCfg({...env, T3CODE_THREAD_ID:"thread:b"}).caller).not.toBe(a);
+  expect(loadCfg({...env, T3CODE_THREAD_ID:"thread:c"}).caller).toBe("ordinary");
+  expect(loadCfg({...env, WD_CALLER:"existing"}).caller).toBe("existing");
+  expect(loadCfg({WD_CLIENT_CONFIG:f}).caller).toBe("ordinary");
+});

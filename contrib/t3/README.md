@@ -9,7 +9,7 @@ This optional client uses the existing WD report stream. It runs on the machine 
    T3CODE_THREAD_ID='thread:example' bun contrib/t3/wake.ts
    ```
 
-3. Copy the printed `t3-...` caller into the submitter's `--caller` argument or its `WD_CALLER` environment variable. Use that dedicated inbox for this thread only. A submission with `listening: true` confirms a subscriber or webhook exists, not that T3 accepted a message. Existing jobs keep their original inbox.
+3. For automatic routing, add the exact receiving thread ID to the `t3Threads` array in the submitter’s WD client configuration, for example `"t3Threads": ["thread:example"]`. Preserve the other fields. The client uses the dedicated caller only when `T3CODE_THREAD_ID` matches an entry. Explicit `--caller` and `WD_CALLER` still win. For older clients or shells outside T3, copy the printed `t3-...` caller into the submitter's `--caller` argument or its `WD_CALLER` environment variable. Use that dedicated inbox for this thread only. A submission with `listening: true` confirms a subscriber or webhook exists, not that T3 accepted a message. Existing jobs keep their original inbox.
 4. The thread gets report numbers for finished jobs and completed interactive turns. It should read `wd reports --caller CALLER`, act within its assignment and run `wd ack --caller CALLER ID` after handling each report. A foreground `wd reports --wait --caller CALLER` still works. Reading does not consume the report. An acknowledgment racing the last inbox check can produce a stale notice, so always re-read the inbox.
 
 Stop with Ctrl-C. Restart the same command to resume pending delivery. The listener never acknowledges reports. Missed messages and interrupted turns remain recoverable with `wd reports`.
