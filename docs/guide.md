@@ -50,7 +50,9 @@ What the commands do:
 Both installers can be run again at any time to upgrade the binary and restart the service. For an agent `wd host update <host>` is enough: it installs the coordinator's release there, and `--back` returns to the one before. No agent changes its release by itself. Open Claude Code sessions get the new `wd_*` tools from the coordinator without restarting. They leave an existing `coord.json` or `agent.json` alone (delete the `agent.json` to register the host again). The commands that read the coordinator's address use `~/.config/wd/client.json`, or `WD_URL`, `WD_TOKEN` and `WD_CALLER`, or the file named by `WD_CLIENT_CONFIG`.
 
 ### Submitting from another machine
-Copy the `client.json` that `wd coord install` wrote (its `url` must be reachable from there) to `~/.config/wd/client.json`. The caller names the inbox: reports go to the caller that submitted the thread. By default it is `<hostname>:<project directory>` (the Claude Code session's project, even after a `cd`), so each project has its own inbox, and `wd submit` warns when nothing listens to the inbox it used; set `WD_CALLER` or pass `--caller <name>` to any command to choose one. Adding `caller` to `client.json` makes every session on that machine share one inbox.
+Copy the `client.json` that `wd coord install` wrote (its `url` must be reachable from there) to `~/.config/wd/client.json`. Reports go to the inbox used at submission. By default WD uses `<hostname>:<project directory>`. A `caller` in the file sets a shared default. `wd submit` warns if nothing is listening.
+
+**T3 notifications.** To give a thread its own inbox, add its exact ID to `t3Threads` in the submitting client's configuration and start the [T3 listener](../contrib/t3/README.md) separately. A matching `T3CODE_THREAD_ID` overrides the file's `caller`. An explicit `--caller` or `WD_CALLER` overrides automatic routing. Existing jobs keep their original inbox.
 
 The caller token is an admin credential: whoever holds it can submit and cancel threads, register and rotate hosts and repos, and point a registered host at another URL. Copy it only to machines you trust.
 

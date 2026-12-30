@@ -115,6 +115,7 @@ You decide what to retry, open as a pull request or merge. See [scheduling and f
 ## More ways to use WD
 
 - [Worked examples](docs/examples.md) pair CLI commands with plugin calls.
+- [T3 listener](contrib/t3/README.md) wakes an idle coordinator when reports arrive.
 - [Herdr panel](contrib/herdr/README.md) shows the live queue and host activity.
 
 [Contributing](CONTRIBUTING.md) · [Development rules](AGENTS.md) · [MIT license](LICENSE)

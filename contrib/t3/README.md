@@ -1,0 +1,25 @@
+# Wake a T3 coordinator when WD work finishes
+
+This optional client uses the existing WD report stream. It runs on the machine with the signed-in T3 CLI. It needs Bun, the same WD client configuration as the submitter and a recent T3 CLI with `thread show --json` and `thread send`. It installs no service and makes no coordinator changes.
+
+1. In the receiving T3 thread, get the value of `T3CODE_THREAD_ID`. Use the exact ID of a coordinator you are authorized to wake. Do not infer a recipient from a project, a title or job output.
+2. In a separate terminal that stays open after the turn ends, run the command below from this checkout. Keep one WD coordinator URL per recipient and run the listener on one machine only.
+
+   ```sh
+   T3CODE_THREAD_ID='thread:example' bun contrib/t3/wake.ts
+   ```
+
+3. For automatic routing, add the exact receiving thread ID to the `t3Threads` array in the submitter’s WD client configuration, for example `"t3Threads": ["thread:example"]`. Preserve the other fields. The client uses the dedicated caller only when `T3CODE_THREAD_ID` matches an entry. Explicit `--caller` and `WD_CALLER` still win. For older clients or shells outside T3, copy the printed `t3-...` caller into the submitter's `--caller` argument or its `WD_CALLER` environment variable. Use that dedicated inbox for this thread only. A submission with `listening: true` confirms a subscriber or webhook exists, not that T3 accepted a message. Existing jobs keep their original inbox.
+4. The thread gets report numbers for finished jobs and completed interactive turns. It should read `wd reports --caller CALLER`, act within its assignment and run `wd ack --caller CALLER ID` after handling each report. A foreground `wd reports --wait --caller CALLER` still works. Reading does not consume the report. An acknowledgment racing the last inbox check can produce a stale notice, so always re-read the inbox.
+
+Stop with Ctrl-C. Restart the same command to resume pending delivery. The listener never acknowledges reports. Missed messages and interrupted turns remain recoverable with `wd reports`.
+
+## Delivery boundaries
+
+Completed threads and threads waiting solely on one or more awaited pull request monitors qualify when T3 reports no active run or pending request. Any queued message visible in the CLI also blocks delivery. Each monitor must match a distinct watched pull request on that thread. The listener leaves all watches running. Other waits, running turns, interruptions, archived, settled, snoozed and visibly retired or held threads are skipped. To pause this listener explicitly, create a file named `hold` in its printed state directory. Remove it to resume. Stop the listener before retiring a route. A replacement thread has a different caller. The client cannot see external assignment changes or holds outside T3 and that file.
+
+T3's CLI can interpret a message as an answer to a question. The listener checks the same eligible run twice before sending. The CLI has no atomic send-if-idle operation. A different client starting a run between the last check and delivery is a remaining race. Stop the listener before interacting with a thread where that race is unacceptable.
+
+The local state directory contains receipt metadata only. One atomic claim covers the pending batch for an eligible run. Two local listeners share that claim. A later completion waits for the recipient's next idle run. Notifications are at most once per report. Interrupting the receiving turn does not schedule another wake.
+
+An unconfirmed receipt can mean a send is still in flight. It defers further notices until resolved. Let any active send finish, stop all listeners for this thread and compare the named batch with the thread history and WD inbox. If the message arrived, preserve the receipt and set its JSON field `"sent": true`. If you confirmed it never arrived, move only that last unconfirmed file out of the state directory. Then restart. Never remove earlier receipts or infer failed delivery from an unacknowledged report. If delivery remains uncertain, keep the receipt and use the foreground fallback.
