@@ -1,0 +1,144 @@
+// Optional client on the T3 machine. WD owns reports, T3 owns thread state.
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { call, loadCfg, qs, type Cfg } from "../../src/cli/client";
+import type { Report } from "../../src/shared/types";
+
+export function inbox(thread: string) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9:_.-]+$/.test(thread)) throw Error("Missing or invalid T3 thread id");
+  return "t3-" + createHash("sha256").update(thread).digest("hex").slice(0, 32);
+}
+
+type View = Record<string, unknown>;
+export function idle(t: View, id: string) {
+  return t.threadId === id && t.status === "completed" && t.activeRunId === null &&
+    typeof t.latestRunId === "string" && !!t.latestRunId &&
+    t.archived === false && t.snoozed === false && t.settled === false &&
+    typeof t.title === "string" && !/(^|[^a-z0-9])(retired|held|hold|paused)($|[^a-z0-9])/i.test(t.title) &&
+    t.pendingRequestCount === 0 && !Object.entries(t).some(([k,v]) =>
+      /pending/i.test(k) && (Array.isArray(v) ? v.length : !!v));
+}
+
+function t3(args: string[], input?: string) {
+  const p = Bun.spawnSync(["t3", "thread", ...args], {
+    stdin: input ? Buffer.from(input) : "ignore", stderr: "ignore", timeout: 15000,
+  });
+  if (p.exitCode !== 0) throw Error("T3 unavailable");
+  return p.stdout.toString();
+}
+
+const key = (r: Report) => [r.id, r.createdAt, r.thread].join(":");
+
+function sync(path: string) {
+  const fd = openSync(path, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+export function receipts(dir: string) {
+  const seen = new Set<string>(), runs = new Set<string>();
+  let n = 0;
+  for (;;) {
+    const path = join(dir, "batch-" + ++n);
+    if (!existsSync(path)) return { seen, runs, path };
+    let batch;
+    try { batch = JSON.parse(readFileSync(path, "utf8")); }
+    catch { throw Error("Unreadable delivery receipt: " + path); }
+    if (!batch.sent) {
+      console.error("Unconfirmed delivery. Reconcile before resuming:", path, batch.ids);
+      return { seen, runs, path: null };
+    }
+    runs.add(batch.run);
+    for (const item of batch.keys) seen.add(item);
+  }
+}
+
+export async function deliver(thread: string, dir: string, pending: () => Promise<Report[]>,
+  show = () => JSON.parse(t3(["show", "--json", "--messages", "1", thread])).thread as View,
+  send = (text: string) => { t3(["send", thread, "-"], text); }) {
+  const caller = inbox(thread);
+  const hold = join(dir, "hold");
+  const fresh = async () => {
+    const rows = await pending();
+    if (!rows.length) return;
+    const ledger = receipts(dir);
+    if (!ledger.path) return;
+    const reports = rows.filter(r => r.caller === caller &&
+      Number.isSafeInteger(r.id) && r.id > 0 && (r.kind === "final" || (r.kind === "turn" && r.state === "idle")) &&
+      !ledger.seen.has(key(r)));
+    if (reports.length) return { reports, runs: ledger.runs, run: ledger.path };
+  };
+  if (existsSync(hold) || !(await fresh())) return;
+  const before = show();
+  if (!idle(before, thread)) return;
+  // Re-read after checking T3. A concurrent foreground consumer may already have handled it.
+  const batchView = await fresh();
+  if (!batchView) return;
+  const { reports, runs, run } = batchView;
+  const now = show();
+  if (!idle(now, thread) || before.latestRunId !== now.latestRunId || existsSync(hold)) return;
+  // Claim the next slot of the exact history used to filter this batch. Even two
+  // different views of the latest run cannot both claim the same pending report.
+  const version = String(now.latestRunId);
+  if (runs.has(version)) return;
+  const temp = join(dir, crypto.randomUUID());
+  const ids = reports.map(r => r.id);
+  const batch = { ids, keys: reports.map(key), run: version };
+  try {
+    writeFileSync(temp, JSON.stringify(batch), { mode: 0o600 });
+    sync(temp);
+    try { linkSync(temp, run); }
+    catch (e: any) { if (e.code === "EEXIST") return; throw e; }
+  } finally { rmSync(temp, { force: true }); }
+  sync(dir);
+  const text = `WD reports ${ids.join(", ")} are pending. Read wd reports --caller ${caller}. Respect existing holds and approvals. Acknowledge each report with wd ack --caller ${caller} ID only after handling it.`;
+  try { send(text); }
+  catch {
+    // T3 might have accepted the message before the client timed out.
+    console.error("Unconfirmed T3 delivery. Check the thread and the WD inbox before retrying.", ids);
+    return;
+  }
+  try {
+    writeFileSync(temp, JSON.stringify({ ...batch, sent: true }), { mode: 0o600 });
+    sync(temp);
+    renameSync(temp, run);
+    sync(dir);
+  } finally { rmSync(temp, { force: true }); }
+  console.log("Notified T3 of WD reports", ids);
+}
+
+export async function watch(cfg: Cfg, thread: string, dir: string, signal: AbortSignal) {
+  const caller = inbox(thread);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  receipts(dir);
+  const query = qs({caller});
+  const pending = () => call(cfg, "GET", "/reports" + query);
+  while (!signal.aborted) {
+    try {
+      const res = await fetch(cfg.url + "/reports/stream" + query, {
+        headers: { authorization: "Bearer " + cfg.token, accept: "text/event-stream" },
+        redirect: "error", signal,
+      });
+      if (!res.ok || !res.body) throw Error("stream unavailable");
+      console.log("Listening for", caller);
+      // Backlog, live reports and keepalives all trigger the same durable inbox check.
+      for await (const _ of res.body) {
+        if (signal.aborted) return;
+        await deliver(thread, dir, pending);
+      }
+    } catch {
+      if (!signal.aborted) console.error("Delivery unavailable. Reconnecting.");
+    }
+    if (!signal.aborted) await Bun.sleep(5000);
+  }
+}
+
+if (import.meta.main) {
+  const thread = process.env.T3CODE_THREAD_ID ?? "";
+  const caller = inbox(thread);
+  const cfg = loadCfg();
+  const dir = join(homedir(), ".local", "state", "wd-t3", caller);
+  console.log("State:", dir);
+  await watch(cfg, thread, dir, new AbortController().signal);
+}

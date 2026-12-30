@@ -249,6 +249,10 @@ Reports are then POSTed to it and acknowledged when it returns a 2xx. You can al
 
 wd pushes the thread's branch; the worker doesn't. The worker runs as the host user, so git and `gh` use that user's own GitHub login where the host has one (host setup, not wd). Send work that needs GitHub (tags, releases, `gh` calls) to hosts with a label for it (`requires`); the worker checks `gh auth status` and reports a failure. This is not a sandbox.
 
+## T3 completion notifications
+
+The optional [T3 listener](contrib/t3/README.md) wakes an idle coordinator for reports in its dedicated WD inbox. It runs separately from the submitting turn and leaves reports pending until acknowledged.
+
 ## Herdr panel
 [contrib/herdr](contrib/herdr/README.md) has a panel for the [Herdr](https://herdr.dev) app that shows `wd queue` live: what waits and why, what each host is running and doing, and what is idle.
 
