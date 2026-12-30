@@ -302,4 +302,14 @@ The copy is up to five minutes old, and what happened after it is not in it. To 
 6. Before lifting the freeze, look for what the copy does not know. A thread it has as queued may have run since, also a `--once` one: look on the hosts for its turn (`<dataDir>/turns/`) and its branch or `refs/wd/left/<thread>/` in the mirror, and `wd cancel` it if it did. Look the same way at each thread the copy had as running and that now shows a turn `never-started` or `host-restart: resuming`: when its turn's directory has `ended`, it had finished, and lifting the freeze would run it again. No directory proves nothing, for either kind: the thread may have finished and been released since. Ask its caller, or cancel it. A thread submitted after the copy is unknown: its turn is stopped by the answer to its host's first heartbeat, and only what it had pushed by then is on its branch, the rest is in its worktree on the host. Submit those again. A thread it has as idle may have had a follow-up since: that turn is stopped the same way, or it finished and its report is missing. Look at its branch and worktree, and send the follow-up again if it is needed.
 7. `wd freeze --undo`.
 
-**Client:** `~/.config/wd/client.json` `{url, token, caller}` (or the file named by `WD_CLIENT_CONFIG`), or `WD_URL`, `WD_TOKEN` and `WD_CALLER`, which win over the file. With no caller set, it is `<hostname>:<name>`, where the name is `CLAUDE_PROJECT_DIR`'s last part, else the cwd's. The plugin's SessionStart hook (`wd reports --hook --event SessionStart`) writes `export WD_CALLER=<that caller>` to `CLAUDE_ENV_FILE`, so the session's Bash commands keep the session's inbox after a `cd`. `POST /threads` answers `listening: false` when no report stream or webhook is there for the caller, and `wd submit` then warns on stderr that the reports will sit unread. The installers do not write a `caller`.
+**Client configuration**
+
+WD reads `~/.config/wd/client.json` or the file named by `WD_CLIENT_CONFIG`. Environment variables `WD_URL` and `WD_TOKEN` override `url` and `token`. For the report inbox, the first applicable entry wins.
+
+1. The command's `--caller` option.
+2. The `WD_CALLER` environment variable.
+3. A dedicated caller if `T3CODE_THREAD_ID` exactly matches an entry in the optional `t3Threads` array. See [T3 listener setup](../contrib/t3/README.md).
+4. The optional `caller` in the file.
+5. `<hostname>:<name>`, using the last component of `CLAUDE_PROJECT_DIR` or the current directory.
+
+The plugin's SessionStart hook (`wd reports --hook --event SessionStart`) writes `export WD_CALLER=<that caller>` to `CLAUDE_ENV_FILE`, so the session's Bash commands keep the session's inbox after a `cd`. `POST /threads` answers `listening: false` when no report stream or webhook is there for the caller, and `wd submit` then warns on stderr that the reports will sit unread. The installers do not write a `caller`.
