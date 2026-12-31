@@ -147,6 +147,8 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       const name = decodeURIComponent(m[1]), url = String(body?.url ?? "").replace(/\/$/, "");
       if (!NAME.test(name)) throw new HttpError(400, "bad host name");
       if (Object.hasOwn(cfg.placement?.resources ?? {}, name)) throw new HttpError(409, "host name reserved for a placement resource");
+      if (cfg.placement?.hostLabels && (!Object.hasOwn(cfg.placement.hostLabels, name) || body?.labels !== undefined))
+        throw new HttpError(403, "Host names and labels are managed in coordinator configuration");
       if (!/^https?:\/\/\S+$/.test(url)) throw new HttpError(400, "url is required (the agent's http://host:7781)");
       const cur = s.hostCfg(name);
       if (cfg.hosts[name]) return json({ name, url: cfg.hosts[name].url, source: "config" });   // coord.json wins; its token is never returned
@@ -222,6 +224,8 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       if (typeof body?.url !== "string" || !body.url) throw new HttpError(400, "url is required");
       const repo = parseRepo(body);
       if (cfg.repos[id]) return json({ id, ...cfg.repos[id], source: "config" });   // coord.json wins
+      if (cfg.placement?.hostLabels && JSON.stringify(repo.requires) !== JSON.stringify(s.repo(id)?.requires ?? []))
+        throw new HttpError(403, "Repository labels are managed in coordinator configuration");
       s.validateRequirements(id, repo.requires, "repository");
       s.db.tx(() => { s.db.run("INSERT OR REPLACE INTO reg_repos(id,spec) VALUES(?,?)", id, JSON.stringify(repo)); s.db.run("DELETE FROM doctor WHERE repo=?", id); });
       return json({ id, ...repo, source: "db" });
@@ -230,6 +234,8 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       const id = decodeURIComponent(m[1]);
       if (cfg.repos[id]) throw new HttpError(409, "repo is defined in coord.json");
       if (!s.repo(id)) throw new HttpError(404, "no such repo");
+      if (cfg.placement?.hostLabels && s.repo(id)!.requires?.length)
+        throw new HttpError(403, "Repository labels are managed in coordinator configuration");
       s.db.run("DELETE FROM reg_repos WHERE id=?", id);
       return json({ ok: true });
     }

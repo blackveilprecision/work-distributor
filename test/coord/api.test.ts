@@ -464,3 +464,33 @@ test("fixed command caps require operator authority and a reason on every reposi
     {runner:"claude"}, {requires:["a"]}])
     expect((await call("POST", "/threads", {...job, ...invalid}, "operator")).status).toBe(400);
 });
+
+test("coordinator label inventory limits worker advertisements, submissions and registration", async () => {
+  const { h, call } = api();
+  for (const hostLabels of [null, [], {a:"gpu"}, {a:[""]}])
+    expect(() => parseConfig({callerToken:"ct",placement:{capabilities:{},hostLabels}})).toThrow("hostLabels");
+  h.cfg.placement = parseConfig({callerToken:"ct", placement:{capabilities:{},hostLabels:{a:["linux"], b:["gpu"]}}}).placement;
+  h.db.run("INSERT INTO reg_repos(id,spec) VALUES(?,?)","o/legacy",JSON.stringify({url:"u"}));
+  expect((await call("DELETE","/repos/o/legacy")).status).toBe(200);
+  await ready(h, ["a","c"], {labels:["gpu","custom","linux"], turns:[]});
+  const hosts = (await call("GET", "/hosts")).body;
+  expect(hosts.find((x:any) => x.name === "a").labels).toEqual(["linux"]);
+  expect(hosts.find((x:any) => x.name === "c").labels).toEqual([]);
+  expect((await call("PUT","/hosts/custom",{url:"http://x"})).status).toBe(403);
+  expect((await call("PUT","/hosts/a",{url:"http://a",labels:["custom"]})).status).toBe(403);
+  expect((await call("PUT","/repos/o/new",{url:"u",requires:["gpu"]})).status).toBe(403);
+  expect((await call("PUT","/repos/o/new",{url:"u"})).status).toBe(200);
+  expect((await call("PUT","/repos/o/new",{url:"u",requires:["linux"]})).status).toBe(403);
+  h.db.run("INSERT INTO reg_repos(id,spec) VALUES(?,?)","o/old",JSON.stringify({url:"u",requires:["linux"]}));
+  expect((await call("DELETE","/repos/o/old")).status).toBe(403);
+  const job = {caller:"test",repo:"o/new",prompt:"build",requires:["custom"]};
+  expect((await call("POST","/threads",job)).status).toBe(403);
+  expect((await call("POST","/mcp/call",{caller:"test",name:"wd_submit",arguments:job})).status).toBe(403);
+  const result = await call("POST","/threads",{...job, requires:["gpu"]});
+  expect(result.body.placement.matchingHosts).toBe(0);
+  await h.sched.tick();
+  expect(h.db.thread(result.body.id)!.state).toBe("queued");
+  await ready(h, ["b"], {labels:["gpu"], turns:[]});
+  await h.sched.tick();
+  expect(h.db.thread(result.body.id)!.host).toBe("b");
+});

@@ -180,7 +180,9 @@ export class Scheduler {
   labelsFor(repo: string | undefined, host: string, advertised: string[]) {
     const resources = this.cfg.placement?.resources;
     const registered = this.hostCfgs();
-    const labels = advertised.filter(l => (l === host || !Object.hasOwn(registered, l)) && !(resources && Object.hasOwn(resources, l)));
+    const allowed = this.cfg.placement?.hostLabels;
+    const labels = advertised.filter(l => !(resources && Object.hasOwn(resources, l)) &&
+      (l === host || (!Object.hasOwn(registered, l) && (!allowed || (Object.hasOwn(allowed, host) && allowed[host]!.includes(l))))));
     if (resources && repo) for (const [label, r] of Object.entries(resources))
       if (!Object.hasOwn(registered, label) && r.repos.includes(repo) && r.hosts.includes(host)) labels.push(label);
     return labels;
@@ -192,6 +194,10 @@ export class Scheduler {
     const resources = this.cfg.placement?.resources;
     if (resources && labels.some(l => Object.hasOwn(resources, l) && (!resources[l]!.repos.includes(id) || this.hostCfg(l))))
       throw new HttpError(403, "Resource unavailable for this repository");
+    const allowed = this.cfg.placement?.hostLabels;
+    if (allowed && labels.some(l => !this.hostCfg(l) && !Object.hasOwn(resources ?? {}, l) &&
+        !Object.values(allowed).some(list => list.includes(l))))
+      throw new HttpError(403, "Unknown placement label. Omit requirements or use an approved capability.");
     const policy = this.cfg.placement?.capabilities;
     if (!policy || !Object.hasOwn(policy, id)) return;
     const hosts = this.hostCfgs();
