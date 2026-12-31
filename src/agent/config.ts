@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { answer, answers } from "../shared/answers";
 
 export interface AgentConfig {
   name: string; listen: string; coordUrl: string; token: string; dataDir: string; claude: string;
@@ -92,11 +93,11 @@ export const get = (cfg: AgentConfig, path: string) => post(cfg, path);
 
 // The PATH a person gets in a terminal on this host. Tools such as bun and nvm add themselves only in ~/.bashrc or ~/.zshrc,
 // which a service's PATH and even a non-interactive login shell never read, so the doctor and every turn would miss them.
-// The shell's own PATH comes first, then the service's (where claude is). A marker line, because rc files may print.
+// The shell's own PATH comes first, then the service's (where claude is).
 export async function loginPath(shell = userInfo().shell || process.env.SHELL || "/bin/bash"): Promise<string> {
   const sh = ["bash", "zsh"].includes(basename(shell)) ? shell : "/bin/bash", own = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
-  const r = await run([sh, "-lic", 'printf "\n__WD_PATH__=%s\n" "$PATH"'], { timeout: 20_000 });
-  const found = r.out.split("\n").find((l) => l.startsWith("__WD_PATH__="))?.slice(12);
+  const r = await run([sh, "-lic", answer("PATH", "$PATH")], { timeout: 20_000 });
+  const found = answers(r.out).PATH;
   return [...new Set([...(found ? found.split(":") : []), ...own.split(":")])].filter(Boolean).join(":");
 }
 
