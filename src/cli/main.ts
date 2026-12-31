@@ -59,7 +59,7 @@ export function queueText(q: QueueView): string {
   if (q.holdUntil) out.push(`usage-limit hold (host login) until ${new Date(q.holdUntil).toISOString()}`);
   for (const [a, at] of Object.entries(q.accountHolds ?? {})) out.push(`usage-limit hold on ${a === "@codex" ? "Codex login" : `account ${a}`} until ${new Date(at).toISOString()}`);
   out.push(`queued (${q.queued.length})`);
-  for (const t of q.queued) out.push(`  ${[t.id, t.repo, t.tag ?? "-", t.caller, ago(t.since), t.priority ? "priority" : "", t.holds ? `holds ${t.holds}` : "", t.waiting ?? "starting"].filter(Boolean).join("  ")}`);
+  for (const t of q.queued) out.push(`  ${[t.id, t.repo, t.tag ?? "-", t.caller, ago(t.since), t.priority ? "priority" : "", t.memorySource && `${t.estimateMb}MB ${t.memorySource} samples=${t.memorySamples}`, t.holds ? `holds ${t.holds}` : "", t.waiting ?? "starting"].filter(Boolean).join("  ")}`);
   if (q.followUps.length) out.push(`follow-ups (${q.followUps.length})`);
   for (const t of q.followUps) out.push(`  ${[t.id, t.host ?? "-", t.tag ?? "-", `${t.count} send${t.count > 1 ? "s" : ""}`, ago(t.since), t.waiting ?? "starting"].join("  ")}`);
   if (q.idle?.length) out.push(`idle (${q.idle.length})`);
@@ -143,7 +143,7 @@ const submit = defineCommand({
     "max-time": { type: "string", valueHint: "time", description: "command only: its longest time, as 2h, 30m or 90s (default: the coordinator's runtimeMaxSec)" },
     billing: { type: "enum", options: ["api", "session"], description: "Who pays: session (default) drops API keys and bills the runner's stored subscription login; api uses the agent envFile's keys" },
     require: { type: "string", valueHint: "label", description: "Host label the thread needs; repeat for several" },
-    size: { type: "enum", options: ["small", "heavy"], description: "Memory hint: small (2 GB) or heavy (8 GB) until 5 turns of that size are measured; a heavy turn's memory cap stays at least 16 GB" },
+    size: { type: "enum", options: ["small", "heavy"], description: "Memory hint: small (2 GB) or heavy (8 GB) until a comparable success; a heavy turn's memory cap stays at least 16 GB" },
     priority: { type: "boolean", description: "Place before threads without it" },
     ttl: { type: "string", valueHint: "hours", description: "Keep the worktree this long after the last turn, a failed one too, for follow-ups (default 6)" },
     tag: { type: "string", valueHint: "text", description: "Your own label, echoed in every report" },

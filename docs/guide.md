@@ -156,13 +156,13 @@ wd submit acme/shop "bun install && bunx tsc --noEmit && bun test" --runner comm
 
 ### Choosing command memory
 
-Omit `--memory` or use `--memory auto` for a repeated command. WD learns from identical commands in the same repository and size. Use a stable group name when only an argument changes.
+Omit `--memory` or use `--memory auto` for a repeated command. WD uses the first successful peak plus 25% headroom, with a 512 MiB minimum. It recognizes common revision and scratch directory changes in the same repository and size. Use a stable group name across comparable scripts when the wrapper changes.
 
 ```sh
 wd submit acme/shop "make check BASE=$SHA" --runner command --memory auto:check
 ```
 
-Group names start with a letter or digit and accept up to 64 ASCII letters, digits, dots, underscores or hyphens. Keep unrelated builds separate. Automatic command submissions return the target `memoryMb`. WD can trim the extra margin at placement. A numeric size such as `--memory 2G` keeps a fixed reservation. See [memory sizing](how-it-works.md#memory-sizing) for cold starts, headroom and OOM handling.
+Group names start with a letter or digit and accept up to 64 ASCII letters, digits, dots, underscores or hyphens. Keep unrelated builds separate. Check `memoryMb`, `memorySource` and `memorySamples` on submission. Queued estimates update as measurements arrive. WD can trim the extra margin at placement. A numeric size such as `--memory 2G` keeps a fixed reservation. See [memory sizing](how-it-works.md#memory-sizing) for cold starts, headroom and OOM handling.
 
 ### Waiting for reports
 `wd reports --wait` blocks until the caller has an unacknowledged report, prints the pending reports as JSON and exits 0. It does not acknowledge them, so a watcher that is killed and started again loses nothing; `wd ack` them once handled. It retries while the coordinator is unreachable and exits 1 on a bad token. A program that wakes on its children's exits can run it as one, for example with herdr's `hc`, whose children do not inherit the caller's environment:

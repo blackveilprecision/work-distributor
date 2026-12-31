@@ -325,7 +325,7 @@ describe("placement", () => {
     await ready(h, ["a"], { memAvailMb: 60000 });
     const est = () => h.sched.estimate({ repo: "o/app", size: null });
     for (const avg of [0.5, 0.7, 0.2, 0.4, 1.9]) {
-      expect(est()).toEqual({ mb: 2048, minMb: 2048, cpu: 1 });   // the default until five turns are measured
+      expect(est()).toMatchObject({ mb: 2048, minMb: 2048, cpu: 1 });   // the default until five turns are measured
       const id = submit(h);
       await h.sched.tick();
       expect(h.agent.started.at(-1)!.b).toMatchObject({ cpuQuota: 2, cpuWeight: 100 });
@@ -534,12 +534,12 @@ describe("placement", () => {
     expect(h.db.turn(small, 1)).toMatchObject({ est_mb: 2048, mem_max: 4096 });
   });
 
-  test("the heavy hint holds until 5 heavy turns are measured; then their p90 decides, never below 2048", async () => {
+  test("the first successful heavy turn replaces the cold floor", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 30000 });
     const peaks = [4000, 3000, 4300, 900, 3500];
-    for (const mb of peaks) {
-      expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).mb).toBe(8192);
+    for (const [i, mb] of peaks.entries()) {
+      expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).mb).toBe([8192,5000,5000,5375,5375][i]);
       const t = submit(h, { size: "heavy" });
       await h.sched.tick();
       h.sched.onTurnEnd(turnEnd("a", t, 1, 1, { memPeakMb: mb }));

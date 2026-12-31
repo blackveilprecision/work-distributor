@@ -1,10 +1,10 @@
-import { COMMAND_LIMIT_SEC, type CommandRuntime, RUNNERS, type Effort, EFFORTS, FINAL, STALL_CPU, turnKey } from "../shared/types";
+import { COMMAND_LIMIT_SEC, type CommandRuntime, RUNNERS, type MemoryDecision, type Effort, EFFORTS, FINAL, STALL_CPU, turnKey } from "../shared/types";
 import type {
   Probe, Deliver, DoctorRequest, DoctorResult, EventsAck, EventsBatch, Heartbeat, HeartbeatReply, Release, Report, StartTurn,
   StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, UnitStatus, HostView, QueueView, Schedule, AccountState, Freeze,
 } from "../shared/types";
 import type { Config, HostCfg, RepoCfg } from "./config";
-import { Db, loadOf, pausesOf, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
+import { commandKey, Db, loadOf, pausesOf, threadView, type HostRow, type ThreadRow, type TurnRow } from "./db";
 import { MESSAGE_MAX, type Reports } from "./reports";
 import { checkVerdict } from "../shared/verdict";
 import { steps } from "./steps";
@@ -80,8 +80,8 @@ const overloaded = (p: Probe, avg: number, floor: number) => avg >= floor && (p.
 const PAUSE_HOLD_MS = 10 * 60_000;
 const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.9 * v.length) - 1] : 0);
 const median = (v: number[]) => (v.sort((a, b) => a - b), v.length ? (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2 : 0);
-type Sized = Pick<ThreadRow, "repo" | "size"> & Partial<Pick<ThreadRow, "runner" | "mem_mb" | "mem_min">>;
-export type Est = { mb: number; minMb?: number; cpu: number };
+type Sized = Pick<ThreadRow, "repo" | "size"> & Partial<Pick<ThreadRow, "runner" | "mem_mb" | "mem_min" | "mem_group" | "mem_key" | "id" | "state">>;
+export type Est = MemoryDecision & { mb: number; minMb?: number; cpu: number };
 type Fit = { mb: number; score: number; freeMb: number };
 type Hold = { host: string; thread: string; spare: number };   // spare: MB the holder can lend and still fit
 // off: why the host's schedule stops starts now (offWhy), or null.
@@ -193,7 +193,8 @@ export class Scheduler {
       (typeof r.memory === "string" && /^auto:[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(r.memory)));
     const group = auto && r.memory?.startsWith("auto:") ? r.memory.slice(5) : null;
     // Persist both bounds so queued commands survive restarts and older coordinators see a safe fixed cap.
-    const learned = auto ? this.memory(r.repo, r.size ?? "small", "command", group, r.prompt) : null;
+    const key = command ? commandKey(r.prompt) : null;
+    const learned = auto ? this.memory(r.repo, r.size ?? "small", "command", group, key) : null;
     const memMb = learned ? learned.mb :
       command ? amount(r.memory, /^(\d+(?:\.\d+)?)\s*([MG])B?$/i, { m: 1, g: 1024 }) : null;
     if (memMb === 0) throw new HttpError(400, 'a command needs memory as "auto", "auto:name", "16G" or "512M"');
@@ -210,15 +211,15 @@ export class Scheduler {
     for (const k of ["once", "holdMemory", "noPush"] as const) if (r[k] != null && typeof r[k] !== "boolean") throw new HttpError(400, `${k} is true or false`);
     const id = crypto.randomUUID().slice(0, 8), t = this.now(), pr = r.priority ? 1 : 0;
     this.db.run(
-      `INSERT INTO threads(id,caller,repo,ref,branch,tag,prompt,model,runner,billing,effort,requires,size,priority,ttl_hours,max_load,once,hold_mem,no_push,verdict,mem_mb,mem_group,mem_min,max_sec,state,session_id,created,updated)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)`,
+      `INSERT INTO threads(id,caller,repo,ref,branch,tag,prompt,model,runner,billing,effort,requires,size,priority,ttl_hours,max_load,once,hold_mem,no_push,verdict,mem_mb,mem_group,mem_min,mem_key,max_sec,state,session_id,created,updated)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued',?,?,?)`,
       id, r.caller, r.repo, r.ref ?? repo.defaultRef, r.branch ?? `wd/${id}`, r.tag ?? null, r.prompt, r.model ?? null,
       r.runner ?? null, r.billing ?? "session", r.effort ?? null, JSON.stringify([...(r.requires ?? []), ...(command || codex || r.verdict ? [SINCE] : [])]), r.size ?? null, pr, r.ttlHours ?? null,
-      r.maxLoad ?? null, once ? 1 : null, holdMemory ? 1 : null, noPush ? 1 : null, r.verdict ? 1 : null, memMb, group, learned?.minMb ?? null, maxSec,
+      r.maxLoad ?? null, once ? 1 : null, holdMemory ? 1 : null, noPush ? 1 : null, r.verdict ? 1 : null, memMb, group, learned?.minMb ?? null, key, maxSec,
       codex ? "" : crypto.randomUUID(), t, t);   // codex numbers its session itself: see onEvents
     const ahead = this.db.get<{ c: number }>(
       "SELECT COUNT(*) c FROM threads WHERE state='queued' AND (priority>? OR (priority=? AND created<=?))", pr, pr, t)!.c;
-    return { id, position: ahead, ...(auto ? { memoryMb: memMb! } : {}) };
+    return { id, position: ahead, ...(command ? { memoryMb: memMb!, memorySource: learned?.memorySource ?? "fixed", memorySamples: learned?.memorySamples ?? 0 } : {}) };
   }
 
   get(id: string) {
@@ -571,7 +572,7 @@ export class Scheduler {
   private req = (u: { repo: string; size: string | null; est_cpu: number | null }) => u.est_cpu ?? this.estimate(u).cpu;
   private estimates(m = new Map<string, Est>()) {
     return (t: Sized) => {
-      const k = `${t.repo} ${t.size} ${t.runner === "command" ? t.mem_mb + "/" + t.mem_min : t.runner ?? "claude"}`;
+      const k = `${t.repo} ${t.size} ${t.runner === "command" ? t.id ?? t.mem_mb : t.runner ?? "claude"}`;
       return m.get(k) ?? m.set(k, this.estimate(t)).get(k)!;
     };
   }
@@ -868,20 +869,25 @@ export class Scheduler {
   }
   releaseFailures(host: string) { return [...this.releaseFailed].filter(([, f]) => f.host === host).map(([id, f]) => `${id}: ${f.error}`); }
 
-  private memory(repo: string, size: "small" | "heavy", runner: string, group: string | null = null, prompt = "") {
+  private memory(repo: string, size: "small" | "heavy", runner: string, group: string | null = null, key: string | null = null) {
     const command = runner === "command";
-    // Numeric command limits also provide observations for an identical command. Named groups are opt-in.
-    const match = !command ? "" : group ? "AND x.mem_group=?" : "AND x.mem_group IS NULL AND x.prompt=?";
-    const rows = this.db.all<{ mem_peak: number; kind: string }>(
-      `SELECT u.mem_peak,u.kind FROM threads x JOIN turns u ON x.id=u.thread
+    const cold = command ? (size === "heavy" ? 16384 : 8192) : DEFAULT_MB[size];
+    // Allow an explicit profile to inherit matching ungrouped work, never another named profile.
+    const examples = group && this.cfg.memoryExamples?.[repo]?.[group];
+    const ids = Array.isArray(examples) ? examples : [];
+    const prior = ids.length ? ` OR x.id IN (${ids.map(() => "?").join(",")})` : "";
+    const match = command ? `AND (x.mem_group=? OR (x.mem_group IS NULL AND (x.mem_key=?${prior})))` : "";
+    const rows = this.db.all<{ mem_peak: number; kind: string; mem_group: string | null }>(
+      `SELECT u.mem_peak,u.kind,x.mem_group FROM threads x JOIN turns u ON x.id=u.thread
        WHERE x.repo=? AND COALESCE(x.size,'small')=? AND COALESCE(x.runner,'claude')=? ${match}
        AND u.ended IS NOT NULL AND u.mem_peak>0 AND (u.runner IS NULL OR u.runner=COALESCE(x.runner,'claude'))
-       AND ((u.kind='oom' AND u.ended>?) OR
+       AND ((u.kind='oom' AND (u.ended>? OR u.mem_peak<?)) OR
          (u.kind='exited' AND u.is_error=0 AND u.exit_code=0 AND u.error IS NULL AND u.push_error IS NULL))
-       ORDER BY u.ended DESC,u.rowid DESC LIMIT 20`, repo, size, runner, ...(command ? [group ?? prompt] : []), this.now() - 6 * 3600_000);
+       ORDER BY u.ended DESC,u.rowid DESC LIMIT 20`, repo, size, runner, ...(command ? [group, key, ...ids] : []), this.now() - 6 * 3600_000, command ? cold : 0);
     const peaks = rows.filter(r => r.kind !== "oom").map(r => r.mem_peak);
-    const cold = command ? (size === "heavy" ? 16384 : 8192) : DEFAULT_MB[size];
-    const floor = peaks.length < HEAVY_SEEN ? cold : command ? 512 : DEFAULT_MB.small;
+    // A small failed cap disproves sparse history. Keep that evidence across idle periods.
+    const recover = command && peaks.length < HEAVY_SEEN && rows.some(r => r.kind === "oom");
+    const floor = !peaks.length || recover ? cold : command ? 512 : DEFAULT_MB.small;
     // An OOM peak includes the enforced cap. Keep it as a lower bound until five newer successes.
     const measured = p90(peaks);
     let peak = measured, successes = 0;
@@ -890,7 +896,10 @@ export class Scheduler {
       else if (++successes === HEAVY_SEEN) break;
     }
     // Agent caps are twice the reservation. Commands have no burst allowance.
-    return { mb: Math.max(floor, Math.ceil(1.25 * peak)),
+    const source = !peaks.length ? "cold" : !command ? "agent" : !group ? "recipe" :
+      rows.some(r => r.mem_group === null && r.kind !== "oom") ? "profile+history" : "profile";
+    return { memorySource: source + (recover || peak > measured ? "+oom" : ""), memorySamples: peaks.length,
+      mb: Math.max(floor, Math.ceil(1.25 * peak)),
       minMb: Math.max(floor, measured, command ? peak : Math.ceil(peak / 2)) };
   }
 
@@ -906,7 +915,9 @@ export class Scheduler {
       `SELECT SUM(u.cpu_ms)*1.0/SUM(MAX(u.ended-u.started,1)) avg FROM turns u JOIN threads x ON x.id=u.thread
        WHERE x.repo=? AND COALESCE(x.size,'small')=? AND (COALESCE(x.runner,'')='command')=? AND u.ended IS NOT NULL AND u.cpu_ms>0 GROUP BY u.thread ORDER BY MAX(u.started) DESC LIMIT 20`, t.repo, size, command);
     const half = (n: number) => Math.max(0.5, Math.ceil(n * 2) / 2);
-    const memory = command ? { mb: t.mem_mb!, minMb: t.mem_min ?? undefined } : this.memory(t.repo, size, t.runner ?? "claude");
+    const memory = !command ? this.memory(t.repo, size, t.runner ?? "claude") :
+      t.state === "queued" && t.mem_min != null ? this.memory(t.repo, size, "command", t.mem_group, t.mem_key) :
+      { mb: t.mem_mb!, memorySource: "fixed", memorySamples: 0 };
     return { ...memory, cpu: cpu.length >= HEAVY_SEEN ? half(median(cpu.map((r) => r.avg))) : DEFAULT_CPU[size] };
   }
 
@@ -1285,7 +1296,7 @@ export class Scheduler {
       .filter((m) => Number(m.v) > now).map((m) => [m.k.slice(5), Number(m.v)]));
     const entry = (t: ThreadRow, since: number, waiting: string | null) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, host: t.host, since, waiting });
     const queued = p.queued.map(({ t, est, host, why, holds }) =>
-      ({ ...entry(t, t.created, host ? null : whyText(why)), priority: !!t.priority, estimateMb: est.mb, holds, prompt: t.prompt.slice(0, 500) }));
+      ({ ...entry(t, t.created, host ? null : whyText(why)), priority: !!t.priority, estimateMb: est.mb, memorySource: est.memorySource, memorySamples: est.memorySamples, holds, prompt: t.prompt.slice(0, 500) }));
     const followUps = this.db.all<ThreadRow & { count: number; first: number }>(
       "SELECT t.*, COUNT(*) count, MIN(s.created) first FROM sends s JOIN threads t ON t.id=s.thread GROUP BY s.thread ORDER BY MIN(s.id)").map((t) => {
       const f = p.followUps.find((x) => x.t.id === t.id), waiting = t.state === "queued" ? "joins the first turn" : t.state === "running"

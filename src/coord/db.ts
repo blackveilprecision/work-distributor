@@ -1,15 +1,25 @@
+import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { RepoCfg } from "./config";
 import type { Ending, Load, Pause, Runner, ThreadState, ThreadView, Verdict } from "../shared/types";
 
+// Preserve the entire recipe except revision pins and scratch directory names.
+// Never evaluate the shell or store a second copy of the script.
+export function commandKey(prompt: string) {
+  const recipe = prompt
+    .replace(/(\b(?:HEAD|BASE|REF|REV|SHA|COMMIT|CANDIDATE)=["']?|--(?:ref|rev|commit|detach)[= ]["']?|git checkout (?:-q )?["']?)[a-f0-9]{40}(?=["'\s;]|$)/gi, "$1<revision>")
+    .replace(/(mktemp -d ["']?(?:\$HOME\/\.cache|\/tmp|\$TMPDIR)\/)[\w.-]*X{6,}(?=["'\s)]|$)/g, "$1<scratch>");
+  return createHash("sha256").update(recipe).digest("hex");
+}
+
 export interface ThreadRow {
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;
   prompt: string; model: string | null; runner: Runner | null; billing: "api" | "session" | null; effort: string | null; account: string | null; requires: string; size: string | null; priority: number; ttl_hours: number | null;
   once: number | null; hold_mem: number | null; no_push: number | null;   // 1: SubmitRequest.once, holdMemory, noPush
   verdict: number | null;   // 1: SubmitRequest.verdict
-  mem_mb: number | null; mem_group: string | null; mem_min: number | null; max_sec: number | null;   // command jobs: memory, maxTime
+  mem_mb: number | null; mem_group: string | null; mem_key: string | null; mem_min: number | null; max_sec: number | null;   // command jobs: memory, maxTime
   max_load: number | null;   // the max_per_host and max_running columns are unused
   state: ThreadState; host: string | null; epoch: number; turns: number; head: string | null; cost: number;
   last_message: string | null; reason: string | null; session_id: string; released: number;   // 1: worktree gone; 2: a cut-short thread's release was asked for, not confirmed
@@ -38,7 +48,7 @@ CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, caller TEXT NOT NULL, re
   prompt TEXT, model TEXT, runner TEXT, billing TEXT, effort TEXT, requires TEXT, size TEXT, priority INTEGER DEFAULT 0, ttl_hours REAL, state TEXT,
   host TEXT, epoch INTEGER DEFAULT 0, turns INTEGER DEFAULT 0, head TEXT, cost REAL DEFAULT 0, last_message TEXT, reason TEXT,
   session_id TEXT, released INTEGER DEFAULT 0, created INTEGER, updated INTEGER, idle_at INTEGER, final_at INTEGER, account TEXT,
-  max_per_host INTEGER, max_running INTEGER, max_load REAL, once INTEGER, hold_mem INTEGER, no_push INTEGER, verdict INTEGER, mem_mb INTEGER, max_sec INTEGER, mem_group TEXT, mem_min INTEGER);
+  max_per_host INTEGER, max_running INTEGER, max_load REAL, once INTEGER, hold_mem INTEGER, no_push INTEGER, verdict INTEGER, mem_mb INTEGER, max_sec INTEGER, mem_group TEXT, mem_min INTEGER, mem_key TEXT);
 CREATE INDEX IF NOT EXISTS threads_state ON threads(state);
 CREATE TABLE IF NOT EXISTS turns(thread TEXT, n INTEGER, epoch INTEGER, host TEXT, started INTEGER, ended INTEGER, kind TEXT,
   cost REAL DEFAULT 0, mem_peak INTEGER DEFAULT 0, result TEXT, est_mb INTEGER, mem_max INTEGER, last_activity INTEGER,
@@ -97,6 +107,12 @@ export class Db {
       this.raw.exec("ALTER TABLE threads ADD COLUMN mem_group TEXT");
     if (!this.raw.query("SELECT 1 FROM pragma_table_info('threads') WHERE name='mem_min'").get())
       this.raw.exec("ALTER TABLE threads ADD COLUMN mem_min INTEGER");
+    if (!this.raw.query("SELECT 1 FROM pragma_table_info('threads') WHERE name='mem_key'").get())
+      this.raw.exec("ALTER TABLE threads ADD COLUMN mem_key TEXT");
+    this.tx(() => {
+      for (const row of this.all<{ id: string; prompt: string }>("SELECT id,prompt FROM threads WHERE runner='command' AND mem_key IS NULL AND prompt IS NOT NULL"))
+        this.run("UPDATE threads SET mem_key=? WHERE id=?", commandKey(row.prompt), row.id);
+    });
     for (const c of ["command_start", "confirmed_sec", "requested_sec"])
       try { this.raw.exec(`ALTER TABLE turns ADD COLUMN ${c} INTEGER`); } catch {}
     // Before 0.4.65 every thread stored its TTL, 24 by default; NULL now means the default, which is 6 hours. SQLite cannot change a column's
