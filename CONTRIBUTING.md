@@ -14,25 +14,17 @@ smoothed, a host setup that did not work made to work.
 You need [Bun](https://bun.sh) 1.3 or newer and `git`. The tests never run a real `claude` or `codex` and never call GitHub, so
 you need neither a Claude or Codex login nor any machines besides your own.
 
-```sh
-bun install
-bun test            # several minutes, including end-to-end tests against a fake claude and a local bare repo
-bunx tsc --noEmit
-bun run build       # dist/wd
-```
+`bun install`, then `bun run check` runs everything CI runs. AGENTS.md lists the single commands.
 
 For a local smoke test, try the [command quickstart](README.md#try-it-on-one-machine) or the
 [Claude session and branch push](docs/guide.md#try-it-on-one-machine).
 
 ## Making a change
-- `src/shared/types.ts` is the contract between the coordinator, the agent and the clients: change it first.
-- Add or change tests with the code. Tests run on macOS and Linux; keep the host tools to the ones AGENTS.md lists.
-- Keep it small: plain code, no frameworks, no npm dependencies beyond the two in package.json. Comments only where the
-  reason is not obvious.
+- Follow the rules in [AGENTS.md](AGENTS.md#rules).
+- Add or change tests with the code.
 - A new CLI command or flag gets a description, since `wd <command> --help` is its documentation.
 - Update the README and docs/how-it-works.md when behaviour, commands or the API change.
-- `bun test`, `bunx tsc --noEmit` and `bun run build` must pass. CI runs all three on Linux. On Linux the tests
-  need a systemd user session.
+- `bun run check` must pass. On Linux the tests need a systemd user session.
 
 ## Pull requests
 One topic per pull request, with a description of what changed, why, and how you checked it. If it changes how wd

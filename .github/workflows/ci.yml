@@ -14,11 +14,9 @@ jobs:
         with:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
-      - run: bunx tsc --noEmit
       # The agent and end-to-end tests start turns in the runner user's own systemd session, which a job does not have.
       - run: |
           sudo loginctl enable-linger "$USER"
           sudo systemctl start "user@$(id -u).service"
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
-      - run: bun test
-      - run: bun run build
+      - run: bun run check
