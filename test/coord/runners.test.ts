@@ -26,7 +26,7 @@ test("submit refuses what a runner cannot do", () => {
     [{ runner: "gpt" }, "runner is one of"],
     [{ runner: "pi", verdict: true }, "verdict is for"],
     [{ runner: "command", memory: "1G", verdict: true }, "verdict is for"],
-    [{ runner: "command" }, "needs memory"],
+    [{ runner: "command", memory: "auto:" }, "needs memory"],
     [{ runner: "command", memory: "16" }, "needs memory"],
     [{ runner: "command", memory: "1G", maxTime: "2 hours" }, "maxTime is"],
     [{ runner: "command", memory: "1G", model: "opus" }, "takes no model"],
@@ -401,4 +401,136 @@ test("only watchdog elapsed time gates deadline checks and retries", async () =>
   expect(beat(11000).extend).toHaveLength(1);
   expect(beat(NaN).extend).toBeUndefined();
   expect(beat(60000).extend).toBeUndefined();
+});
+
+function sample(peak: number, memory = "16G", kind = "exited", prompt = "make check") {
+  const id = command({memory, prompt});
+  h.advance(1000);
+  h.db.run("UPDATE threads SET state=? WHERE id=?", kind === "exited" ? "done" : "failed", id);
+  h.db.run("INSERT INTO turns(thread,n,epoch,host,started,ended,kind,mem_peak,exit_code,is_error) VALUES(?,1,1,'a',?,?,?,?,?,0)",
+    id, h.clock.t-100, h.clock.t, kind, peak, kind === "exited" ? 0 : 1);
+}
+
+test("learned command fits where a fixed cap waits, leaving that cap untouched", async () => {
+  for (const mb of [5990,6100,6010,6000,6080]) sample(mb);
+  sample(20000, "32G", "exited", "make other");
+  const auto = command({memory:undefined}), fixed = command({memory:"16G"});
+  expect(thread(auto).mem_mb).toBe(7625);
+  await ready(h, ["a"], {...NEW, memAvailMb:10500});
+  expect(body(auto).memoryMaxMb).toBe(7625);
+  expect(thread(fixed)).toMatchObject({state:"queued", mem_mb:16384});
+  expect(thread(command({memory:"auto",prompt:"make other"})).mem_mb).toBe(25000);
+  expect(thread(command({memory:"auto",size:"heavy"})).mem_mb).toBe(16384);
+});
+
+test("named history is isolated, rejects early failures, ages outliers and guards against recent OOM", () => {
+  for (let i=0; i<5; i++) sample(500, "auto:build", "timeout");
+  expect(thread(command({memory:"auto:build"})).mem_mb).toBe(8192);
+  for (let i=0; i<10; i++) sample(i ? 2400 : 7000, "auto:build", "exited", "build "+i);
+  expect(thread(command({memory:"auto:build"})).mem_mb).toBe(3000);
+  expect(thread(command({memory:"auto:test"})).mem_mb).toBe(8192);
+  expect(thread(command({memory:"auto"})).mem_mb).toBe(8192);
+  sample(3200, "auto:build", "oom");
+  expect(thread(command({memory:"auto:build"})).mem_mb).toBe(4000);
+  for (let i=0; i<5; i++) sample(2400, "auto:build");
+  expect(thread(command({memory:"auto:build"})).mem_mb).toBe(3000);
+});
+
+test("a near-ceiling OOM leaves a place for the next agent and expires without a successful retry", async () => {
+  const id = job({size:"heavy"});
+  await ready(h, ["a"], {...NEW, memAvailMb:32000});
+  end(id, {memPeakMb:12000});
+  const next = job({size:"heavy"});
+  await agrees(h);
+  expect(body(next).memoryMaxMb).toBe(29491);
+  end(next, {kind:"oom", result:null, memPeakMb:300});
+  const retry = job({size:"heavy"});
+  await agrees(h);
+  expect(h.db.turn(retry, 1)!.est_mb).toBe(29491);
+  h.advance(6 * 3600_000);
+  expect(h.sched.estimate(thread(retry)).mb).toBe(15000);
+});
+
+test("successful command turn ends train auto and failed exits do not", async () => {
+  await ready(h, ["a"], {...NEW, memAvailMb:32000});
+  for (const code of [0, 0, 0, 0, 0, 1]) {
+    const id = command();
+    await agrees(h);
+    end(id, {exitCode:code, result:answer("output", !!code), memPeakMb:code ? 8000 : 2400});
+  }
+  expect(thread(command({memory:"auto"})).mem_mb).toBe(3000);
+});
+
+test("trim padding to idle capacity while preserving the observed requirement", async () => {
+  await ready(h, ["a"], {...NEW, memAvailMb:30500});
+  const id = job({size:"heavy"});
+  await agrees(h);
+  end(id, {memPeakMb:24000});
+  sample(24000, "26G");
+  const auto = command({memory:"auto"});
+  expect(thread(auto).mem_mb).toBe(30000);
+  expect(h.sched.estimate(thread(id)).mb).toBe(30000);
+  h.sched.onHeartbeat(hb("a", {...NEW, memAvailMb:30400}));
+  await agrees(h);
+  expect(body(auto).memoryMaxMb).toBe(28352);
+});
+
+test("heavy agent can still start after an OOM near a small host's ceiling", async () => {
+  const beat = hb("a", {...NEW, memAvailMb:14500});
+  beat.probe.memTotalMb = 16384;
+  h.sched.onHeartbeat(beat);
+  const first = job({size:"heavy"});
+  await agrees(h);
+  expect(body(first).memoryMaxMb).toBe(14746);
+  end(first, {kind:"oom", result:null, memPeakMb:100});
+  const next = job({size:"heavy"});
+  await agrees(h);
+  expect(body(next).memoryMaxMb).toBe(14746);
+  expect(h.db.turn(next,1)!.est_mb).toBe(12452);
+});
+
+test("a large host's history does not lock a follow-up out of its smaller host", async () => {
+  const small = hb("a", {...NEW, memAvailMb:14500});
+  small.probe.memTotalMb = 16384;
+  h.sched.onHeartbeat(small);
+  const id = job({size:"heavy", requires:["a"]});
+  await agrees(h);
+  end(id, {memPeakMb:100});
+  const large = job({size:"heavy", requires:["b"]});
+  await ready(h, ["b"], {...NEW, memAvailMb:30500});
+  h.sched.onTurnEnd(turnEnd("b", large, 1, 1, {memPeakMb:12000}));
+  await h.sched.send(id, "continue");
+  await agrees(h);
+  expect(h.db.turn(id,2)).toMatchObject({host:"a",est_mb:12452});
+});
+
+test("optional padding preserves the hold behind a partly used reservation", async () => {
+  sample(24000, "26G");
+  const running = job();
+  await ready(h, ["a"], {...NEW, memAvailMb:30500});
+  const units = [{thread:running, epoch:1, turn:1, running:true, cpuMs:1, memMb:1500, memPeakMb:1500}];
+  h.sched.onHeartbeat(hb("a", {...NEW, memAvailMb:29000, units}));
+  const big = command({memory:"auto"});
+  h.advance(1);
+  const small = job();
+  const plan = h.sched.plan().queued;
+  expect(plan.find(r => r.t.id === big)?.holds).toBe("a");
+  expect(plan.find(r => r.t.id === small)?.why.a).toBe("held for "+big);
+  end(running);  // the old heartbeat still lists this unit
+  await agrees(h);
+  expect(body(big).memoryMaxMb).toBe(26952);
+});
+
+test("a pinned follow-up trims margin beside another reservation without consuming the reserve", async () => {
+  await ready(h, ["a"], {...NEW, memAvailMb:30500});
+  const id = job({size:"heavy"});
+  await agrees(h);
+  end(id, {memPeakMb:24000});
+  const other = job();
+  await agrees(h);
+  const units = [{thread:other, epoch:1, turn:1, running:true, cpuMs:1, memMb:1500, memPeakMb:1500}];
+  h.sched.onHeartbeat(hb("a", {...NEW, memAvailMb:29000, units}));
+  await h.sched.send(id, "continue");
+  await agrees(h);
+  expect(h.db.turn(id,2)).toMatchObject({host:"a",est_mb:26404});
 });

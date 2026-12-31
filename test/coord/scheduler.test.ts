@@ -223,7 +223,7 @@ describe("placement", () => {
     await ready(h, ["a"]);
     const id = submit(h), at = h.clock.t;
     h.db.run("INSERT INTO threads(id,caller,repo,ref,branch,prompt,state,session_id,created,updated) VALUES('old','c','o/app','main','wd/old','p','done','s',?,?)", at, at);
-    h.db.run("INSERT INTO turns(thread,n,epoch,host,started,ended,mem_peak) VALUES('old',1,1,'a',?,?,31000)", at, at);
+    h.db.run("INSERT INTO turns(thread,n,epoch,host,started,ended,mem_peak,kind,exit_code,is_error) VALUES('old',1,1,'a',?,?,31000,'exited',0,0)", at, at);
     h.advance(16 * 60_000);
     h.sched.onHeartbeat(hb("a"));
     await agrees(h);
@@ -325,7 +325,7 @@ describe("placement", () => {
     await ready(h, ["a"], { memAvailMb: 60000 });
     const est = () => h.sched.estimate({ repo: "o/app", size: null });
     for (const avg of [0.5, 0.7, 0.2, 0.4, 1.9]) {
-      expect(est()).toEqual({ mb: 2048, cpu: 1 });   // the default until five turns are measured
+      expect(est()).toEqual({ mb: 2048, minMb: 2048, cpu: 1 });   // the default until five turns are measured
       const id = submit(h);
       await h.sched.tick();
       expect(h.agent.started.at(-1)!.b).toMatchObject({ cpuQuota: 2, cpuWeight: 100 });
@@ -407,7 +407,7 @@ describe("placement", () => {
     const b = submit(h, { size: "heavy" });
     await h.sched.tick();
     h.sched.onTurnEnd(turnEnd("a", b, 1, 1, { memPeakMb: 12000 }));
-    expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).mb).toBe(12000);
+    expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).mb).toBe(15000);
     expect(h.sched.estimate({ repo: "o/app", size: "small" }).mb).toBe(2048);
     expect(h.sched.estimate({ repo: "o/app", size: null }).mb).toBe(2048);   // no size is small
   });
@@ -544,10 +544,10 @@ describe("placement", () => {
       await h.sched.tick();
       h.sched.onTurnEnd(turnEnd("a", t, 1, 1, { memPeakMb: mb }));
     }
-    expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).mb).toBe(4300);
+    expect(h.sched.estimate({ repo: "o/app", size: "heavy" }).mb).toBe(5375);
     const next = submit(h, { size: "heavy" });
     await h.sched.tick();
-    expect(h.db.turn(next, 1)).toMatchObject({ est_mb: 4300, mem_max: 16384 });   // placed by the estimate, capped by the hint
+    expect(h.db.turn(next, 1)).toMatchObject({ est_mb: 5375, mem_max: 16384 });   // placed by the estimate, capped by the hint
   });
 
   test("most free memory after the estimate wins; priority then FIFO ordering", async () => {
@@ -569,12 +569,12 @@ describe("placement", () => {
     h.sched.onTurnEnd(turnEnd("a", t1, 1, 1, { memPeakMb: 6000 }));
     const t2 = submit(h);
     await h.sched.tick();
-    expect(h.db.turn(t2, 1)!.est_mb).toBe(6000);
+    expect(h.db.turn(t2, 1)!.est_mb).toBe(7500);
     const line = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "bun -e 'for(;;)a.push(1)'" } }] } });
     h.sched.onEvents({ host: "a", thread: t2, epoch: 1, turn: 1, offset: 0, lines: [line], nextOffset: line.length + 1 });
     h.sched.onTurnEnd(turnEnd("a", t2, 1, 1, { kind: "oom", result: null, memPeakMb: 100 }));
     expect(state(h, t2)).toBe("failed");
-    expect(h.db.thread(t2)!.reason).toBe("oom: the turn reached its 12000 MB memory cap (2x its 6000 MB estimate; the host's free memory is not the limit)"
+    expect(h.db.thread(t2)!.reason).toBe("oom: the turn reached its 15000 MB memory cap (2x its 7500 MB estimate; the host's free memory is not the limit)"
       + "; running: Bash: bun -e 'for(;;)a.push(1)'");
     const t3 = submit(h);
     await h.sched.tick();
