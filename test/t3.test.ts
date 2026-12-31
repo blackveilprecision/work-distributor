@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { deliver, idle, inbox, receipts, readThread } from "../contrib/t3/wake";
+import { checkDelivery, deliver, idle, inbox, receipts, readThread } from "../contrib/t3/wake";
 import type { Report } from "../src/shared/types";
 
 const thread = "thread:example";
@@ -95,28 +95,28 @@ test("only distinct awaited watches on linked PRs permit a waiting recipient", a
     settled: false, snoozed: false, blockedOnThreadWait: false, waitingForInput: false, pendingBackgroundTasks: [task] };
   const read = (patch = {}, change = {}) => readThread(thread, args =>
     args[0] === "show" ? {thread: {...detail,...change}} : [{...row,...patch}]);
-  expect(idle(read(), thread)).toBe(true);
+  expect(idle(await read(), thread)).toBe(true);
   for (const patch of [{status:"queued"}, {threadId:"other"}, {projectId:"other"}, {updatedAt:"later"},
     {latestRunId:"other"}, {waitingForInput:true}, {blockedOnThreadWait:true}, {pendingBackgroundTasks:[]},
     ...[{...task,awaited:false}, {...task,kind:"subagent"}, {...task,taskId:"other"}]
       .map(t => ({pendingBackgroundTasks:[t]})), {pendingBackgroundTasks:[task,task]}])
-    expect(idle(read(patch), thread)).toBe(false);
+    expect(idle(await read(patch), thread)).toBe(false);
   for (const change of [{activeRunId:"busy"}, {pendingRequestCount:1}, {queuedMessageCount:1}, {pendingQuestionRequestIds:["q"]},
     {title:"HELD"}, {archived:true}, {pullRequests:[{...pr,watching:false}]}])
-    expect(idle(read({},change), thread)).toBe(false);
+    expect(idle(await read({},change), thread)).toBe(false);
   const other = { ...pr, repository: "acme/tools" };
   const second = { ...task, taskId: "pull-request-watch:github.com/acme/tools#42" };
   const pair = (patch = {}, change = {}) => read({pendingBackgroundTasks:[task,second], ...patch},
     {pullRequests:[pr,other], ...change});
-  expect(idle(pair(), thread)).toBe(true);
+  expect(idle(await pair(), thread)).toBe(true);
   for (const extra of [{...second,kind:"subagent"}, {...second,awaited:false}, {...second,taskId:"unknown"}, {...task}])
-    expect(idle(pair({pendingBackgroundTasks:[task,extra]}), thread)).toBe(false);
-  expect(idle(pair({}, {pullRequests:[pr,{...other,watching:false}]}), thread)).toBe(false);
-  expect(idle(pair({waitingForInput:true}), thread)).toBe(false);
+    expect(idle(await pair({pendingBackgroundTasks:[task,extra]}), thread)).toBe(false);
+  expect(idle(await pair({}, {pullRequests:[pr,{...other,watching:false}]}), thread)).toBe(false);
+  expect(idle(await pair({waitingForInput:true}), thread)).toBe(false);
   const dir = mkdtempSync(join(tmpdir(), "monitor-"));
   try {
     const messages: string[] = [];
-    const run = (show: () => Record<string, unknown>) =>
+    const run = (show: () => Promise<Record<string, unknown>>) =>
       deliver(thread, dir, async () => [report], show, s => { messages.push(s); });
     let calls = 0;
     await run(() => pair({}, {pendingRequestCount:calls++}));
@@ -165,4 +165,26 @@ test("failure states, errors, results and unfamiliar reports still notify", asyn
       expect(messages).toHaveLength(id);
     }
   } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test("a failed state read stays subscribed, redacts details and retries only once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "retry-"));
+  const messages: string[] = [], logs: string[] = [];
+  const original = console.error;
+  try {
+    console.error = (...args) => { logs.push(args.join(" ")); };
+    let reads = 0;
+    const check = () => deliver(thread, dir, async () => [report], async () => {
+      if (++reads === 2) throw Error("private");
+      return view;
+    }, async text => { messages.push(text); });
+    await checkDelivery(check);
+    expect(receipts(dir).seen.size).toBe(0);
+    expect(logs.join(" ")).not.toContain("private");
+    expect(logs.join(" ")).toContain("keepalive");
+    await checkDelivery(check);
+    await checkDelivery(check);
+    expect(messages).toHaveLength(1);
+    expect(receipts(dir).seen.size).toBe(1);
+  } finally { console.error = original; rmSync(dir, {recursive:true, force:true}); }
 });

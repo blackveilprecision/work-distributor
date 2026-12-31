@@ -30,12 +30,47 @@ export function idle(t: View, id: string) {
       !(monitor && k === "pendingBackgroundTasks") && /pending|queued/i.test(k) && (Array.isArray(v) ? v.length : !!v));
 }
 
-function t3(args: string[], input?: string) {
-  const p = Bun.spawnSync(["t3", "thread", ...args], {
-    stdin: input ? Buffer.from(input) : "ignore", stderr: "ignore", timeout: 15000,
-  });
-  if (p.exitCode !== 0) throw Error("T3 unavailable");
-  return p.stdout.toString();
+// Only locally generated stage names and numeric status belong in listener logs.
+class Failure extends Error {}
+const reason = (e: unknown, fallback: string) => e instanceof Failure ? e.message : fallback;
+
+async function t3(args: string[], input?: string, timeout = input ? 15000 : 45000) {
+  const stage = input ? "T3 send" : args[0] === "list" ? "T3 list" : "T3 show";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const start = performance.now();
+  try {
+    const p = Bun.spawn(["t3", "thread", ...args], {
+      stdin: input ? Buffer.from(input) : "ignore", stdout: input ? "ignore" : "pipe", stderr: "ignore",
+    });
+    const reader = p.stdout?.getReader();
+    const output = async () => {
+      const decoder = new TextDecoder();
+      let text = "";
+      while (reader) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      return text + decoder.decode();
+    };
+    // A launcher can exit while a descendant still holds the pipe open.
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Failure(stage + " timeout after " + timeout + "ms"));
+        void reader?.cancel().catch(() => {});
+        try { if (p.exitCode === null && !p.signalCode) p.kill("SIGKILL"); } catch { /* already exited */ }
+      }, timeout);
+    });
+    const [code, text] = await Promise.race([Promise.all([p.exited, output()]), deadline]);
+    const ms = Math.round(performance.now() - start);
+    if (code !== 0 || p.signalCode) throw new Failure(stage + " exit " + code + " after " + ms + "ms");
+    if (ms >= 15000) console.error(stage, "slow", ms, "ms");
+    if (!input) {
+      try { return JSON.parse(text); }
+      catch { throw new Failure(stage + " invalid JSON"); }
+    }
+  } catch (e) { throw new Failure(reason(e, stage + " unavailable")); }
+  finally { clearTimeout(timer); }
 }
 
 const key = (r: Report) => [r.id, r.createdAt, r.thread].join(":");
@@ -83,11 +118,11 @@ export function receipts(dir: string) {
 }
 
 // The CLI summary identifies awaited tasks. Show carries the active run and approval count.
-export function readThread(thread: string, read = (args: string[]) => JSON.parse(t3(args))) {
-  const t: View = read(["show", "--json", "--messages", "1", thread]).thread;
+export async function readThread(thread: string, read: (args: string[]) => any = t3) {
+  const t: View = (await read(["show", "--json", "--messages", "1", thread])).thread;
   if (t.status !== "waiting") return t;
   if (t.threadId !== thread || typeof t.projectId !== "string" || typeof t.updatedAt !== "string") return {};
-  const rows: View[] = read(["list", "--json", "--project", t.projectId]);
+  const rows: View[] = await read(["list", "--json", "--project", t.projectId]);
   const row = rows.find(r => r.threadId === thread && r.projectId === t.projectId);
   if (!row || row.status !== t.status || row.latestRunId !== t.latestRunId ||
       row.updatedAt !== t.updatedAt || row.snoozed !== false || row.settled !== false) return {};
@@ -95,8 +130,8 @@ export function readThread(thread: string, read = (args: string[]) => JSON.parse
 }
 
 export async function deliver(thread: string, dir: string, pending: () => Promise<Report[]>,
-  show = () => readThread(thread),
-  send = (text: string) => { t3(["send", thread, "-"], text); }) {
+  show: () => View | Promise<View> = () => readThread(thread),
+  send: (text: string) => unknown = text => t3(["send", thread, "-"], text)) {
   const caller = inbox(thread);
   const hold = join(dir, "hold");
   const fresh = async () => {
@@ -111,13 +146,13 @@ export async function deliver(thread: string, dir: string, pending: () => Promis
     if (reports.some(r => !routineExpiry(r))) return { reports, runs: ledger.runs, run: ledger.path };
   };
   if (existsSync(hold) || !(await fresh())) return;
-  const before = show();
+  const before = await show();
   if (!idle(before, thread)) return;
   // Re-read after checking T3. A concurrent foreground consumer may already have handled it.
   const batchView = await fresh();
   if (!batchView) return;
   const { reports, runs, run } = batchView;
-  const now = show();
+  const now = await show();
   if (!idle(now, thread) || before.latestRunId !== now.latestRunId || existsSync(hold)) return;
   // Claim the next slot of the exact history used to filter this batch. Even two
   // different views of the latest run cannot both claim the same pending report.
@@ -134,10 +169,10 @@ export async function deliver(thread: string, dir: string, pending: () => Promis
   } finally { rmSync(temp, { force: true }); }
   sync(dir);
   const text = `WD reports ${ids.join(", ")} are pending. Read wd reports --caller ${caller}. Respect existing holds and approvals. Acknowledge each report with wd ack --caller ${caller} ID only after handling it.`;
-  try { send(text); }
-  catch {
+  try { await send(text); }
+  catch (e) {
     // T3 might have accepted the message before the client timed out.
-    console.error("Unconfirmed T3 delivery. Check the thread and the WD inbox before retrying.", ids);
+    console.error(reason(e, "T3 send failed"), "Unconfirmed T3 delivery. Check the thread and the WD inbox before retrying.", ids);
     return;
   }
   try {
@@ -149,27 +184,36 @@ export async function deliver(thread: string, dir: string, pending: () => Promis
   console.log("Notified T3 of WD reports", ids);
 }
 
+// A failed inbox or T3 check must not take down the WD subscription.
+export async function checkDelivery(check: () => Promise<void>) {
+  try { await check(); }
+  catch (e) { console.error(reason(e, "Local delivery check failed"), "Retrying on the next event or keepalive."); }
+}
+
 export async function watch(cfg: Cfg, thread: string, dir: string, signal: AbortSignal) {
   const caller = inbox(thread);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   receipts(dir);
   const query = qs({caller});
-  const pending = () => call(cfg, "GET", "/reports" + query);
+  const pending = async () => {
+    try { return await call(cfg, "GET", "/reports" + query); }
+    catch { throw new Failure("WD inbox unavailable"); }
+  };
   while (!signal.aborted) {
     try {
       const res = await fetch(cfg.url + "/reports/stream" + query, {
         headers: { authorization: "Bearer " + cfg.token, accept: "text/event-stream" },
         redirect: "error", signal,
       });
-      if (!res.ok || !res.body) throw Error("stream unavailable");
+      if (!res.ok || !res.body) throw new Failure("WD stream HTTP " + res.status);
       console.log("Listening for", caller);
       // Backlog, live reports and keepalives all trigger the same durable inbox check.
       for await (const _ of res.body) {
         if (signal.aborted) return;
-        await deliver(thread, dir, pending);
+        await checkDelivery(() => deliver(thread, dir, pending));
       }
-    } catch {
-      if (!signal.aborted) console.error("Delivery unavailable. Reconnecting.");
+    } catch (e) {
+      if (!signal.aborted) console.error(reason(e, "WD stream unavailable"), "Reconnecting.");
     }
     if (!signal.aborted) await Bun.sleep(5000);
   }
