@@ -36,7 +36,7 @@ export interface SubmitRequest {
   maxTime?: string;          // command only: "2h", "30m" or "90s", its longest time; default the coordinator's runtimeMaxSec
   billing?: "api" | "session";  // who pays for the turn; default session (the runner's stored subscription login). api: the envFile's keys
   requires?: string[];       // host labels that must all be present; every host also has its own name as a label
-  size?: "small" | "heavy";  // only a hint until p90 estimates exist (heavy: 8192 MB until 5 heavy turns of the repo are measured); a heavy cap stays >= 16384 MB
+  size?: "small" | "heavy";  // only a hint until p90 estimates exist (heavy: 8192 MB until a comparable success); a heavy cap stays >= 16384 MB
   priority?: boolean;        // starts first, and is paused last (and resumed first) on an overloaded host
   ttlHours?: number;         // worktree kept this long after the last turn, a failed one too, default 6
   tag?: string;              // caller's own label, echoed in every report
@@ -47,7 +47,8 @@ export interface SubmitRequest {
   holdMemory?: boolean;      // its memory estimate stays reserved in full until the turn ends, also once it has peaked
 }
 // listening: a report stream or webhook is there for the caller; false means reports wait until someone asks for them.
-export interface SubmitResponse { id: string; position: number; memoryMb?: number; listening?: boolean }
+export interface MemoryDecision { memorySource?: string; memorySamples?: number }
+export interface SubmitResponse extends MemoryDecision { id: string; position: number; memoryMb?: number; listening?: boolean }
 // POST /threads/:id/send. delivered: written into the running turn, which reads it after its current tool call; queued: it
 // waits for the next turn. queued counts the thread's messages that no turn has answered yet.
 export interface SendResponse { queued: number; state: "delivered" | "queued" }
@@ -162,7 +163,7 @@ export interface QueueView {
   freeze?: Freeze | null;                                      // absent from coordinators before 0.4.82
   holdUntil: number | null;                                    // usage-limit hold on session-billed starts with a host's own login
   accountHolds: Record<string, number>;                        // accounts held by a usage limit, each until its reset time
-  queued: (QueueEntry & { priority: boolean; estimateMb: number; holds: string | null; prompt: string })[];   // holds: the host kept for it   // in placement order; prompt cut at 500 chars
+  queued: (QueueEntry & MemoryDecision & { priority: boolean; estimateMb: number; holds: string | null; prompt: string })[];   // holds: the host kept for it   // in placement order; prompt cut at 500 chars
   followUps: (QueueEntry & { count: number; texts: string[] })[];   // sends waiting to start a turn on their thread's host, each cut at 500
   // Finished a turn, worktree kept for a follow-up or a release; not using a slot. lastMessage cut at 600 chars.
   idle: { id: string; caller: string; repo: string; tag: string | null; host: string | null; since: number; turns: number; lastMessage: string | null }[];

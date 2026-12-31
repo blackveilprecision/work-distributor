@@ -10,6 +10,7 @@ export interface Config {
   floors: { diskFreeGb: number; diskFreePct: number; memReserveMb: number; loadPerCore: number; pressureStart: number; pressurePause: number; pacingSec: number };
   tickMs: number; stallMin: number; lostAfterSec: number;
   asleepLostSec: number; runtimeMaxSec: number;
+  memoryExamples?: Record<string, Record<string, string[]>>;  // repo -> profile -> comparable prior command IDs
   backupHost?: string;   // the host that keeps a copy of the database and of this file (coord/backup.ts)
 }
 
@@ -19,6 +20,12 @@ export const parseRepo = (r: any): RepoCfg => ({ url: r.url, defaultRef: r.defau
 
 export function parseConfig(raw: any): Config {
   if (!raw?.callerToken) throw new Error("coord config: callerToken is required");
+  for (const profiles of Object.values<any>(raw.memoryExamples ?? {})) {
+    for (const ids of Object.values(profiles)) {
+      if (!Array.isArray(ids) || ids.length > 20 || ids.some(id => typeof id !== "string" || !/^[a-f0-9]{8}$/.test(id)))
+        throw new Error("coord config: memoryExamples expects up to 20 thread IDs per profile");
+    }
+  }
   const repos: Config["repos"] = {};
   for (const [id, r] of Object.entries<any>(raw.repos ?? {})) repos[id] = parseRepo(r);
   return {
@@ -33,7 +40,7 @@ export function parseConfig(raw: any): Config {
     lostAfterSec: raw.lostAfterSec ?? 120,
     asleepLostSec: raw.asleepLostSec ?? 6 * 3600,   // a sleeping Mac resumes its sessions on wake
     runtimeMaxSec: raw.runtimeMaxSec ?? 4 * 3600,
-    backupHost: raw.backupHost,
+    memoryExamples: raw.memoryExamples, backupHost: raw.backupHost,
   };
 }
 

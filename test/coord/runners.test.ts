@@ -409,6 +409,7 @@ function sample(peak: number, memory = "16G", kind = "exited", prompt = "make ch
   h.db.run("UPDATE threads SET state=? WHERE id=?", kind === "exited" ? "done" : "failed", id);
   h.db.run("INSERT INTO turns(thread,n,epoch,host,started,ended,kind,mem_peak,exit_code,is_error) VALUES(?,1,1,'a',?,?,?,?,?,0)",
     id, h.clock.t-100, h.clock.t, kind, peak, kind === "exited" ? 0 : 1);
+  return id;
 }
 
 test("learned command fits where a fixed cap waits, leaving that cap untouched", async () => {
@@ -533,4 +534,49 @@ test("a pinned follow-up trims margin beside another reservation without consumi
   await h.sched.send(id, "continue");
   await agrees(h);
   expect(h.db.turn(id,2)).toMatchObject({host:"a",est_mb:26404});
+});
+
+test("one successful numeric recipe trains a new profile across revisions and scratch paths", () => {
+  const script = (name: string, rev: string, jobs = 2) =>
+    'dir=$(mktemp -d "/tmp/'+name+'.XXXXXXXX")\ngit checkout --detach '+rev.repeat(40)+'\nmake check -j'+jobs;
+  sample(2400, "8G", "exited", script("one","a"));
+  const submitAuto = (prompt: string, memory = "auto:check") =>
+    h.sched.submit({caller:"orch:x", repo:"o/rs", runner:"command", prompt, memory});
+  expect(submitAuto(script("two","b"))).toMatchObject({memoryMb:3000, memorySource:"profile+history", memorySamples:1});
+  expect(submitAuto(script("two","b"),"auto")).toMatchObject({memoryMb:3000, memorySource:"recipe", memorySamples:1});
+  expect(submitAuto(script("two","b",4))).toMatchObject({memoryMb:8192, memorySource:"cold", memorySamples:0});
+  expect(submitAuto(script("two","b"),"3G")).toMatchObject({memoryMb:3072, memorySource:"fixed"});
+});
+
+test("queued estimates learn a changed wrapper, stay isolated and freeze on launch", async () => {
+  const auto = command({memory:"auto:unit",prompt:"./check v2"});
+  const other = command({memory:"auto:integration",prompt:"./check v2"});
+  const fixed = command({memory:"8G",prompt:"./check v2"});
+  const prior = sample(1600, "8G", "exited", "wrapper v1");
+  const bad = sample(100, "8G", "timeout", "partial work");
+  const unrelated = sample(7000, "auto:other", "exited", "other");
+  h.cfg.memoryExamples = {"o/rs":{unit:[prior,bad,unrelated]}};
+  const queue = () => h.sched.queue([]).queued;
+  expect(queue().find(t => t.id === auto)).toMatchObject({estimateMb:2000,memorySamples:1,memorySource:"profile+history"});
+  expect(queue().find(t => t.id === other)).toMatchObject({estimateMb:8192,memorySamples:0});
+  expect(queue().find(t => t.id === fixed)).toMatchObject({estimateMb:8192,memorySource:"fixed"});
+
+  await ready(h, ["a"], {...NEW,memAvailMb:5400});
+  expect(body(auto).memoryMaxMb).toBe(2000);
+  sample(5000,"auto:unit");
+  expect(h.db.turn(auto,1)!.est_mb).toBe(2000);
+  expect(thread(fixed).mem_mb).toBe(8192);
+});
+
+test("an OOM invalidates a sparse low estimate even after an idle night", () => {
+  sample(100, "auto:unit");
+  const id = command({memory:"auto:unit"});
+  expect(thread(id).mem_mb).toBe(512);
+  sample(512, "auto:unit", "oom");
+  const estimate = () => h.sched.estimate(thread(id));
+  expect(estimate()).toMatchObject({mb:8192,memorySamples:1,memorySource:"profile+oom"});
+  h.advance(7 * 3600_000);
+  expect(estimate().mb).toBe(8192);
+  for (let i=0; i<5; i++) sample(6000,"auto:unit");
+  expect(estimate()).toMatchObject({mb:7500,memorySource:"profile"});
 });
