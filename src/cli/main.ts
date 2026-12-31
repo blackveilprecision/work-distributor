@@ -266,7 +266,7 @@ const hosts = defineCommand({
 
 const queue = defineCommand({
   meta: { name: "queue", description: "The whole queue across callers: queued threads in placement order and why each waits, pending follow-ups, idle threads, and each host's running threads with their latest step." },
-  args: { json: { type: "boolean", description: "Print GET /queue as JSON (what the Herdr panel reads)" }, ...caller },
+  args: { json: { type: "boolean", description: "Print GET /queue as JSON, for panels and scripts" }, ...caller },
   async run({ args }) {
     const q: QueueView = await call(cfgOf(args), "GET", "/queue");
     if (args.json) json(q); else console.log(queueText(q));
