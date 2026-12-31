@@ -54,7 +54,10 @@ export interface SubmitResponse extends MemoryDecision { id: string; position: n
 export interface SendResponse { queued: number; state: "delivered" | "queued" }
 
 export const COMMAND_LIMIT_SEC = 7 * 86400; // systemd backstop for extendible turns
-export interface CommandRuntime { startedAt: number; maxSec: number }
+// The host's wall clock when the command started: it only tells one start from another. A number on the wire, but opaque here, so that
+// it cannot be subtracted from Date.now(): wall clocks jump and differ between hosts. Time used is elapsedMs, from the watchdog's own clock.
+export type StartStamp = { readonly "use elapsedMs for time used": never };
+export interface CommandRuntime { startedAt: StartStamp; maxSec: number }
 export interface ThreadView {
   runtime?: CommandRuntime & { elapsedMs?: number; requestedSec: number; pending: boolean };
   id: string; caller: string; repo: string; ref: string; branch: string; tag: string | null;
