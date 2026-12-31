@@ -11,7 +11,7 @@ wd submit acme/shop "Review this commit against its parent." --runner codex --ve
 wd queue
 ```
 
-Let WD learn memory use from repeated commands. For comparable scripts that change each run, use [a stable profile](docs/guide.md#choosing-command-memory) such as `--memory auto:unit`. Numeric values for `--memory` are rejected in every repository.
+Let WD choose the worker and [learn memory use](docs/guide.md#choosing-command-memory). Keep the command stable and put the revision in `--ref`. Use a portable checkout with verified inputs. Request an existing capability only when essential.
 
 Use a registered repository and set `SHA` to the full commit hash. Each job gets its own report. Neither of these jobs pushes a branch.
 

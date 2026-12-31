@@ -194,6 +194,8 @@ export class Scheduler {
     const resources = this.cfg.placement?.resources;
     if (resources && labels.some(l => Object.hasOwn(resources, l) && (!resources[l]!.repos.includes(id) || this.hostCfg(l))))
       throw new HttpError(403, "Resource unavailable for this repository");
+    if (this.cfg.placement?.automaticOnly && labels.some(l => this.hostCfg(l)))
+      throw new HttpError(403, "WD chooses the host. Remove host names and make inputs available on eligible workers.");
     const allowed = this.cfg.placement?.hostLabels;
     if (allowed && labels.some(l => !this.hostCfg(l) && !Object.hasOwn(resources ?? {}, l) &&
         !Object.values(allowed).some(list => list.includes(l))))
@@ -216,6 +218,8 @@ export class Scheduler {
     this.validateRequirements(r.repo, repository, "repository");
     this.validateRequirements(r.repo, job, "job", operator);
     let placement: SubmitResponse["placement"];
+    if (this.cfg.placement?.automaticOnly && [r.memory, r.memoryOverride, r.memoryReason, r.memoryBurst, r.size, r.holdMemory].some(v => v !== undefined))
+      throw new HttpError(403, "WD sizes commands automatically. Omit all memory flags (including size and hold-memory) and keep the command stable across revisions.");
     if (job.length || repository.length || operator) {
       const hosts = this.hostCfgs(), names = Object.keys(hosts), labels = [...job, ...repository];
       const pinned = labels.some(l => Object.hasOwn(hosts, l));
@@ -944,18 +948,28 @@ export class Scheduler {
   private memory(repo: string, size: "small" | "heavy", runner: string, group: string | null = null, key: string | null = null) {
     const command = runner === "command";
     const cold = command ? (size === "heavy" ? 16384 : 8192) : DEFAULT_MB[size];
+    // A verified example also identifies its recipe when the caller omits the profile.
+    const inferred = command && !group && this.cfg.placement?.automaticOnly;
+    if (inferred && key) {
+      const matches = Object.entries(this.cfg.memoryExamples?.[repo] ?? {}).filter(([, examples]) =>
+        examples.some(id => this.db.get(`SELECT 1 FROM threads WHERE id=? AND repo=? AND runner='command'
+          AND mem_group IS NULL AND mem_key=?`, id, repo, key)));
+      if (matches.length === 1) group = matches[0]![0];
+    }
     // Allow an explicit profile to inherit matching ungrouped work, never another named profile.
     const examples = group && this.cfg.memoryExamples?.[repo]?.[group];
     const ids = Array.isArray(examples) ? examples : [];
     const prior = ids.length ? ` OR x.id IN (${ids.map(() => "?").join(",")})` : "";
-    const match = command ? `AND (x.mem_group=? OR (x.mem_group IS NULL AND (x.mem_key=?${prior})))` : "";
+    const match = !command ? "" : inferred
+      ? `AND (x.mem_group=? OR x.mem_key=? OR (x.mem_group IS NULL AND (0${prior})))`
+      : `AND (x.mem_group=? OR (x.mem_group IS NULL AND (x.mem_key=?${prior})))`;
     const rows = this.db.all<{ mem_peak: number; kind: string; mem_group: string | null }>(
       `SELECT u.mem_peak,u.kind,x.mem_group FROM threads x JOIN turns u ON x.id=u.thread
-       WHERE x.repo=? AND COALESCE(x.size,'small')=? AND COALESCE(x.runner,'claude')=? ${match}
+       WHERE x.repo=? ${inferred ? "" : "AND COALESCE(x.size,'small')=?"} AND COALESCE(x.runner,'claude')=? ${match}
        AND u.ended IS NOT NULL AND u.mem_peak>0 AND (u.runner IS NULL OR u.runner=COALESCE(x.runner,'claude'))
        AND ((u.kind='oom' AND (u.ended>? OR u.mem_peak<?)) OR
          (u.kind='exited' AND u.is_error=0 AND u.exit_code=0 AND u.error IS NULL AND u.push_error IS NULL))
-       ORDER BY u.ended DESC,u.rowid DESC LIMIT 20`, repo, size, runner, ...(command ? [group, key, ...ids] : []), this.now() - 6 * 3600_000, command ? cold : 0);
+       ORDER BY u.ended DESC,u.rowid DESC LIMIT 20`, repo, ...(inferred ? [] : [size]), runner, ...(command ? [group, key, ...ids] : []), this.now() - 6 * 3600_000, command ? cold : 0);
     const peaks = rows.filter(r => r.kind !== "oom").map(r => r.mem_peak);
     // A small failed cap disproves sparse history. Keep that evidence across idle periods.
     const recover = command && peaks.length < HEAVY_SEEN && rows.some(r => r.kind === "oom");

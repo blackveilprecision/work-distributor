@@ -12,6 +12,7 @@ export interface Config {
   asleepLostSec: number; runtimeMaxSec: number;
   memoryExamples?: Record<string, Record<string, string[]>>;  // repo -> profile -> comparable prior command IDs
   placement?: {
+    automaticOnly?: boolean;
     hostLabels?: Record<string, string[]>;
     capabilities: Record<string, string[]>;
     resources?: Record<string, { repos: string[]; hosts: string[] }>;
@@ -35,6 +36,8 @@ export function parseConfig(raw: any): Config {
   if (raw.placement !== undefined) {
     const { capabilities, hostLabels, resources = {}, operatorTokenHash } = raw.placement ?? {};
     const strings = (v: unknown) => Array.isArray(v) && v.every(l => typeof l === "string" && l.trim());
+    if (raw.placement?.automaticOnly !== undefined && typeof raw.placement.automaticOnly !== "boolean")
+      throw new Error("coord config: placement automaticOnly must be a boolean");
     if (hostLabels !== undefined && (!hostLabels || typeof hostLabels !== "object" || Array.isArray(hostLabels) ||
         Object.entries(hostLabels).some(([host, labels]) => !host.trim() || !strings(labels))))
       throw new Error("coord config: invalid placement hostLabels");

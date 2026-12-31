@@ -105,7 +105,6 @@ wd submit acme/shop "Redesign the order sync." --model opus --effort high   # --
 wd submit acme/shop "Port the parser." --max-load 8
                             # start only on a host whose load= is at most 8; wd queue says "worker-a: load 12 > 8"
 wd submit acme/shop "Review the diff." --once        # one turn and no more: no sends, never resumed; it survives 10 minutes without its host
-wd submit acme/shop "Run the big build." --hold-memory   # its memory estimate stays reserved until it ends, also after the peak
 wd submit acme/shop "Check the build." --no-push     # nothing it commits leaves its host, also not at release (kept there on refs/wd/left/<id>/)
 wd ls                       # this caller's threads
 wd status <id> [--full]     # --full: every turn's whole message (reports cut them at 16,000 chars); load: the host's load over the latest turn; pausedSec, pauses: its overload pauses
@@ -147,16 +146,16 @@ Every command takes `--caller <name>` in place of `WD_CALLER`.
 # a Codex review of one commit (its full hash), answered as data
 wd submit acme/shop "Review this commit against its parent." --runner codex --verdict --ref <sha>
 # a full check, no model
-wd submit acme/shop "bun install && bunx tsc --noEmit && bun test" --runner command --max-time 2h --size heavy
+wd submit acme/shop "bun install && bunx tsc --noEmit && bun test" --runner command --max-time 2h
 ```
 - **`--verdict`** (claude, codex): the answer is `{verdict: "approve"|"reject", commit, findings: [{file, case, decision}]}`, shown in the report and in `wd status`. `commit` must be the commit the job started from, and a reject needs a finding; otherwise the job fails with `no valid verdict: …`. A rejecting job is still `done`.
-- **`--runner command`** uses [automatic sizing](#choosing-command-memory) by default. `--max-time` is its longest time (default the coordinator's `runtimeMaxSec`), and being quiet does not stop it. `--size heavy` starts it with up to 8 cores instead of 2, until five such commands of the repo are measured. Exit 0 is `done`, anything else `failed` with `exit N`. `wd tail` follows its output; the report carries the end of it, and of a failed one the host keeps the whole of it in `~/.wd/turns/<thread>-<epoch>-<turn>/out.jsonl` until its worktree is released (`wd release`, or the ttl).
+- **`--runner command`** uses [automatic sizing](#choosing-command-memory) by default. `--max-time` is its longest time (default the coordinator's `runtimeMaxSec`), and being quiet does not stop it. On fleets that permit size hints, `--size heavy` starts it with up to 8 cores instead of 2, until five such commands of the repo are measured. Exit 0 is `done`, anything else `failed` with `exit N`. `wd tail` follows its output; the report carries the end of it, and of a failed one the host keeps the whole of it in `~/.wd/turns/<thread>-<epoch>-<turn>/out.jsonl` until its worktree is released (`wd release`, or the ttl).
 - **`wd extend <id> --max-time 3h`** requests three hours **total from launch** for a running Linux command. Repeating the same total is safe. Allow several heartbeats and check `wd status <id>`. Only `runtime.maxSec` is confirmed. `runtime.elapsedMs` shows time used at the latest live heartbeat, measured by the watchdog clock. While `runtime.pending` is true, the earlier limit may still stop the command. Wait for confirmation before asking for more. Requires a new agent and a command launched with its watchdog. The largest extension total is 168h. macOS and older turns keep their original limits. Agent updates and rollbacks wait until watchdog commands finish.
 - Both run once and push nothing.
 
 ### Let WD choose the host
 
-Omit `--require` unless the job needs a capability such as `gpu`. Use a pinned source revision and generate synthetic fixtures in the job's temporary directory or keep them in the repository. Avoid copying test files to a worker before submission. For private inputs, keep the approved staging and confinement rules. A temporary directory alone provides no isolation.
+Omit `--require` unless the job needs an existing capability such as `gpu`. Never name a worker or add a label to steer placement. Use a pinned source revision and generate synthetic fixtures in the job's temporary directory or keep them in the repository. Avoid copying test files to a worker before submission. For private inputs, keep the approved staging and confinement rules. A temporary directory alone provides no isolation.
 
 ```sh
 wd submit acme/shop - --ref "$SHA" --runner command --once --no-push <<'JOB'
@@ -170,17 +169,21 @@ Constrained submissions report `placement.job` and `placement.repository` separa
 
 ### Choosing command memory
 
-Omit `--memory` or use `--memory auto` for a repeated command. WD uses the first successful peak plus 25% headroom, with a 512 MiB minimum. It recognizes common revision and scratch directory changes in the same repository and size. Use a stable group name across comparable scripts when the wrapper changes.
+Leave memory flags out. WD uses the first successful peak plus 25% headroom, with a 512 MiB minimum. It recognizes common revision and scratch directory changes in the same repository and size. Keep scripts stable and pass the revision separately.
 
 ```sh
-wd submit acme/shop "make check BASE=$SHA" --runner command --memory auto:check
+wd submit acme/shop "make check" --runner command --ref "$SHA" --once --no-push
+wd queue
+wd reports --wait
 ```
+
+Read the result before acknowledging it with `wd ack REPORT_ID`. A cold estimate has no matching measurements. Check the recipe and prior successful runs before resubmitting anything. On an automatic-only fleet, omit all memory flags (including `--size` and `--hold-memory`) and host names. Administrators can match a changed recipe to verified examples. Other fleets also support optional `auto:NAME` profiles.
 
 Group names start with a letter or digit and accept up to 64 ASCII letters, digits, dots, underscores or hyphens. Keep unrelated builds separate. Check `memoryMb`, `memorySource` and `memorySamples` on submission. Queued estimates update as measurements arrive. WD can trim the extra margin at placement. Remove numeric `--memory` arguments from existing scripts before upgrading. See [memory sizing](how-it-works.md#memory-sizing) for cold starts, headroom and OOM handling.
 
-On Linux, `--memory-burst 1G` lets an automatically sized command use up to 1 GiB extra when unclaimed capacity remains. WD may grant less or none. Check the running request and cap with `wd queue`.
+On Linux fleets that allow memory flags, `--memory-burst 1G` lets an automatically sized command use up to 1 GiB extra when unclaimed capacity remains. WD may grant less or none. Check the running request and cap with `wd queue`.
 
-Use a fixed cap only on explicit request. An [authorized operator](how-it-works.md#memory-sizing) can submit a command with `--memory-override` and `--memory-reason` using a separate client configuration. Omit both `--memory` and `--memory-burst` for that submission. Ordinary clients and MCP cannot override memory.
+Automatic-only fleets reject fixed caps even for operators. Elsewhere, use a fixed cap only on explicit request. An [authorized operator](how-it-works.md#memory-sizing) can submit a command with `--memory-override` and `--memory-reason` using a separate client configuration. Omit both `--memory` and `--memory-burst` for that submission. Ordinary clients and MCP cannot override memory.
 
 ### Waiting for reports
 `wd reports --wait` blocks until the caller has an unacknowledged report, prints the pending reports as JSON and exits 0. It does not acknowledge them, so a watcher that is killed and started again loses nothing; `wd ack` them once handled. It retries while the coordinator is unreachable and exits 1 on a bad token. A program that wakes on its children's exits can run it as one, for example with herdr's `hc`, whose children do not inherit the caller's environment:

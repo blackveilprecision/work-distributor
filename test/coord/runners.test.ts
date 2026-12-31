@@ -735,3 +735,24 @@ test("a saved hold moves if even ending all local turns no longer makes room", a
   beat("a",a,3000);
   expect(h.sched.queue([]).queued[0]?.holds).toBe("b");
 });
+
+test("automatic-only fleets retain exact history and verified recipe matches without flags", () => {
+  const prior = sample(1200, "16G", "exited", "make old");
+  sample(800, "auto:unit", "exited", "make unit");
+  h.cfg.placement = {capabilities:{},automaticOnly:true};
+  expect(thread(command({memory:undefined,prompt:"make unit"})).mem_mb).toBe(1000);
+  const id = command({memory:undefined,prompt:"make new"});
+  expect(thread(id).mem_mb).toBe(8192);
+  h.cfg.memoryExamples = {"o/rs":{build:[prior,id]}};
+  expect(h.sched.estimate(thread(id)).mb).toBe(1500);
+  expect(thread(command({memory:undefined,prompt:"make new"})).mem_mb).toBe(1500);
+  expect(thread(command({memory:undefined,prompt:"make unrelated"})).mem_mb).toBe(8192);
+  h.cfg.placement.automaticOnly = false;
+  const large = sample(3000, "auto:unit", "exited", "make new");
+  h.db.run("UPDATE threads SET size='heavy' WHERE id=?", large);
+  h.cfg.placement.automaticOnly = true;
+  expect(thread(command({memory:undefined,prompt:"make new"})).mem_mb).toBe(3750);
+  expect(() => job({requires:["a"]})).toThrow("WD chooses");
+  for (const extra of [{size:"heavy"}, {holdMemory:true}, {memory:"auto:build"}, {memory:"8G"}, {memoryBurst:"1G"}, {memoryOverride:"1G",memoryReason:"testing"}])
+    expect(() => job({runner:"command",...extra})).toThrow("Omit all memory");
+});

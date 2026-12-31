@@ -494,3 +494,13 @@ test("coordinator label inventory limits worker advertisements, submissions and 
   await h.sched.tick();
   expect(h.db.thread(result.body.id)!.host).toBe("b");
 });
+
+test("automatic-only fleets accept ordinary MCP submissions and refuse new pins", async () => {
+  const { h, call } = api();
+  h.cfg.placement = parseConfig({callerToken:"ct",placement:{capabilities:{},automaticOnly:true}}).placement;
+  const job = {repo:"o/app",prompt:"make",runner:"command"};
+  const submit = (extra:object) => call("POST","/mcp/call",{caller:"test",name:"wd_submit",arguments:{...job,...extra}});
+  expect((await submit({})).status).toBe(200);
+  expect((await submit({requires:["a"]})).status).toBe(403);
+  expect((await submit({memory:"auto"})).status).toBe(403);
+});
