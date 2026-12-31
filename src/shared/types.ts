@@ -16,6 +16,8 @@ export type Effort = (typeof EFFORTS)[number];
 // Reports and last_message keep this much of a turn's final text.
 export const MESSAGE_MAX = 16_000;
 
+export const AUTO_MEMORY = /^auto(:[a-zA-Z0-9][a-zA-Z0-9._-]{0,63})?$/;
+export const MEMORY_HELP = "Omit --memory for automatic sizing or use --memory auto:name for comparable commands. Numeric --memory is no longer accepted.";
 export const RUNNERS = ["claude", "pi", "codex", "command"] as const;
 export type Runner = (typeof RUNNERS)[number];
 
@@ -32,9 +34,10 @@ export interface SubmitRequest {
   effort?: Effort;           // claude --effort, pi --thinking, codex model_reasoning_effort; default the host's settings
   runner?: Runner;           // default claude. pi models are "provider/id[:thinking]"
   verdict?: boolean;         // claude and codex: a review whose answer is a Verdict; runs once and pushes nothing
-  memoryReason?: string;     // why a numeric cap overrides a measured recipe
+  memoryOverride?: string;   // operator only: fixed command reservation and cap
+  memoryReason?: string;     // required with memoryOverride
   memoryBurst?: string;      // optional extra Linux command headroom, only from unclaimed space
-  memory?: string;           // command only: auto (default), auto:group, or a fixed reservation and cap such as 16G
+  memory?: string;           // command only: auto (default), or auto:group
   maxTime?: string;          // command only: "2h", "30m" or "90s", its longest time; default the coordinator's runtimeMaxSec
   billing?: "api" | "session";  // who pays for the turn; default session (the runner's stored subscription login). api: the envFile's keys
   requires?: string[];       // host labels that must all be present; every host also has its own name as a label

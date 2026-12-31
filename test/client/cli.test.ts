@@ -244,3 +244,14 @@ test("only opted-in T3 threads get a dedicated inbox, and explicit callers still
   expect(loadCfg({...env, WD_CALLER:"existing"}).caller).toBe("existing");
   expect(loadCfg({WD_CLIENT_CONFIG:f}).caller).toBe("ordinary");
 });
+
+test("submit keeps profiles separate from explicit operator caps", async () => {
+  const cmd = ["submit", "o/r", "make", "--runner", "command"];
+  expect(await cliMain([...cmd, "--memory", "2G"])).toBe(1);
+  expect(await cliMain([...cmd, "--memory-override", "2G"])).toBe(1);
+  expect(coord.reqs).toHaveLength(0);
+  expect(await cliMain([...cmd, "--memory", "auto:build"])).toBe(0);
+  expect(coord.reqs.at(-1)!.body).toMatchObject({memory:"auto:build"});
+  expect(await cliMain([...cmd, "--memory-override", "2G", "--memory-reason", "test ceiling"])).toBe(0);
+  expect(coord.reqs.at(-1)!.body).toEqual({caller:"t:x",repo:"o/r",runner:"command",prompt:"make",memoryOverride:"2G",memoryReason:"test ceiling"});
+});

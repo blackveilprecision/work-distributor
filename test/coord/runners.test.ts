@@ -14,7 +14,13 @@ let h: H;
 beforeEach(() => { h = harness(); });
 
 const job = (o: Record<string, unknown> = {}) => submit(h, { repo: "o/rs", ...o });
-const command = (o: Record<string, unknown> = {}) => job({ runner: "command", memory: "8G", prompt: "make check", ...o });
+const command = (o: Record<string, unknown> = {}) => {
+  const { memory, ...rest } = { memory: "8G" as string | undefined, ...o };
+  const req = { caller: "orch:x", repo: "o/rs", runner: "command" as const, prompt: "make check", ...rest };
+  return memory && !memory.startsWith("auto")
+    ? h.sched.submit({ ...req, memoryOverride: memory, memoryReason: "test cap", ...(Array.isArray(o.requires) ? { once: true, tag: "test" } : {}) }, true).id
+    : h.sched.submit({ ...req, memory }).id;
+};
 const body = (id: string) => h.agent.started.findLast((s) => s.b.thread === id)!.b;
 const report = () => h.reports.pending("orch:x").at(-1)!;
 const thread = (id: string) => h.db.thread(id)!;
@@ -27,9 +33,9 @@ test("submit refuses what a runner cannot do", () => {
     [{ runner: "gpt" }, "runner is one of"],
     [{ runner: "pi", verdict: true }, "verdict is for"],
     [{ runner: "command", memory: "1G", verdict: true }, "verdict is for"],
-    [{ runner: "command", memory: "auto:" }, "needs memory"],
-    [{ runner: "command", memory: "16" }, "needs memory"],
-    [{ runner: "command", memory: "1G", maxTime: "2 hours" }, "maxTime is"],
+    [{ runner: "command", memory: "auto:" }, "Omit --memory"],
+    [{ runner: "command", memory: "16" }, "Omit --memory"],
+    [{ runner: "command", maxTime: "2 hours" }, "maxTime is"],
     [{ runner: "command", memory: "1G", model: "opus" }, "takes no model"],
     [{ runner: "command", memory: "1G", billing: "api" }, "api billing"],
     [{ runner: "codex", billing: "api" }, "session only"],
@@ -546,7 +552,7 @@ test("one successful numeric recipe trains a new profile across revisions and sc
   expect(submitAuto(script("two","b"))).toMatchObject({memoryMb:3000, memorySource:"profile+history", memorySamples:1});
   expect(submitAuto(script("two","b"),"auto")).toMatchObject({memoryMb:3000, memorySource:"recipe", memorySamples:1});
   expect(submitAuto(script("two","b",4))).toMatchObject({memoryMb:8192, memorySource:"cold", memorySamples:0});
-  expect(submitAuto(script("two","b"),"3G")).toMatchObject({memoryMb:3072, memorySource:"fixed"});
+  expect(() => submitAuto(script("two","b"),"3G")).toThrow("Numeric --memory");
 });
 
 test("queued estimates learn a changed wrapper, stay isolated and freeze on launch", async () => {
@@ -602,11 +608,9 @@ test("a hold cannot lend the same capacity on a second heartbeat or restart", as
   expect(thread(big).state).toBe("running");
 });
 
-test("learned overrides require a reason only on migrated repos, and preserve explicit limits", () => {
-  h.cfg.requireMemoryReason = ["o/rs"];
+test("measured commands still require operator authority for fixed caps", () => {
   sample(1200);
-  expect(() => command()).toThrow("memory-reason");
-  expect(thread(command({memoryReason:"compiler ceiling"})).mem_mb).toBe(8192);
+  expect(() => job({runner:"command",memoryOverride:"8G",memoryReason:"compiler ceiling"})).toThrow("operator");
   expect(thread(command({memory:undefined})).mem_mb).toBe(1500);
   expect(() => command({memoryBurst:"1G"})).toThrow("memoryBurst");
 });

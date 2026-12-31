@@ -1,6 +1,7 @@
 // End to end: a real coordinator process, a real agent process (systemd units on Linux, process groups on macOS) running
 // fake-claude against a local bare repo, driven through the HTTP API, the CLI and the MCP server over stdio.
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,6 +70,7 @@ beforeAll(async () => {
   const coordCfg = join(root, "coord.json");
   writeFileSync(coordCfg, JSON.stringify({
     listen: `127.0.0.1:${coordPort}`, db: dbFile, callerToken: TOKEN, tickMs: 300,
+    placement: { capabilities: {}, operatorTokenHash: createHash("sha256").update("test-operator").digest("hex") },
     hosts: { h1: { url: `http://127.0.0.1:${agentPort}`, token: HOST_TOKEN } },
     repos: { "o/r": { url: origin, defaultRef: "main", requires: [] } },
     floors: { diskFreeGb: 0, diskFreePct: 0, memReserveMb: 0, loadPerCore: 1e9 },   // the host is this machine: its real load must not gate the tests
@@ -241,7 +243,11 @@ test("the CLI lists hosts and threads", async () => {
 
 test.skipIf(process.platform !== "linux")("extend survives agent recovery and runs the command once past its first deadline", async () => {
   const marker = join(root, "runs");
-  const { id } = await submit(`echo run >> '${marker}'; sleep 10; echo finished`, { runner: "command", memory: "256M", maxTime: "8s" });
+  const submission = await cli({ WD_TOKEN: "test-operator" }, "submit", "o/r", `echo run >> '${marker}'; sleep 10; echo finished`,
+    "--runner", "command", "--memory-override", "256M", "--memory-reason", "bounded watchdog test", "--max-time", "8s");
+  expect(submission.code).toBe(0);
+  const { id, memoryMb } = JSON.parse(submission.out);
+  expect(memoryMb).toBe(256);
   await until(async () => (await view(id)).runtime?.maxSec === 8, 30_000, "live watchdog");
   const denied = await fetch(`${coordUrl}/threads/${id}/extend`, { method: "POST", headers: { authorization: `Bearer ${HOST_TOKEN}` }, body: JSON.stringify({ maxTime: "30s" }) });
   expect(denied.status).toBe(401);

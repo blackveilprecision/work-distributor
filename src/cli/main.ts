@@ -3,7 +3,7 @@
 import { appendFileSync } from "node:fs";
 import { defineCommand, renderUsage, runCommand, type ArgsDef, type CommandDef, type ParsedArgs } from "citty";
 import { ack, call, loadCfg, qs, reportText, type Cfg } from "./client.ts";
-import { type Effort, EFFORTS, type Freeze, type HostView, type QueueView, type Report, type Steps, type SubmitResponse, type ThreadView, type UsageView, type Runner, RUNNERS } from "../shared/types.ts";
+import { AUTO_MEMORY, MEMORY_HELP, type Effort, EFFORTS, type Freeze, type HostView, type QueueView, type Report, type Steps, type SubmitResponse, type ThreadView, type UsageView, type Runner, RUNNERS } from "../shared/types.ts";
 import { VERSION } from "../shared/version.ts";
 
 const json = (v: unknown) => console.log(JSON.stringify(v));
@@ -139,9 +139,10 @@ const submit = defineCommand({
     effort: { type: "enum", options: [...EFFORTS], description: "Reasoning effort: claude --effort, pi --thinking (default: the host's settings for the model)" },
     runner: { type: "enum", options: [...RUNNERS], description: "What runs the thread (default: claude); pi models are provider/id[:thinking]; command runs the prompt with bash, no model" },
     verdict: { type: "boolean", description: "claude or codex: a review whose answer is a verdict as data (approve or reject, with findings); once and no push" },
-    "memory-reason": { type: "string", description: "Why a fixed cap overrides measured command history" },
+    "memory-override": { type: "string", valueHint: "size", description: "Operator only, on explicit request: fixed command reservation and cap. Requires --memory-reason" },
+    "memory-reason": { type: "string", description: "Reason for an operator memory override" },
     "memory-burst": { type: "string", description: "Optional extra Linux memory for an automatically sized command, e.g. 1G, if spare" },
-    memory: { type: "string", valueHint: "size", description: "command only: auto (default), auto:name for comparable commands, or a fixed reservation and cap like 16G" },
+    memory: { type: "string", valueHint: "profile", description: "command only: auto (default) or auto:name for comparable commands" },
     "max-time": { type: "string", valueHint: "time", description: "command only: its longest time, as 2h, 30m or 90s (default: the coordinator's runtimeMaxSec)" },
     billing: { type: "enum", options: ["api", "session"], description: "Who pays: session (default) drops API keys and bills the runner's stored subscription login; api uses the agent envFile's keys" },
     require: { type: "string", valueHint: "label", description: "Required capability (repeatable). Omit for automatic placement. Avoid host names." },
@@ -162,9 +163,12 @@ const submit = defineCommand({
   async run({ args, rawArgs }) {
     const prompt = await words(args._);
     if (!prompt.trim()) throw new Error("submit needs a prompt");
+    if (args.memory !== undefined && !AUTO_MEMORY.test(args.memory)) throw new Error(MEMORY_HELP);
+    if (args["memory-override"] !== undefined && (!args["memory-reason"]?.trim() || args.memory !== undefined))
+      throw new Error("--memory-override requires --memory-reason and cannot be combined with --memory");
     const cfg = cfgOf(args), requires = many(rawArgs, "require");
     const r: SubmitResponse = await call(cfg, "POST", "/threads", {
-      caller: cfg.caller, repo: args.repo, prompt, ref: args.ref, model: args.model, effort: args.effort as Effort | undefined, runner: args.runner as Runner | undefined, verdict: args.verdict || undefined, memory: args.memory, memoryReason: args["memory-reason"], memoryBurst: args["memory-burst"], maxTime: args["max-time"], billing: args.billing, requires: requires.length ? requires : undefined, size: args.size,
+      caller: cfg.caller, repo: args.repo, prompt, ref: args.ref, model: args.model, effort: args.effort as Effort | undefined, runner: args.runner as Runner | undefined, verdict: args.verdict || undefined, memory: args.memory, memoryOverride: args["memory-override"], memoryReason: args["memory-reason"], memoryBurst: args["memory-burst"], maxTime: args["max-time"], billing: args.billing, requires: requires.length ? requires : undefined, size: args.size,
       priority: args.priority || undefined, ttlHours: num(args.ttl), tag: args.tag, branch: args.branch,
       maxLoad: num(args["max-load"]), once: args.once || args.verdict || undefined, noPush: args.push === false || args.verdict || undefined, holdMemory: args["hold-memory"] || undefined,
     });

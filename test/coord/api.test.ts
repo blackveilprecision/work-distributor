@@ -443,3 +443,24 @@ test("advertising another registered host name cannot attract a deployment check
     expect(h.db.thread(res.body.id)!.host).toBe("b");
   }
 });
+
+test("fixed command caps require operator authority and a reason on every repository", async () => {
+  const { h, call } = api();
+  h.cfg.repos["o/app"]!.requires = ["linux"];
+  await ready(h, ["a"], { labels: ["linux"], turns: [] });
+  h.cfg.placement = { capabilities: {"o/app":["linux"]}, operatorTokenHash: createHash("sha256").update("operator").digest("hex") };
+  const job = { caller:"test", repo:"o/app", runner:"command", prompt:"make", memoryOverride:"2G", memoryReason:" test ceiling " };
+  for (const repo of ["o/app","o/rs"]) {
+    expect((await call("POST", "/threads", {...job, repo, operator:true})).status).toBe(403);
+    expect((await call("POST", "/threads", {...job, repo, memory:"2G", memoryOverride:undefined})).status).toBe(400);
+    const ok = await call("POST", "/threads", {...job, repo}, "operator");
+    expect(ok.body).toMatchObject({memoryMb:2048, memorySource:"fixed"});
+    if (repo === "o/app") expect(ok.body.placement).toMatchObject({repository:["linux"],pinned:false,matchingHosts:1});
+    expect(h.db.thread(ok.body.id)!.mem_reason).toBe("test ceiling");
+  }
+  expect((await call("POST", "/mcp/call", {name:"wd_submit",caller:"test",arguments:job})).status).toBe(403);
+  for (const invalid of [{memory:"auto"}, {memory:"auto:build"}, {memoryBurst:"1G"}, {memoryReason:" "},
+    {memoryReason:undefined}, {memoryReason:"a".repeat(257)}, {memoryOverride:"0M"}, {memoryOverride:"9".repeat(400)+"G"},
+    {runner:"claude"}, {requires:["a"]}])
+    expect((await call("POST", "/threads", {...job, ...invalid}, "operator")).status).toBe(400);
+});

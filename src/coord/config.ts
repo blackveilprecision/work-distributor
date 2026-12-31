@@ -10,7 +10,6 @@ export interface Config {
   floors: { diskFreeGb: number; diskFreePct: number; memReserveMb: number; loadPerCore: number; pressureStart: number; pressurePause: number; pacingSec: number };
   tickMs: number; stallMin: number; lostAfterSec: number;
   asleepLostSec: number; runtimeMaxSec: number;
-  requireMemoryReason?: string[];
   memoryExamples?: Record<string, Record<string, string[]>>;  // repo -> profile -> comparable prior command IDs
   placement?: {
     capabilities: Record<string, string[]>;
@@ -32,9 +31,6 @@ export function parseConfig(raw: any): Config {
         throw new Error("coord config: memoryExamples expects up to 20 thread IDs per profile");
     }
   }
-  if (raw.requireMemoryReason !== undefined && (!Array.isArray(raw.requireMemoryReason) ||
-      raw.requireMemoryReason.some((r: unknown) => typeof r !== "string" || !r)))
-    throw new Error("coord config: requireMemoryReason expects repository names");
   if (raw.placement !== undefined) {
     const { capabilities, resources = {}, operatorTokenHash } = raw.placement ?? {};
     const strings = (v: unknown) => Array.isArray(v) && v.every(l => typeof l === "string" && l.trim());
@@ -60,7 +56,7 @@ export function parseConfig(raw: any): Config {
     lostAfterSec: raw.lostAfterSec ?? 120,
     asleepLostSec: raw.asleepLostSec ?? 6 * 3600,   // a sleeping Mac resumes its sessions on wake
     runtimeMaxSec: raw.runtimeMaxSec ?? 4 * 3600,
-    requireMemoryReason: raw.requireMemoryReason, placement: raw.placement,
+    placement: raw.placement,
     memoryExamples: raw.memoryExamples, backupHost: raw.backupHost,
   };
 }

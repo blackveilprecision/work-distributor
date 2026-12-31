@@ -107,11 +107,13 @@ WD matches commands within a repository and size by hashing the recipe after nor
 
 Command submissions return the target `memoryMb`. Submissions and queued entries include `memorySamples` (successful readings) and `memorySource` (`cold`, `fixed`, `recipe`, `profile`, `profile+history` for inherited readings, or `agent` for agent history). A higher OOM bound adds `+oom`.
 
-A numeric request such as `--memory 4G` sets a fixed reservation. Commands keep the full reservation until exit. Linux caps commands at that reservation subject to the existing host ceiling of 90% of total memory. macOS reserves memory without enforcing a cap.
+Only an authenticated operator can set a fixed reservation for a new command. Commands keep the full reservation until exit. Linux caps commands at that reservation subject to the existing host ceiling of 90% of total memory. macOS reserves memory without enforcing a cap.
 
 For automatically sized Linux commands, `--memory-burst 1G` asks for up to 1 GiB of additional headroom. WD allocates it after all planned starts, only on hosts without a hold, within the 90% ceiling and system reserve. The coordinator charges every granted byte until exit. Queue entries distinguish the original request, granted cap, current usage and peak.
 
-To require an explanation for overriding a measured command, set `"requireMemoryReason": ["acme/shop"]` in the coordinator config. The check applies to future numeric submissions with successful matching recipe history in listed repositories. Supply `--memory-reason "reproduce a smaller container"` or use automatic sizing. Existing clients can continue using numeric caps on other repositories.
+All repositories reject numeric `memory` values, even with no history. Remove numeric flags from scripts before upgrading the coordinator. The old `requireMemoryReason` list is ignored. Existing queued and running jobs retain their settings.
+
+For an explicitly requested limit, use the separate operator client configured with `placement.operatorTokenHash` described above. Without it overrides are disabled. Direct `wd submit` accepts `--memory-override` (a positive size in M or G) together with `--memory-reason` (1–256 characters, visible in the queue). The corresponding fields on `POST /threads` are `memoryOverride` and `memoryReason`. Do not include secrets in the reason. WD still chooses the host unless the operator also requests a named host, in which case the placement rules still apply.
 
 ## Running a turn (agent)
 1. Fetch or clone the mirror at `~/.wd/repos/<owner>__<repo>.git`, then create or reuse the worktree at `~/.wd/wt/<thread>`.

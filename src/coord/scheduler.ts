@@ -1,4 +1,4 @@
-import { COMMAND_LIMIT_SEC, type CommandRuntime, RUNNERS, type MemoryDecision, type Effort, EFFORTS, FINAL, STALL_CPU, turnKey } from "../shared/types";
+import { AUTO_MEMORY, MEMORY_HELP, COMMAND_LIMIT_SEC, type CommandRuntime, RUNNERS, type MemoryDecision, type Effort, EFFORTS, FINAL, STALL_CPU, turnKey } from "../shared/types";
 import type {
   Probe, Deliver, DoctorRequest, DoctorResult, EventsAck, EventsBatch, Heartbeat, HeartbeatReply, Release, Report, StartTurn,
   StopTurn, SendResponse, SubmitRequest, SubmitResponse, ThreadState, TurnEnd, UnitStatus, HostView, QueueView, Schedule, AccountState, Freeze,
@@ -213,7 +213,9 @@ export class Scheduler {
     if (job.length || repository.length || operator) {
       const hosts = this.hostCfgs(), names = Object.keys(hosts), labels = [...job, ...repository];
       const pinned = labels.some(l => Object.hasOwn(hosts, l));
-      if (operator && (!r.once || typeof r.tag !== "string" || !r.tag.trim() || job.filter(l => Object.hasOwn(hosts, l)).length !== 1))
+      const named = job.filter(l => Object.hasOwn(hosts, l)).length;
+      if (operator && (r.memoryOverride === undefined || named > 0) &&
+          (!r.once || typeof r.tag !== "string" || !r.tag.trim() || named !== 1))
         throw new HttpError(400, "Operator submission needs one named host, --once and a diagnostic or deployment --tag");
       // Report label coverage separately from transient availability, load and runner readiness.
       const matchingHosts = names.filter(name => {
@@ -233,24 +235,26 @@ export class Scheduler {
     if (command && (r.model || r.effort || r.billing === "api")) throw new HttpError(400, "a command takes no model, effort or api billing");
     if (codex && r.billing === "api") throw new HttpError(400, "codex bills its own login: billing is session only");
     if (!command && (r.memory != null || r.maxTime != null)) throw new HttpError(400, "memory and maxTime are for --runner command");
-    const auto = command && (r.memory === undefined || r.memory === "auto" ||
-      (typeof r.memory === "string" && /^auto:[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(r.memory)));
+    if (r.memory !== undefined && (typeof r.memory !== "string" || !AUTO_MEMORY.test(r.memory)))
+      throw new HttpError(400, MEMORY_HELP);
+    const fixed = r.memoryOverride !== undefined;
+    if (fixed && !operator) throw new HttpError(403, "Only an operator can override memory. Omit --memory-override for automatic sizing.");
+    if (fixed && (!command || r.memory !== undefined))
+      throw new HttpError(400, "memoryOverride requires --runner command without --memory");
+    if (fixed ? typeof r.memoryReason !== "string" || !r.memoryReason.trim() || r.memoryReason.length > 256 : r.memoryReason !== undefined)
+      throw new HttpError(400, "Use --memory-override and --memory-reason together (1-256 characters)");
+    const auto = command && !fixed;
     const group = auto && r.memory?.startsWith("auto:") ? r.memory.slice(5) : null;
     // Persist both bounds so queued commands survive restarts and older coordinators see a safe fixed cap.
     const key = command ? commandKey(r.prompt) : null;
     const learned = auto ? this.memory(r.repo, r.size ?? "small", "command", group, key) : null;
     const memMb = learned ? learned.mb :
-      command ? amount(r.memory, /^(\d+(?:\.\d+)?)\s*([MG])B?$/i, { m: 1, g: 1024 }) : null;
-    if (memMb === 0) throw new HttpError(400, 'a command needs memory as "auto", "auto:name", "16G" or "512M"');
+      command ? amount(r.memoryOverride, /^(\d+(?:\.\d+)?)\s*([MG])B?$/i, { m: 1, g: 1024 }) : null;
+    if (fixed && (!Number.isSafeInteger(memMb) || memMb! <= 0))
+      throw new HttpError(400, "memoryOverride needs a positive size in M or G");
     const burst = r.memoryBurst === undefined ? null : amount(r.memoryBurst, /^(\d+(?:\.\d+)?)\s*([MG])B?$/i, { m: 1, g: 1024 });
     if (burst !== null && (!auto || !Number.isSafeInteger(burst) || burst <= 0))
       throw new HttpError(400, "memoryBurst requires automatic command memory and a positive size");
-    if (r.memoryReason !== undefined && (!command || auto || typeof r.memoryReason !== "string" ||
-        !r.memoryReason.trim() || r.memoryReason.length > 256))
-      throw new HttpError(400, "memoryReason needs a fixed command cap and 1-256 characters");
-    if (command && !auto && !r.memoryReason && this.cfg.requireMemoryReason?.includes(r.repo) &&
-        this.memory(r.repo, r.size ?? "small", "command", null, key).memorySamples)
-      throw new HttpError(400, "This command has measured history. Omit --memory or explain the fixed cap with --memory-reason (memoryReason).");
     const maxSec = r.maxTime != null ? seconds(r.maxTime) : null;
     if (maxSec === 0 || (maxSec !== null && !Number.isSafeInteger(maxSec * 1000))) throw new HttpError(400, 'maxTime is a time as "2h", "30m" or "90s"');
     // A command and a verdict run once and push nothing; a command also holds its memory until it ends.
@@ -836,7 +840,7 @@ export class Scheduler {
     // The cap is per turn, so an oom says nothing about the host's free memory; name the cap and what was running.
     const last = b.kind === "oom" ? steps(this.db, b.thread, b.turn, { n: 1, results: false }).steps[0]?.text : undefined;
     const lastSteps = b.kind === "timeout" ? steps(this.db, b.thread, b.turn, { n: 6 }).steps.map((x) => x.text).join(" | ") : "";
-    const oom = (want === "command" ? `oom: the command reached its ${u.mem_max} MB memory cap (--memory)` : `oom: the turn reached its ${u.mem_max} MB memory cap (2x its ${u.est_mb} MB estimate; the host's free memory is not the limit)`)
+    const oom = (want === "command" ? `oom: the command reached its ${u.mem_max} MB memory cap` : `oom: the turn reached its ${u.mem_max} MB memory cap (2x its ${u.est_mb} MB estimate; the host's free memory is not the limit)`)
       + (last ? `; running: ${last}` : "") + (tail ? `; ${tail}` : "");
     const fail: Record<string, [ThreadState, string]> = {
       exited: ["failed", `exit ${b.exitCode} without a result: ${tail}`], oom: ["failed", oom],
