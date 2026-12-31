@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { RepoCfg } from "./config";
-import type { Ending, Load, Pause, Runner, ThreadState, ThreadView, Verdict } from "../shared/types";
+import type { Ending, Load, Pause, Runner, StartStamp, ThreadState, ThreadView, Verdict } from "../shared/types";
 
 // Preserve the entire recipe except revision pins and scratch directory names.
 // Never evaluate the shell or store a second copy of the script.
@@ -26,7 +26,7 @@ export interface ThreadRow {
   created: number; updated: number; idle_at: number | null; final_at: number | null;
 }
 export interface TurnRow {
-  command_start: number | null; confirmed_sec: number | null; requested_sec: number | null;
+  command_start: StartStamp | null; confirmed_sec: number | null; requested_sec: number | null;
   thread: string; n: number; epoch: number; host: string; started: number; ended: number | null; kind: string | null;
   cost: number; mem_peak: number; result: string | null; est_mb: number; mem_max: number;
   last_activity: number; cpu_ms: number; committed: number;

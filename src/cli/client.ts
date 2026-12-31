@@ -1,5 +1,4 @@
 // Coordinator HTTP client shared by the CLI and the MCP server.
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, join } from "node:path";
@@ -11,22 +10,15 @@ export interface Cfg { url: string; token: string; caller: string }
 export const clientConfigPath = (env: Record<string, string | undefined> = process.env) =>
   env.WD_CLIENT_CONFIG || join(env.HOME || homedir(), ".config/wd/client.json");
 
-export function t3Caller(thread: string) {
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9:_.-]+$/.test(thread)) throw Error("Missing or invalid T3 thread id");
-  return "t3-" + createHash("sha256").update(thread).digest("hex").slice(0, 32);
-}
-
 // Empty env values count as unset: the plugin's .mcp.json passes WD_* through as "" when they are not set.
 // The default names the Claude Code session's project (CLAUDE_PROJECT_DIR, set for hooks), not wherever the shell is.
 export function loadCfg(env: Record<string, string | undefined> = process.env): Cfg {
   let f: any = {};
   try { f = JSON.parse(readFileSync(clientConfigPath(env), "utf8")); } catch {}
-  const thread = env.T3CODE_THREAD_ID;
-  const routed = thread && Array.isArray(f.t3Threads) && f.t3Threads.includes(thread) ? t3Caller(thread) : "";
   return {
     url: (env.WD_URL || f.url || "http://127.0.0.1:7780").replace(/\/$/, ""),
     token: env.WD_TOKEN || f.token || "",
-    caller: env.WD_CALLER || routed || f.caller || `${hostname().split(".")[0]}:${basename(env.CLAUDE_PROJECT_DIR || process.cwd())}`,
+    caller: env.WD_CALLER || f.caller || `${hostname().split(".")[0]}:${basename(env.CLAUDE_PROJECT_DIR || process.cwd())}`,
   };
 }
 

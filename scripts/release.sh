@@ -45,8 +45,7 @@ git fetch -q origin main
 if gh release view "v$v" >/dev/null 2>&1; then echo "v$v is already released: bump version in package.json"; exit 1; fi
 
 bun install --frozen-lockfile
-bunx tsc --noEmit
-bun test
+bun run check
 
 rm -rf dist/release && mkdir -p dist/release
 for t in darwin-arm64 darwin-x64; do bun build --compile --target=bun-$t src/main.ts --outfile dist/release/wd-$t; done

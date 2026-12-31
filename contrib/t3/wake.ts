@@ -3,10 +3,13 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { call, loadCfg, qs, t3Caller as inbox, type Cfg } from "../../src/cli/client";
+import { call, loadCfg, qs, type Cfg } from "../../src/cli/client";
 import type { Report } from "../../src/shared/types";
 
-export { inbox };
+export function inbox(thread: string) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9:_.-]+$/.test(thread)) throw Error("Missing or invalid T3 thread id");
+  return "t3-" + createHash("sha256").update(thread).digest("hex").slice(0, 32);
+}
 
 type View = Record<string, unknown>;
 function monitorOnly(t: View) {

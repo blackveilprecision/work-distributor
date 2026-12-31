@@ -35,18 +35,19 @@ test("agent.json carries gitTokenFile only when asked for", () => {
 
 // ---- the install flows, against a recording Target (no ssh, no build, no real machine) ----
 
+const named = (o: Record<string, string>) => Object.entries(o).map(([k, v]) => `\n__WD_${k}__=${v}\n`).join("");
 function fakeTarget(o: { uname?: string; ip?: string; claude?: string; pi?: string; files?: Record<string, string>; gh?: "wrote" | "kept" | "none" | "nogh"; healthy?: boolean; local?: boolean } = {}) {
   const log: { cmd: string; stdin?: string }[] = [], copied: string[] = [], built: string[] = [], files = { ...o.files };
   const t: Target = {
     name: o.local ? "local" : "u@box", local: !!o.local,
     async sh(cmd, stdin) {
       log.push({ cmd, stdin });
-      if (cmd === "bash -s" && stdin?.includes("uname -sm")) return [o.uname ?? "Linux x86_64", "/home/u", "/usr/local/bin:/usr/bin", o.claude ?? "/home/u/.local/bin/claude", o.pi ?? "", o.ip ?? "100.64.0.9"].join("\n") + "\n";
+      if (cmd === "bash -s" && stdin?.includes("uname -sm")) return named({ uname: o.uname ?? "Linux x86_64", home: "/home/u", path: "/usr/local/bin:/usr/bin", claude: o.claude ?? "/home/u/.local/bin/claude", pi: o.pi ?? "", ip: o.ip ?? "100.64.0.9" });
       const m = cmd.match(/^test -f (\S+) &&/);
       if (m) return files[m[1]] !== undefined ? "yes" : "no";
       if (cmd.startsWith("cat ~/.config/wd/coord.json")) return files["~/.config/wd/coord.json"];
       if (cmd.includes("healthz")) return o.healthy === false ? "down" : "up";
-      if (cmd === "bash -s" && stdin?.includes("gh auth token")) return o.gh ?? "wrote";
+      if (cmd === "bash -s" && stdin?.includes("gh auth token")) return named({ git: o.gh ?? "wrote" });
       return "";
     },
     async copy(file, dest) { copied.push(`${file} -> ${dest}`); },
@@ -263,26 +264,43 @@ test("probe uses the target's login shell (zsh-only Macs), adds the usual instal
   expect(out.join("\n")).not.toContain("not logged in");
 });
 
-test("probe prints one line per answer when claude and pi are missing, so the tailnet address stays in its place", async () => {
-  const f = fakeTarget();
-  await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:7780", token: "ct", caller: "" }, call: async (_c, _m, p) => (p === "/hosts" ? [] : { token: "t" }), waitSec: 0, accountsDir, log: () => {} });
-  const probe = f.log.find((l) => l.stdin?.includes("uname -sm"))!;
-  const home = mkdtempSync(join(tmpdir(), "wd-probe-"));
-  const shell = join(home, "bash");
-  writeFileSync(shell, '#!/bin/sh\necho welcome\nexec /bin/bash "$@"\n', { mode: 0o755 });
-  const script = probe.stdin!.replaceAll("command -v claude", "command -v wd-no-claude").replaceAll("command -v pi", "command -v wd-no-pi");
-  const r = Bun.spawnSync(["bash", "-s"], { stdin: Buffer.from(script), env: { HOME: home, SHELL: shell, PATH: "/usr/bin:/bin" } });
-  const lines = r.stdout.toString().split("\n");
-  expect(lines[2]).toContain("/usr/bin");
-  expect(lines.slice(3, 5)).toEqual(["", ""]);   // claude and pi each still take their line
+// The installer's own probe script, run by a shell whose rc files print before and after every command. Only an interactive one has claude.
+async function installFrom(bins: { login: string[]; interactive: string[] }) {
+  const home = tmp(), shell = join(home, "bash"), f = fakeTarget();
+  for (const [dir, names] of Object.entries(bins)) {
+    mkdirSync(join(home, dir));
+    for (const n of names) writeFileSync(join(home, dir, n), "#!/bin/sh\necho 100.64.0.9\n", { mode: 0o755 });
+  }
+  writeFileSync(shell, `#!/bin/sh
+echo welcome
+[ "$1" = -lic ] && PATH="$HOME/interactive:$PATH"
+shift
+/bin/bash -c "$@"
+echo bye
+`, { mode: 0o755 });
+  const sh: Target["sh"] = async (cmd, stdin) => cmd === "bash -s" && stdin?.includes("uname -sm")
+    // Names no machine has, so a claude or pi installed where the tests run is not found.
+    ? Bun.spawnSync(["/bin/bash", "-s"], { stdin: Buffer.from(stdin.replaceAll("command -v claude", "command -v wd-claude").replaceAll("command -v pi", "command -v wd-pi")),
+        env: { HOME: home, SHELL: shell, PATH: `${join(home, "login")}:/usr/bin:/bin` } }).stdout.toString()
+    : f.t.sh(cmd, stdin);
+  await hostInstall({ host: "box" }, { ...f.t, sh }, { client: { url: "http://c:7780", token: "ct", caller: "" }, call: async (_c, _m, p) => (p === "/hosts" ? [] : { token: "t" }), waitSec: 0, accountsDir, log: () => {} });
+  return { home, agent: JSON.parse(f.stdinOf("cat > ~/.config/wd/agent.json")!) };
+}
+
+test("the probe reads its answers from between what rc files print, and a missing pi shifts nothing", async () => {
+  const { home, agent } = await installFrom({ login: ["tailscale"], interactive: ["wd-claude"] });
+  expect(agent).toMatchObject({ claude: join(home, "interactive/wd-claude"), listen: "100.64.0.9:7781" });
+  expect(agent.pi).toBeUndefined();
 });
 
-test("host install: claude is also looked up in an interactive login shell, and a re-install that keeps agent.json does not need it", async () => {
+test("what rc files print is never taken for the path of a claude that is not there", async () => {
+  await expect(installFrom({ login: ["tailscale"], interactive: [] })).rejects.toThrow("claude not found");
+});
+
+test("host install: a re-install that keeps agent.json does not need it", async () => {
   const f = fakeTarget({ claude: "", files: { "~/.config/wd/agent.json": "{}" } }), out: string[] = [];
   await hostInstall({ host: "box" }, f.t, { client: { url: "http://c:1", token: "ct", caller: "" }, call: async () => [], waitSec: 0, accountsDir, log: (s) => out.push(s) });
   expect(out).toContain('installed wd agent "box" on u@box');
-  expect(f.log[0].stdin).toContain(`lp 'command -v claude' || li 'command -v claude'`);
-  expect(f.log[0].stdin).toMatch(/li\(\) \{ r=\$\("\$S" -lic /);
   await expect(hostInstall({ host: "box" }, fakeTarget({ claude: "" }).t, { client: { url: "http://c:1", token: "ct", caller: "" }, call: async () => ({ token: "t" }), log: () => {} }))
     .rejects.toThrow("claude not found");
 });

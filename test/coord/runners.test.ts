@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Scheduler } from "../../src/coord/scheduler";
-import type { TurnEnd } from "../../src/shared/types";
+import type { CommandRuntime, StartStamp, TurnEnd } from "../../src/shared/types";
 import { checkVerdict } from "../../src/shared/verdict";
 import { endings, verdictOf } from "../../src/coord/db";
 import { summarize, threadSteps } from "../../src/coord/steps";
@@ -8,6 +8,9 @@ import { agrees, type H, harness, hb, ready, submit, turnEnd } from "./helpers";
 
 const RUNNERS = ["claude", "codex", "command"];
 const MIN = 60_000;
+const stamp = (ms: number) => ms as unknown as StartStamp;
+// @ts-expect-error: a deadline worked out from the wall clock must not compile; elapsedMs is the time used
+export const wallClockDeadline = (r: CommandRuntime) => Date.now() >= r.startedAt + r.maxSec * 1000;
 const NEW = { runners: RUNNERS, turns: [] };   // an agent of today: turns lets it take once jobs
 let h: H;
 beforeEach(() => { h = harness(); });
@@ -276,12 +279,12 @@ test("a claude usage-limit hold keeps no command waiting", async () => {
 });
 
 test("a live extension waits for its watchdog and survives coordinator replacement", async () => {
-  const id = command({ maxTime: "1h" }), startedAt = h.clock.t;
+  const id = command({ maxTime: "1h" }), startedAt = stamp(h.clock.t);
   const extend = (total: string) => h.sched.extend(id, total);
   expect(() => extend("2h")).toThrow("running command");
   await ready(h, ["a"], NEW);
   const unit = { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1 };
-  const beat = (maxSec = 3600, changes = {}) => h.sched.onHeartbeat(hb("a", { ...NEW, turns: [`${id}-1-1`], units: [{ ...unit, extendable: { maxSec, startedAt, elapsedMs: h.clock.t - startedAt }, ...changes }] }));
+  const beat = (maxSec = 3600, changes = {}) => h.sched.onHeartbeat(hb("a", { ...NEW, turns: [`${id}-1-1`], units: [{ ...unit, extendable: { maxSec, startedAt, elapsedMs: h.clock.t - Number(startedAt) }, ...changes }] }));
   h.sched.onHeartbeat(hb("a", { ...NEW, units: [unit] }));
   expect(() => extend("2h")).toThrow("older jobs and macOS jobs have fixed limits");
   h.sched.onHeartbeat(hb("a", { ...NEW, os: "darwin", units: [{ ...unit, extendable: { elapsedMs: 0, startedAt, maxSec: 3600 } }] }));
@@ -310,7 +313,7 @@ test("a live extension waits for its watchdog and survives coordinator replaceme
 });
 
 test("cancellation fences a pending command extension", async () => {
-  const id = command({ maxTime: "30s" }), startedAt = h.clock.t;
+  const id = command({ maxTime: "30s" }), startedAt = stamp(h.clock.t);
   await ready(h, ["a"], NEW);
   const beat = (maxSec: number) => h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { elapsedMs: 0, startedAt, maxSec } }] }));
   beat(30);
@@ -322,7 +325,7 @@ test("cancellation fences a pending command extension", async () => {
 });
 
 test("only the matching command end can confirm an extension between heartbeats", async () => {
-  const id = command({ maxTime: "30s" }), other = job(), startedAt = h.clock.t;
+  const id = command({ maxTime: "30s" }), other = job(), startedAt = stamp(h.clock.t);
   await ready(h, ["a"], NEW);
   expect(() => h.sched.extend(other, "6h")).toThrow("running command");
   const live = { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { elapsedMs: 0, startedAt, maxSec: 30 } };
@@ -339,7 +342,7 @@ test("only the matching command end can confirm an extension between heartbeats"
 });
 
 test("updates wait through pending and confirmed extensions, including rollback to 0.4.90", async () => {
-  const id = command({ maxTime: "30s" }), startedAt = h.clock.t;
+  const id = command({ maxTime: "30s" }), startedAt = stamp(h.clock.t);
   await ready(h, ["a"], NEW);
   const beat = (maxSec?: number) => h.sched.onHeartbeat(hb("a", { ...NEW, units: maxSec ? [
     { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { elapsedMs: 0, startedAt, maxSec } },
@@ -360,14 +363,14 @@ test("extensions respect actual time to shutdown across spring forward and whole
   const id = command({ maxTime: "10m" });
   h.db.setMeta("schedule:a", JSON.stringify({ off: "03:00-07:00", tz: "America/New_York", marginMin: 0 }));
   await ready(h, ["a"], NEW);
-  h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { elapsedMs: 0, startedAt: h.clock.t, maxSec: 600 } }] }));
+  h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { elapsedMs: 0, startedAt: stamp(h.clock.t), maxSec: 600 } }] }));
   for (const total of ["45m", "24h", "49h"]) expect(() => h.sched.extend(id, total)).toThrow("in 30 min");
   expect(h.sched.extend(id, "20m").pending).toBe(true);
 });
 
 test("clock skew cannot fit an unsafe extension before shutdown at request or dispatch", async () => {
   h.clock.t = Date.parse("2026-05-01T12:00:00Z");
-  const id = command({ maxTime: "20m" }), startedAt = h.clock.t - 10 * MIN;
+  const id = command({ maxTime: "20m" }), startedAt = stamp(h.clock.t - 10 * MIN);
   await ready(h, ["a"], NEW);
   const beat = (elapsedMs: number) => h.sched.onHeartbeat(hb("a", { ...NEW, turns: [`${id}-1-1`], units: [
     { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt, maxSec: 1200, elapsedMs } },
@@ -385,7 +388,7 @@ test("clock skew cannot fit an unsafe extension before shutdown at request or di
 });
 
 test("only watchdog elapsed time gates deadline checks and retries", async () => {
-  const id = command({ maxTime: "60s" }), startedAt = h.clock.t - 10 * MIN;
+  const id = command({ maxTime: "60s" }), startedAt = stamp(h.clock.t - 10 * MIN);
   await ready(h, ["a"], NEW);
   const beat = (elapsedMs: number) => h.sched.onHeartbeat(hb("a", { ...NEW, units: [
     { thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { startedAt, maxSec: 60, elapsedMs } },
