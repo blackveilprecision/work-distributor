@@ -81,8 +81,8 @@ export async function ready(h: H, names: string[], o: Parameters<typeof hb>[1] =
 // Run a tick and check it starts exactly what plan() picked, in order, and what queue() shows as not waiting.
 export async function agrees(h: H) {
   const p = h.sched.plan(), q = h.sched.queue([]);
-  const picks = [...p.followUps, ...p.queued].filter((s) => s.host).map((s) => [s.t.id, s.host!.row.name]);
-  expect([...q.followUps, ...q.queued].filter((e) => e.waiting === null).map((e) => e.id)).toEqual(picks.map(([id]) => id));
+  const picks = p.ordered.filter((s) => s.host).map((s) => [s.t.id, s.host!.row.name]);
+  expect([...q.followUps, ...q.queued].filter((e) => e.waiting === null).map((e) => e.id).sort()).toEqual(picks.map(([id]) => id).sort());
   const n = h.agent.started.length;
   await h.sched.tick();
   expect(h.agent.started.slice(n).map((s) => [s.b.thread, s.host])).toEqual(picks);

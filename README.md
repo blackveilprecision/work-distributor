@@ -6,10 +6,12 @@ Run coding agents and shell commands across your own Linux and macOS machines. S
 
 ```sh
 # On a configured queue, run a test suite and review a commit on the same revision.
-wd submit acme/shop "bun install && bun test" --runner command --memory 2G --ref "$SHA"
+wd submit acme/shop "bun install && bun test" --runner command --ref "$SHA"
 wd submit acme/shop "Review this commit against its parent." --runner codex --verdict --ref "$SHA"
 wd queue
 ```
+
+Let WD learn memory use from repeated commands. For comparable scripts that change each run, use [a stable profile](docs/guide.md#choosing-command-memory) such as `--memory auto:unit`. A numeric size overrides learning.
 
 Use a registered repository and set `SHA` to the full commit hash. Each job gets its own report. Neither of these jobs pushes a branch.
 
@@ -79,7 +81,7 @@ agent_pid=$!
 git init -q -b main "$D/demo"
 git -C "$D/demo" -c user.name=Demo -c user.email=demo@example.org -c commit.gpgSign=false commit -q --allow-empty -m "First commit"
 wd repo add trial/demo --url "file://$D/demo"
-wd submit trial/demo 'git log -1 --format=%s' --runner command --memory 256M
+wd submit trial/demo 'git log -1 --format=%s' --runner command
 wd reports --wait
 ```
 

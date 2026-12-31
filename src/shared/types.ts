@@ -32,6 +32,8 @@ export interface SubmitRequest {
   effort?: Effort;           // claude --effort, pi --thinking, codex model_reasoning_effort; default the host's settings
   runner?: Runner;           // default claude. pi models are "provider/id[:thinking]"
   verdict?: boolean;         // claude and codex: a review whose answer is a Verdict; runs once and pushes nothing
+  memoryReason?: string;     // why a numeric cap overrides a measured recipe
+  memoryBurst?: string;      // optional extra Linux command headroom, only from unclaimed space
   memory?: string;           // command only: auto (default), auto:group, or a fixed reservation and cap such as 16G
   maxTime?: string;          // command only: "2h", "30m" or "90s", its longest time; default the coordinator's runtimeMaxSec
   billing?: "api" | "session";  // who pays for the turn; default session (the runner's stored subscription login). api: the envFile's keys
@@ -163,15 +165,16 @@ export interface QueueView {
   freeze?: Freeze | null;                                      // absent from coordinators before 0.4.82
   holdUntil: number | null;                                    // usage-limit hold on session-billed starts with a host's own login
   accountHolds: Record<string, number>;                        // accounts held by a usage limit, each until its reset time
-  queued: (QueueEntry & MemoryDecision & { priority: boolean; estimateMb: number; holds: string | null; prompt: string })[];   // holds: the host kept for it   // in placement order; prompt cut at 500 chars
-  followUps: (QueueEntry & { count: number; texts: string[] })[];   // sends waiting to start a turn on their thread's host, each cut at 500
+  queued: (QueueEntry & MemoryDecision & { priority: boolean; estimateMb: number; memoryReason?: string; expectedStartAt?: number; holds: string | null; prompt: string })[];   // holds: the host kept for it   // in placement order; prompt cut at 500 chars
+  followUps: (QueueEntry & { holds?: string; expectedStartAt?: number; count: number; texts: string[] })[];   // sends waiting to start a turn on their thread's host, each cut at 500
   // Finished a turn, worktree kept for a follow-up or a release; not using a slot. lastMessage cut at 600 chars.
   idle: { id: string; caller: string; repo: string; tag: string | null; host: string | null; since: number; turns: number; lastMessage: string | null }[];
   // Callers whose oldest unacknowledged report is over 30 min old; listening: a report stream or webhook is there for it now.
   silentCallers: { caller: string; unacked: number; oldestUnackedReportSec: number; listening: boolean }[];
   hosts: (HostView & {
+    reservedMb?: number; currentMb?: number;
     threads: { id: string; caller: string; repo: string; tag: string | null; turn: number; startedAt: number; activity: Step | null;
-      cpu: number; memPeakMb: number; paused: boolean }[];      // cpu: cores the turn used between its last two heartbeats
+      cpu: number; currentMb?: number; requestMb?: number; memoryReason?: string; capMb?: number; memPeakMb: number; paused: boolean }[];      // cpu: cores the turn used between its last two heartbeats
     repos: Record<string, string | null>;                      // every repo: why a new thread of it could not start here now, null when it could
   })[];
 }

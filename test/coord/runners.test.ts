@@ -1,3 +1,4 @@
+import { hostViews } from "../../src/coord/api";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Scheduler } from "../../src/coord/scheduler";
 import type { TurnEnd } from "../../src/shared/types";
@@ -579,4 +580,154 @@ test("an OOM invalidates a sparse low estimate even after an idle night", () => 
   expect(estimate().mb).toBe(8192);
   for (let i=0; i<5; i++) sample(6000,"auto:unit");
   expect(estimate()).toMatchObject({mb:7500,memorySource:"profile"});
+});
+
+test("a hold cannot lend the same capacity on a second heartbeat or restart", async () => {
+  await ready(h, ["a"], {...NEW, memAvailMb:15000});
+  const first = command({memory:"6000M"});
+  await agrees(h);
+  const unit = (thread:string, mb:number) => ({thread, epoch:1, turn:1, running:true, cpuMs:1, memPeakMb:mb, memMb:mb});
+  const beat = (memAvailMb:number, ...units:ReturnType<typeof unit>[]) => h.sched.onHeartbeat(hb("a",{...NEW, memAvailMb, units}));
+  beat(9000,unit(first,6000));
+  const big = command(), a = command({memory:"2G"}), b = command({memory:"2G"}), c = command({memory:"2G"});
+  await agrees(h);
+  expect([big,a,b,c].map(id=>thread(id).state)).toEqual(["queued","running","running","queued"]);
+  h.sched = new Scheduler(h.db, h.cfg, h.agent, h.reports, () => h.clock.t);
+  beat(4904,unit(first,6000),unit(a,2048),unit(b,2048));
+  await agrees(h);
+  expect(thread(c).state).toBe("queued");
+  end(first);
+  beat(10904,unit(a,2048),unit(b,2048));
+  await agrees(h);
+  expect(thread(big).state).toBe("running");
+});
+
+test("learned overrides require a reason only on migrated repos, and preserve explicit limits", () => {
+  h.cfg.requireMemoryReason = ["o/rs"];
+  sample(1200);
+  expect(() => command()).toThrow("memory-reason");
+  expect(thread(command({memoryReason:"compiler ceiling"})).mem_mb).toBe(8192);
+  expect(thread(command({memory:undefined})).mem_mb).toBe(1500);
+  expect(() => command({memoryBurst:"1G"})).toThrow("memoryBurst");
+});
+
+test("extra cap consumes only spare space after normal starts and stays accounted", async () => {
+  sample(1600);
+  const a = command({memory:"auto",memoryBurst:"2G"}), b = command({memory:"1G"});
+  await ready(h,["a"],{...NEW,memAvailMb:6000});
+  expect(body(a).memoryMaxMb).toBe(2928);
+  expect(body(b).memoryMaxMb).toBe(1024);
+  expect(h.sched.snapshot().get("a")!.reserved).toBe(3952);
+  expect(h.sched.queue(hostViews(h.sched)).hosts.find(x=>x.name==="a")?.threads.find(t=>t.id===a)).toMatchObject({requestMb:2000,capMb:2928});
+});
+
+test("recently quieter projects win ties, age and priority win first", () => {
+  const id = sample(1000);
+  h.db.run("UPDATE turns SET started=ended-10000 WHERE thread=?",id);
+  const old = job();
+  h.advance(301000);
+  const busy = job(), quiet = submit(h), hi = job({priority:true});
+  expect(h.sched.plan().queued.map(x=>x.t.id)).toEqual([hi,old,quiet,busy]);
+});
+
+test("bounded command backfills before a learned release, long job waits", async () => {
+  for (let i=0;i<5;i++) {
+    const id = sample(6000);
+    h.db.run("UPDATE turns SET started=ended-600000 WHERE thread=?",id);
+  }
+  const a = command({memory:"6000M"});
+  await ready(h,["a"],{...NEW,memAvailMb:11000});
+  h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb:5000,units:[{thread:a,epoch:1,turn:1,running:true,cpuMs:1,memMb:6000,memPeakMb:6000}]}));
+  const big = command(), long = command({memory:"2G",maxTime:"11m"}), short = command({memory:"2G",maxTime:"1m"});
+  expect(h.sched.queue([]).queued[0]?.expectedStartAt).toBe(h.clock.t+600000);
+  await agrees(h);
+  expect([big,long,short].map(id=>thread(id).state)).toEqual(["queued","queued","running"]);
+});
+
+test("a pinned follow-up respects a saved hold and runs when the holder is cancelled", async () => {
+  await ready(h,["a"],{...NEW,memAvailMb:11000});
+  const session = job(), blocker = command({memory:"6000M"});
+  await agrees(h);
+  end(session);
+  h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb:5000,units:[{thread:blocker,epoch:1,turn:1,running:true,cpuMs:1,memMb:6000,memPeakMb:6000}]}));
+  const big = command();
+  await agrees(h);
+  h.sched.send(session,"continue");
+  await agrees(h);
+  expect(thread(session).state).toBe("idle");
+  expect(h.sched.queue([]).followUps[0]?.waiting).toContain("held for "+big);
+  await h.sched.cancel(big);
+  await agrees(h);
+  expect(thread(session).state).toBe("running");
+});
+
+test("pinned follow-up can own a hold despite an ineligible priority job", async () => {
+  await ready(h,["a"],{...NEW,memAvailMb:12000});
+  const session = job();
+  await agrees(h);
+  end(session,{memPeakMb:6400});
+  const blocker = command({memory:"6000M"});
+  await agrees(h);
+  h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb:5000,units:[{thread:blocker,epoch:1,turn:1,running:true,cpuMs:1,memMb:6000,memPeakMb:6000}]}));
+  h.sched.send(session,"continue");
+  await agrees(h);
+  submit(h,{priority:true,requires:["missing"]});
+  const small = command({memory:"2G"});
+  await agrees(h);
+  expect(h.sched.queue([]).followUps[0]?.holds).toBe("a");
+  expect(thread(small).state).toBe("queued");
+  end(blocker);
+  h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb:11000}));
+  await agrees(h);
+  expect(thread(session).state).toBe("running");
+});
+
+test("priority follow-up precedes an older ordinary job", async () => {
+  await ready(h,["a"],{...NEW,memAvailMb:11000});
+  const session = job({priority:true});
+  await agrees(h);
+  end(session);
+  const big = command();
+  h.advance(11*MIN);
+  h.sched.send(session,"continue");
+  h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb:11000}));
+  await agrees(h);
+  expect(thread(session).state).toBe("running");
+  expect(thread(big).state).toBe("queued");
+});
+
+test("start prediction needs both blockers and updates when one finishes", async () => {
+  for (const [prompt,minutes] of [["one",10],["two",60]] as const) {
+    for (let i=0;i<5;i++) {
+      const id = sample(5000,"5G","exited",prompt);
+      h.db.run("UPDATE turns SET started=ended-? WHERE thread=?",(i === 0 ? minutes/2 : minutes)*MIN,id);
+    }
+  }
+  const first = command({memory:"5G",prompt:"one"}), second = command({memory:"5G",prompt:"two"});
+  await ready(h,["a"],{...NEW,memAvailMb:14000});
+  const unit = (thread:string) => ({thread,epoch:1,turn:1,running:true,cpuMs:1,memMb:5120,memPeakMb:5120});
+  h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb:3760,units:[unit(first),unit(second)]}));
+  command();
+  await agrees(h);
+  const start = h.clock.t;
+  expect(h.sched.queue([]).queued[0]?.expectedStartAt).toBe(start+60*MIN);
+  expect(h.sched.plan().anchor?.lendUntil).toBe(start+5*MIN);
+  end(first);
+  h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb:8880,units:[unit(second)]}));
+  expect(h.sched.plan().anchor?.lendUntil).toBe(start+30*MIN);
+});
+
+test("a saved hold moves if even ending all local turns no longer makes room", async () => {
+  await ready(h,["a","b"],{...NEW,memAvailMb:12000});
+  const a = command({requires:["a"],memory:"6G"}), b = command({requires:["b"],memory:"6G"});
+  await agrees(h);
+  const beat = (name:string, thread:string, memAvailMb:number) =>
+    h.sched.onHeartbeat(hb(name,{...NEW,memAvailMb,units:[{thread,epoch:1,turn:1,running:true,cpuMs:1,memMb:6144,memPeakMb:6144}]}));
+  beat("a",a,5800);
+  beat("b",b,5000);
+  command();
+  await agrees(h);
+  expect(h.sched.queue([]).queued[0]?.holds).toBe("a");
+  beat("a",a,3000);
+  expect(h.sched.queue([]).queued[0]?.holds).toBe("b");
 });

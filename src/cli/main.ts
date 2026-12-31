@@ -59,18 +59,18 @@ export function queueText(q: QueueView): string {
   if (q.holdUntil) out.push(`usage-limit hold (host login) until ${new Date(q.holdUntil).toISOString()}`);
   for (const [a, at] of Object.entries(q.accountHolds ?? {})) out.push(`usage-limit hold on ${a === "@codex" ? "Codex login" : `account ${a}`} until ${new Date(at).toISOString()}`);
   out.push(`queued (${q.queued.length})`);
-  for (const t of q.queued) out.push(`  ${[t.id, t.repo, t.tag ?? "-", t.caller, ago(t.since), t.priority ? "priority" : "", t.memorySource && `${t.estimateMb}MB ${t.memorySource} samples=${t.memorySamples}`, t.holds ? `holds ${t.holds}` : "", t.waiting ?? "starting"].filter(Boolean).join("  ")}`);
+  for (const t of q.queued) out.push(`  ${[t.id, t.repo, t.tag ?? "-", t.caller, ago(t.since), t.priority ? "priority" : "", t.memorySource && `${t.estimateMb}MB ${t.memorySource} samples=${t.memorySamples}`, t.memoryReason && `override=${JSON.stringify(t.memoryReason)}`, t.expectedStartAt && `expected ${new Date(t.expectedStartAt).toISOString()}`, t.holds ? `holds ${t.holds}` : "", t.waiting ?? "starting"].filter(Boolean).join("  ")}`);
   if (q.followUps.length) out.push(`follow-ups (${q.followUps.length})`);
-  for (const t of q.followUps) out.push(`  ${[t.id, t.host ?? "-", t.tag ?? "-", `${t.count} send${t.count > 1 ? "s" : ""}`, ago(t.since), t.waiting ?? "starting"].join("  ")}`);
+  for (const t of q.followUps) out.push(`  ${[t.id, t.host ?? "-", t.tag ?? "-", `${t.count} send${t.count > 1 ? "s" : ""}`, ago(t.since), t.holds && `holds ${t.holds}`, t.expectedStartAt && `expected ${new Date(t.expectedStartAt).toISOString()}`, t.waiting ?? "starting"].filter(Boolean).join("  ")}`);
   if (q.idle?.length) out.push(`idle (${q.idle.length})`);
   for (const t of q.idle ?? []) out.push(`  ${[t.id, t.host ?? "-", t.tag ?? "-", `${t.turns} turn${t.turns === 1 ? "" : "s"}`, ago(t.since)].join("  ")}`);
   if (q.silentCallers?.length) out.push(`callers not reading reports (${q.silentCallers.length})`);
   for (const c of q.silentCallers ?? []) out.push(`  ${c.caller}  ${c.unacked} unacked, oldest ${ago(Date.now() - c.oldestUnackedReportSec * 1000)}  ${c.listening ? "listening" : "nothing listening"}`);
   out.push("hosts");
   for (const h of q.hosts) {
-    out.push(`  ${[h.name, h.state, runs(h), cpu(h), mem(h), disk(h), h.reason ?? ""].join("  ").trimEnd()}`);
+    out.push(`  ${[h.name, h.state, runs(h), cpu(h), mem(h), h.reservedMb != null ? `WD current=${h.currentMb}MB outstanding=${h.reservedMb}MB` : "", disk(h), h.reason ?? ""].join("  ").trimEnd()}`);
     for (const t of h.threads) {
-      out.push(`    ${[t.id, t.repo, t.tag ?? "-", t.caller, `turn ${t.turn}`, ago(t.startedAt), `cpu=${t.cpu}`, `mem=${t.memPeakMb}MB`, t.paused ? "paused" : ""].filter(Boolean).join("  ")}`);
+      out.push(`    ${[t.id, t.repo, t.tag ?? "-", t.caller, `turn ${t.turn}`, ago(t.startedAt), `cpu=${t.cpu}`, t.requestMb == null ? `mem=${t.memPeakMb}MB` : `current=${t.currentMb ?? "?"}MB peak=${t.memPeakMb}MB request=${t.requestMb}MB cap=${t.capMb}MB`, t.memoryReason && `override=${JSON.stringify(t.memoryReason)}`, t.paused ? "paused" : ""].filter(Boolean).join("  ")}`);
       if (t.activity) out.push(`      ${t.activity.at ? `${ago(t.activity.at)} ago` : "earlier"}: ${t.activity.text}`);
     }
   }
@@ -139,6 +139,8 @@ const submit = defineCommand({
     effort: { type: "enum", options: [...EFFORTS], description: "Reasoning effort: claude --effort, pi --thinking (default: the host's settings for the model)" },
     runner: { type: "enum", options: [...RUNNERS], description: "What runs the thread (default: claude); pi models are provider/id[:thinking]; command runs the prompt with bash, no model" },
     verdict: { type: "boolean", description: "claude or codex: a review whose answer is a verdict as data (approve or reject, with findings); once and no push" },
+    "memory-reason": { type: "string", description: "Why a fixed cap overrides measured command history" },
+    "memory-burst": { type: "string", description: "Optional extra Linux memory for an automatically sized command, e.g. 1G, if spare" },
     memory: { type: "string", valueHint: "size", description: "command only: auto (default), auto:name for comparable commands, or a fixed reservation and cap like 16G" },
     "max-time": { type: "string", valueHint: "time", description: "command only: its longest time, as 2h, 30m or 90s (default: the coordinator's runtimeMaxSec)" },
     billing: { type: "enum", options: ["api", "session"], description: "Who pays: session (default) drops API keys and bills the runner's stored subscription login; api uses the agent envFile's keys" },
@@ -162,7 +164,7 @@ const submit = defineCommand({
     if (!prompt.trim()) throw new Error("submit needs a prompt");
     const cfg = cfgOf(args), requires = many(rawArgs, "require");
     const r: SubmitResponse = await call(cfg, "POST", "/threads", {
-      caller: cfg.caller, repo: args.repo, prompt, ref: args.ref, model: args.model, effort: args.effort as Effort | undefined, runner: args.runner as Runner | undefined, verdict: args.verdict || undefined, memory: args.memory, maxTime: args["max-time"], billing: args.billing, requires: requires.length ? requires : undefined, size: args.size,
+      caller: cfg.caller, repo: args.repo, prompt, ref: args.ref, model: args.model, effort: args.effort as Effort | undefined, runner: args.runner as Runner | undefined, verdict: args.verdict || undefined, memory: args.memory, memoryReason: args["memory-reason"], memoryBurst: args["memory-burst"], maxTime: args["max-time"], billing: args.billing, requires: requires.length ? requires : undefined, size: args.size,
       priority: args.priority || undefined, ttlHours: num(args.ttl), tag: args.tag, branch: args.branch,
       maxLoad: num(args["max-load"]), once: args.once || args.verdict || undefined, noPush: args.push === false || args.verdict || undefined, holdMemory: args["hold-memory"] || undefined,
     });

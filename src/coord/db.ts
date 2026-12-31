@@ -19,6 +19,7 @@ export interface ThreadRow {
   prompt: string; model: string | null; runner: Runner | null; billing: "api" | "session" | null; effort: string | null; account: string | null; requires: string; size: string | null; priority: number; ttl_hours: number | null;
   once: number | null; hold_mem: number | null; no_push: number | null;   // 1: SubmitRequest.once, holdMemory, noPush
   verdict: number | null;   // 1: SubmitRequest.verdict
+  mem_burst?: number | null; mem_reason?: string | null;
   mem_mb: number | null; mem_group: string | null; mem_key: string | null; mem_min: number | null; max_sec: number | null;   // command jobs: memory, maxTime
   max_load: number | null;   // the max_per_host and max_running columns are unused
   state: ThreadState; host: string | null; epoch: number; turns: number; head: string | null; cost: number;
@@ -113,6 +114,10 @@ export class Db {
       for (const row of this.all<{ id: string; prompt: string }>("SELECT id,prompt FROM threads WHERE runner='command' AND mem_key IS NULL AND prompt IS NOT NULL"))
         this.run("UPDATE threads SET mem_key=? WHERE id=?", commandKey(row.prompt), row.id);
     });
+    for (const column of ["mem_burst INTEGER", "mem_reason TEXT"]) {
+      if (!this.raw.query("SELECT 1 FROM pragma_table_info('threads') WHERE name=?").get(column.split(" ")[0]!))
+        this.raw.exec("ALTER TABLE threads ADD COLUMN " + column);
+    }
     for (const c of ["command_start", "confirmed_sec", "requested_sec"])
       try { this.raw.exec(`ALTER TABLE turns ADD COLUMN ${c} INTEGER`); } catch {}
     // Before 0.4.65 every thread stored its TTL, 24 by default; NULL now means the default, which is 6 hours. SQLite cannot change a column's

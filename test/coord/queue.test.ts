@@ -20,7 +20,7 @@ describe("GET /queue", () => {
     expect(q.queued.map((t) => [t.id, t.priority, t.estimateMb, t.waiting])).toEqual([[hi, true, 2048, "a: full 1/1"], [lo, false, 2048, "a: full 1/1"]]);
     const a = q.hosts.find((x) => x.name === "a")!;
     expect(a).toMatchObject({ state: "ok", running: 1, maxThreads: 1 });
-    expect(a.threads).toEqual([{ id: run, caller: "orch:x", repo: "o/app", tag: "r", turn: 1, startedAt: h.clock.t - 20, activity: null, cpu: 0, memPeakMb: 0, paused: false }]);
+    expect(a.threads).toEqual([{ id: run, caller: "orch:x", repo: "o/app", tag: "r", turn: 1, startedAt: h.clock.t - 20, activity: null, cpu: 0, currentMb: undefined, requestMb: 2048, capMb: 4096, memPeakMb: 0, paused: false }]);
     expect(q.hosts.find((x) => x.name === "b")).toMatchObject({ state: "lost", reason: "never seen", threads: [] });
   });
 
@@ -115,7 +115,7 @@ describe("GET /queue", () => {
     const text = queueText(body);
     expect(text).toContain(`queued (1)\n  ${q2}  o/app  -  orch:x`);
     expect(text).toContain("a: full 1/1");
-    expect(text).toMatch(new RegExp(`  a  ok  1/1  requested=1/8 load=0\\.0  mem=16768/32768MB  disk=250 GB \\(50% free\\)\\n    ${id}  o/app  T  orch:x  turn 1  `));
+    expect(text).toMatch(new RegExp(`  a  ok  1/1  requested=1/8 load=0\\.0  mem=16768/32768MB  WD current=0MB outstanding=2048MB  disk=250 GB \\(50% free\\)\\n    ${id}  o/app  T  orch:x  turn 1  `));
   });
 
   test("what a click opens: each host's eligibility per repo, a follow-up's waiting text, a queued prompt, and idle threads", async () => {
