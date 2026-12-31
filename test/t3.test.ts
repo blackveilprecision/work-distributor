@@ -24,7 +24,7 @@ test("concurrent delivery, reconnect, failed jobs, acknowledgment and recipient 
     const messages: string[] = [];
     const send = (s: string) => { messages.push(s); };
     const pending = async () => [report, {...report, id:8, state:"failed" as const},
-      {...report, id:9, caller:inbox("thread:other")}, {...report, id:10, kind:"turn" as const, state:"queued" as const}];
+      {...report, id:9, caller:inbox("thread:other")}, {...expiry, id:10, kind:"turn" as const, state:"queued" as const, reason:"queued 15 min: busy"}];
     const run = () => deliver(thread, dir, pending, () => view, send);
     writeFileSync(join(dir, "hold"), "");
     await run();
@@ -125,5 +125,44 @@ test("only distinct awaited watches on linked PRs permit a waiting recipient", a
     await run(() => pair());
     expect(messages).toHaveLength(1);
     expect(pr.watching && other.watching).toBe(true);
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+const expiry: Report = { ...report, kind: "final", state: "done", reason: "ttl", message: null, isError: false,
+  branch: "wd/example", head: null, host: "worker-a", pushed: false, truncated: false, turnCostUsd: 0, turnSeconds: 0 };
+
+test("expiry waits without claiming a receipt, then accompanies an undelivered turn", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wake-"));
+  try {
+    const messages: string[] = [];
+    const send = (s: string) => { messages.push(s); };
+    const turn: Report = {...report, id:6, kind:"turn", state:"idle"};
+    const pending: Report[] = [expiry, {...expiry, id:8}];
+    await deliver(thread, dir, async () => pending, () => view, send);
+    pending.push({...expiry, id:9, kind:"turn", state:"running", reason:"host-asleep"});
+    let reads = 0;
+    await deliver(thread, dir, async () => ++reads === 1 ? [turn, ...pending] : pending, () => view, send);
+    expect(messages).toHaveLength(0);
+    expect(receipts(dir).seen.size).toBe(0);
+    await deliver(thread, dir, async () => [turn, ...pending], () => view, send);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain("6, 7, 8 are pending");
+    expect(receipts(dir).seen.size).toBe(3);
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test("failure states, errors, results and unfamiliar reports still notify", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wake-"));
+  try {
+    const messages: string[] = [];
+    let id = 0;
+    for (const patch of [{state:"failed"}, {state:"stalled"}, {state:"lost"}, {state:"cancelled"},
+      {isError:true}, {message:"result"}, {reason:null}, {isError:undefined}, {kind:"unknown"},
+      {kind:"turn", state:"queued", reason:"unknown"}, {kind:"turn", state:"running", reason:"host-asleep", isError:true},
+      {kind:"turn", state:"queued", reason:"queued 15 min: busy", message:"work"}, {truncated:true}, {extra:"result"}]) {
+      const row = {...expiry, ...patch, id:++id} as Report;
+      await deliver(thread, dir, async () => [row], () => ({...view, latestRunId:String(id)}), s => messages.push(s));
+      expect(messages).toHaveLength(id);
+    }
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });

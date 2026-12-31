@@ -40,6 +40,25 @@ function t3(args: string[], input?: string) {
 
 const key = (r: Report) => [r.id, r.createdAt, r.thread].join(":");
 
+// Unknown fields could carry work. Only suppress notices with the known empty payload.
+const noticeFields = new Set("caller thread tag kind state host isError message branch head pushed turnCostUsd turnSeconds reason truncated id createdAt".split(" "));
+function emptyNotice(r: Report) {
+  return r.isError === false &&
+    r.message === null && r.truncated === false && r.pushed === false && r.turnCostUsd === 0 && r.turnSeconds === 0 &&
+    typeof r.thread === "string" && !!r.thread && Number.isSafeInteger(r.createdAt) && typeof r.branch === "string" &&
+    [r.tag, r.head, r.host].every(v => v === null || typeof v === "string") &&
+    Object.keys(r).every(k => noticeFields.has(k));
+}
+
+function progress(r: Report) {
+  return r.kind === "turn" && (r.state === "queued" || r.state === "running") && emptyNotice(r) &&
+    typeof r.reason === "string" && /^(queued [0-9]+ min: |account |rate-limit: |host-asleep$)/.test(r.reason);
+}
+
+function routineExpiry(r: Report) {
+  return r.kind === "final" && r.state === "done" && r.reason === "ttl" && emptyNotice(r);
+}
+
 function sync(path: string) {
   const fd = openSync(path, "r");
   try { fsyncSync(fd); } finally { closeSync(fd); }
@@ -86,9 +105,10 @@ export async function deliver(thread: string, dir: string, pending: () => Promis
     const ledger = receipts(dir);
     if (!ledger.path) return;
     const reports = rows.filter(r => r.caller === caller &&
-      Number.isSafeInteger(r.id) && r.id > 0 && (r.kind === "final" || (r.kind === "turn" && r.state === "idle")) &&
+      Number.isSafeInteger(r.id) && r.id > 0 &&
+      !progress(r) &&
       !ledger.seen.has(key(r)));
-    if (reports.length) return { reports, runs: ledger.runs, run: ledger.path };
+    if (reports.some(r => !routineExpiry(r))) return { reports, runs: ledger.runs, run: ledger.path };
   };
   if (existsSync(hold) || !(await fresh())) return;
   const before = show();

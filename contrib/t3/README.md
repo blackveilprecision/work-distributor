@@ -14,6 +14,8 @@ This optional client uses the existing WD report stream. It runs on the machine 
 
 Stop with Ctrl-C. Restart the same command to resume pending delivery. The listener never acknowledges reports. Missed messages and interrupted turns remain recoverable with `wd reports`.
 
+A routine expiry (a successful, empty `done` report with reason `ttl`) waits in the WD inbox until another notification is due. The listener includes it in that batch. A pending turn result still triggers delivery even if the thread has since expired. You can read and acknowledge deferred reports at any time with the commands above.
+
 ## Delivery boundaries
 
 Completed threads and threads waiting solely on one or more awaited pull request monitors qualify when T3 reports no active run or pending request. Any queued message visible in the CLI also blocks delivery. Each monitor must match a distinct watched pull request on that thread. The listener leaves all watches running. Other waits, running turns, interruptions, archived, settled, snoozed and visibly retired or held threads are skipped. To pause this listener explicitly, create a file named `hold` in its printed state directory. Remove it to resume. Stop the listener before retiring a route. A replacement thread has a different caller. The client cannot see external assignment changes or holds outside T3 and that file.
