@@ -123,7 +123,7 @@ smoke() {
       for (const [h, id] of want.map((x) => x.split("="))) {
         const mine = rs.filter((r) => r.thread === id), bad = mine.find((r) => r.isError || !["queued", "running", "idle", "done"].includes(r.state));
         if (bad) { res.push(`${h} FAILED (${bad.state}: ${bad.reason ?? bad.message ?? ""})`); continue; }
-        if (mine.some((r) => r.kind === "final" || r.state === "idle")) { res.push(mine.some((r) => /\bok\b/i.test(r.message ?? "")) ? `${h} ok` : `${h} FAILED (it did not answer ok)`); continue; }
+        if (mine.some((r) => r.kind === "final" || r.state === "idle")) { res.push(mine.some((r) => r.host === h && /\bok\b/i.test(r.message ?? "")) ? `${h} ok` : `${h} FAILED (no ok from the expected host)`); continue; }
         if (!last) return null;
         const t = await Bun.$`${wd} status ${id} ${c}`.json(), q = await Bun.$`${wd} queue --json ${c}`.json();
         res.push(t.state === "queued" ? `${h} FAILED (not run in 30 min: ${q.queued.find((e) => e.id === id)?.waiting ?? "queued"})` : `${h} FAILED (${t.state} after 30 min)`);

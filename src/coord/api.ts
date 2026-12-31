@@ -146,6 +146,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
     if (method === "PUT" && (m = path.match(/^\/hosts\/([^/]+)$/))) {
       const name = decodeURIComponent(m[1]), url = String(body?.url ?? "").replace(/\/$/, "");
       if (!NAME.test(name)) throw new HttpError(400, "bad host name");
+      if (Object.hasOwn(cfg.placement?.resources ?? {}, name)) throw new HttpError(409, "host name reserved for a placement resource");
       if (!/^https?:\/\/\S+$/.test(url)) throw new HttpError(400, "url is required (the agent's http://host:7781)");
       const cur = s.hostCfg(name);
       if (cfg.hosts[name]) return json({ name, url: cfg.hosts[name].url, source: "config" });   // coord.json wins; its token is never returned

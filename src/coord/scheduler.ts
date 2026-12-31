@@ -178,10 +178,10 @@ export class Scheduler {
   // Coordinator-managed resources override heartbeat labels, including on excluded hosts.
   labelsFor(repo: string | undefined, host: string, advertised: string[]) {
     const resources = this.cfg.placement?.resources;
-    if (!resources) return advertised;
-    const labels = advertised.filter(l => !Object.hasOwn(resources, l));
-    if (repo) for (const [label, r] of Object.entries(resources))
-      if (r.repos.includes(repo) && r.hosts.includes(host)) labels.push(label);
+    const registered = this.hostCfgs();
+    const labels = advertised.filter(l => (l === host || !Object.hasOwn(registered, l)) && !(resources && Object.hasOwn(resources, l)));
+    if (resources && repo) for (const [label, r] of Object.entries(resources))
+      if (!Object.hasOwn(registered, label) && r.repos.includes(repo) && r.hosts.includes(host)) labels.push(label);
     return labels;
   }
 
@@ -189,7 +189,7 @@ export class Scheduler {
     if (!Array.isArray(labels) || labels.some(l => typeof l !== "string" || !l.trim() || l === SINCE))
       throw new HttpError(400, "requires must be an array of capability labels");
     const resources = this.cfg.placement?.resources;
-    if (resources && labels.some(l => Object.hasOwn(resources, l) && !resources[l]!.repos.includes(id)))
+    if (resources && labels.some(l => Object.hasOwn(resources, l) && (!resources[l]!.repos.includes(id) || this.hostCfg(l))))
       throw new HttpError(403, "Resource unavailable for this repository");
     const policy = this.cfg.placement?.capabilities;
     if (!policy || !Object.hasOwn(policy, id)) return;

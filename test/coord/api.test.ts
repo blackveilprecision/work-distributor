@@ -414,7 +414,9 @@ test("verified resources only route to approved hosts even when another worker a
   const job = {caller:"client",repo:"o/app",prompt:"check",requires:["special"],once:true,tag:"diagnostic"};
   expect((await call("POST", "/threads", job)).status).toBe(403);
   expect(h.sched.labelsFor("o/app","special",["special"])).toEqual([]);
+  expect(() => h.sched.submit(job, true)).toThrow("Resource unavailable");
   delete h.cfg.hosts.special;
+  expect((await call("PUT", "/hosts/special", {url:"http://special"})).status).toBe(409);
   expect((await call("POST", "/threads", {...job,repo:"o/rs"})).status).toBe(403);
   const res = await call("POST", "/threads", job);
   expect(res.body.placement.matchingHosts).toBe(1);
@@ -425,4 +427,19 @@ test("verified resources only route to approved hosts even when another worker a
   expect(h.db.thread(res.body.id)!.host).toBe("b");
   const hosts = (await call("GET", "/hosts?repo=o%2Fapp")).body;
   expect(hosts.filter((v:any) => v.labels.includes("special")).map((v:any) => v.name)).toEqual(["b"]);
+});
+
+test("advertising another registered host name cannot attract a deployment check", async () => {
+  for (const resources of [undefined, {}]) {
+    const { h, call } = api();
+    h.cfg.placement = { capabilities:{"o/app":[]}, resources, operatorTokenHash:createHash("sha256").update("operator").digest("hex") };
+    await ready(h, ["a"], {labels:["b"], turns:[]});
+    const res = await call("POST", "/threads", {caller:"ops",repo:"o/app",prompt:"check",requires:["b"],once:true,tag:"deployment"}, "operator");
+    expect(res.body.placement).toMatchObject({matchingHosts:1,pinned:true});
+    await h.sched.tick();
+    expect(h.db.thread(res.body.id)!.state).toBe("queued");
+    await ready(h, ["b"], {turns:[]});
+    await h.sched.tick();
+    expect(h.db.thread(res.body.id)!.host).toBe("b");
+  }
 });
