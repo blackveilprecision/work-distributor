@@ -48,7 +48,7 @@ export interface SubmitRequest {
 }
 // listening: a report stream or webhook is there for the caller; false means reports wait until someone asks for them.
 export interface MemoryDecision { memorySource?: string; memorySamples?: number }
-export interface SubmitResponse extends MemoryDecision { id: string; position: number; memoryMb?: number; listening?: boolean }
+export interface SubmitResponse extends MemoryDecision { id: string; position: number; memoryMb?: number; listening?: boolean; placement?: { job: string[]; repository: string[]; matchingHosts: number; registeredHosts: number; pinned: boolean } }
 // POST /threads/:id/send. delivered: written into the running turn, which reads it after its current tool call; queued: it
 // waits for the next turn. queued counts the thread's messages that no turn has answered yet.
 export interface SendResponse { queued: number; state: "delivered" | "queued" }

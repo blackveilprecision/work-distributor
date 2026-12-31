@@ -154,6 +154,20 @@ wd submit acme/shop "bun install && bunx tsc --noEmit && bun test" --runner comm
 - **`wd extend <id> --max-time 3h`** requests three hours **total from launch** for a running Linux command. Repeating the same total is safe. Allow several heartbeats and check `wd status <id>`. Only `runtime.maxSec` is confirmed. `runtime.elapsedMs` shows time used at the latest live heartbeat, measured by the watchdog clock. While `runtime.pending` is true, the earlier limit may still stop the command. Wait for confirmation before asking for more. Requires a new agent and a command launched with its watchdog. The largest extension total is 168h. macOS and older turns keep their original limits. Agent updates and rollbacks wait until watchdog commands finish.
 - Both run once and push nothing.
 
+### Let WD choose the host
+
+Omit `--require` unless the job needs a capability such as `gpu`. Use a pinned source revision and generate synthetic fixtures in the job's temporary directory or keep them in the repository. Avoid copying test files to a worker before submission. For private inputs, keep the approved staging and confinement rules. A temporary directory alone provides no isolation.
+
+```sh
+wd submit acme/shop - --ref "$SHA" --runner command --once --no-push <<'JOB'
+set -eu
+./generate-test-data --seed 42 > "$TMPDIR/example"
+./run-checks "$TMPDIR/example"
+JOB
+```
+
+Constrained submissions report `placement.job` and `placement.repository` separately. `matchingHosts` counts registered hosts matching all labels in the last heartbeat or configuration. This includes offline hosts. Use `wd queue` to see current availability. A single matching host can be correct for specialized hardware.
+
 ### Choosing command memory
 
 Omit `--memory` or use `--memory auto` for a repeated command. WD uses the first successful peak plus 25% headroom, with a 512 MiB minimum. It recognizes common revision and scratch directory changes in the same repository and size. Use a stable group name across comparable scripts when the wrapper changes.

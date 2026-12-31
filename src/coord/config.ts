@@ -11,6 +11,11 @@ export interface Config {
   tickMs: number; stallMin: number; lostAfterSec: number;
   asleepLostSec: number; runtimeMaxSec: number;
   memoryExamples?: Record<string, Record<string, string[]>>;  // repo -> profile -> comparable prior command IDs
+  placement?: {
+    capabilities: Record<string, string[]>;
+    resources?: Record<string, { repos: string[]; hosts: string[] }>;
+    operatorTokenHash?: string;
+  };
   backupHost?: string;   // the host that keeps a copy of the database and of this file (coord/backup.ts)
 }
 
@@ -26,6 +31,17 @@ export function parseConfig(raw: any): Config {
         throw new Error("coord config: memoryExamples expects up to 20 thread IDs per profile");
     }
   }
+  if (raw.placement !== undefined) {
+    const { capabilities, resources = {}, operatorTokenHash } = raw.placement ?? {};
+    const strings = (v: unknown) => Array.isArray(v) && v.every(l => typeof l === "string" && l.trim());
+    if (!resources || typeof resources !== "object" || Array.isArray(resources) ||
+        Object.entries<any>(resources).some(([k,v]) => !k.trim() || !strings(v?.repos) || !strings(v?.hosts)))
+      throw new Error("coord config: invalid placement resources");
+    if (!capabilities || typeof capabilities !== "object" || Array.isArray(capabilities) ||
+        Object.values(capabilities).some(labels => !strings(labels)) ||
+        (operatorTokenHash !== undefined && (typeof operatorTokenHash !== "string" || !/^[a-f0-9]{64}$/.test(operatorTokenHash))))
+      throw new Error("coord config: invalid placement capabilities or operator token hash");
+  }
   const repos: Config["repos"] = {};
   for (const [id, r] of Object.entries<any>(raw.repos ?? {})) repos[id] = parseRepo(r);
   return {
@@ -40,6 +56,7 @@ export function parseConfig(raw: any): Config {
     lostAfterSec: raw.lostAfterSec ?? 120,
     asleepLostSec: raw.asleepLostSec ?? 6 * 3600,   // a sleeping Mac resumes its sessions on wake
     runtimeMaxSec: raw.runtimeMaxSec ?? 4 * 3600,
+    placement: raw.placement,
     memoryExamples: raw.memoryExamples, backupHost: raw.backupHost,
   };
 }

@@ -175,11 +175,54 @@ export class Scheduler {
   repo(id: string): RepoCfg | undefined { const r = this.repos(); return Object.hasOwn(r, id) ? r[id] : undefined; }
 
   // ---- caller operations ----
-  submit(r: SubmitRequest): SubmitResponse {
+  // Coordinator-managed resources override heartbeat labels, including on excluded hosts.
+  labelsFor(repo: string | undefined, host: string, advertised: string[]) {
+    const resources = this.cfg.placement?.resources;
+    if (!resources) return advertised;
+    const labels = advertised.filter(l => !Object.hasOwn(resources, l));
+    if (repo) for (const [label, r] of Object.entries(resources))
+      if (r.repos.includes(repo) && r.hosts.includes(host)) labels.push(label);
+    return labels;
+  }
+
+  validateRequirements(id: string, labels: string[], source: "job" | "repository", operator = false) {
+    if (!Array.isArray(labels) || labels.some(l => typeof l !== "string" || !l.trim() || l === SINCE))
+      throw new HttpError(400, "requires must be an array of capability labels");
+    const resources = this.cfg.placement?.resources;
+    if (resources && labels.some(l => Object.hasOwn(resources, l) && !resources[l]!.repos.includes(id)))
+      throw new HttpError(403, "Resource unavailable for this repository");
+    const policy = this.cfg.placement?.capabilities;
+    if (!policy || !Object.hasOwn(policy, id)) return;
+    const hosts = this.hostCfgs();
+    for (const label of labels) {
+      if (Object.hasOwn(hosts, label) ? !operator : !policy[id]!.includes(label))
+        throw new HttpError(403, "Placement restricted by " + source + " requirement " + JSON.stringify(label) + ". Approved capabilities: " + (policy[id]!.join(", ") || "none"));
+    }
+  }
+
+  submit(r: SubmitRequest, operator = false): SubmitResponse {
     if (!r?.caller || typeof r.caller !== "string") throw new HttpError(400, "caller is required");
     if (!r.prompt || typeof r.prompt !== "string") throw new HttpError(400, "prompt is required");
     const repo = this.repo(r.repo);
     if (!repo) throw new HttpError(400, `unknown repo ${r.repo}`);
+    const job = r.requires ?? [], repository = repo.requires ?? [];
+    this.validateRequirements(r.repo, repository, "repository");
+    this.validateRequirements(r.repo, job, "job", operator);
+    let placement: SubmitResponse["placement"];
+    if (job.length || repository.length || operator) {
+      const hosts = this.hostCfgs(), names = Object.keys(hosts), labels = [...job, ...repository];
+      const pinned = labels.some(l => Object.hasOwn(hosts, l));
+      if (operator && (!r.once || typeof r.tag !== "string" || !r.tag.trim() || job.filter(l => Object.hasOwn(hosts, l)).length !== 1))
+        throw new HttpError(400, "Operator submission needs one named host, --once and a diagnostic or deployment --tag");
+      // Report label coverage separately from transient availability, load and runner readiness.
+      const matchingHosts = names.filter(name => {
+        const row = this.db.host(name);
+        const advertised = (row ? (JSON.parse(row.hb) as Heartbeat).labels : undefined) ?? hosts[name]?.labels ?? [];
+        const available = this.labelsFor(r.repo, name, [name, ...advertised]);
+        return labels.every(l => available.includes(l));
+      }).length;
+      placement = { job, repository, pinned, matchingHosts, registeredHosts: names.length };
+    }
     // Workers push their branch, and wd does too: only a merge puts work on the default branch.
     if (r.branch === repo.defaultRef) throw new HttpError(400, `branch ${r.branch} is the repo's default branch: name another, or none for wd/<id>`);
     if (r.runner && !RUNNERS.includes(r.runner)) throw new HttpError(400, `runner is one of ${RUNNERS.join(", ")}`);
@@ -219,7 +262,7 @@ export class Scheduler {
       codex ? "" : crypto.randomUUID(), t, t);   // codex numbers its session itself: see onEvents
     const ahead = this.db.get<{ c: number }>(
       "SELECT COUNT(*) c FROM threads WHERE state='queued' AND (priority>? OR (priority=? AND created<=?))", pr, pr, t)!.c;
-    return { id, position: ahead, ...(command ? { memoryMb: memMb!, memorySource: learned?.memorySource ?? "fixed", memorySamples: learned?.memorySamples ?? 0 } : {}) };
+    return { id, position: ahead, placement, ...(command ? { memoryMb: memMb!, memorySource: learned?.memorySource ?? "fixed", memorySamples: learned?.memorySamples ?? 0 } : {}) };
   }
 
   get(id: string) {
@@ -1096,7 +1139,7 @@ export class Scheduler {
     if (off) return off;
     if (s.reserve !== null && t.caller !== s.reserve) return `reserved for ${s.reserve}`;
     const repo = this.repo(t.repo), need: string[] = [...JSON.parse(t.requires).filter((l: string) => l !== SINCE), ...(repo?.requires ?? [])];   // no repo: launch fails the thread
-    const labels = [h.name, ...(hb.labels ?? this.hostCfg(h.name)?.labels ?? [])];   // a host's name is a label, so requires can pin a host
+    const labels = this.labelsFor(t.repo, h.name, [h.name, ...(hb.labels ?? this.hostCfg(h.name)?.labels ?? [])]);
     // A thread runs only on a host whose runner is ready: a pi thread needs pi, everything else needs the claude login.
     if (runner === "pi") { if (!p.piOk) return p.piError ?? "pi not ready"; }
     else if (runner === "claude") { if (!p.loginOk && !hb.accounts?.length) return p.loginError ?? "claude not logged in"; }

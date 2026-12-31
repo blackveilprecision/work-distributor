@@ -185,7 +185,7 @@ test("help: every level explains itself, without colour codes off a terminal; us
   expect(out.join("\n")).not.toMatch(/\x1b\[/);
   out.length = 0;
   expect(await cliMain(["submit", "--help"])).toBe(0);
-  expect(out.join("\n")).toMatch(/USAGE wd submit \[OPTIONS\] <REPO> <PROMPT>[\s\S]*--require=<label>\s+Host label the thread needs; repeat for several/);
+  expect(out.join("\n")).toMatch(/USAGE wd submit \[OPTIONS\] <REPO> <PROMPT>[\s\S]*--require=<label>\s+Required capability.*Omit for automatic placement/);
   out.length = 0;
   expect(await cliMain(["help", "repo", "add"])).toBe(0);
   expect(out.join("\n")).toContain("USAGE wd repo add [OPTIONS] <ID>");

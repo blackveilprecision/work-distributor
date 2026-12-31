@@ -71,6 +71,29 @@ A turn that ends with an error after its account hit the limit (a rejected `rate
 
 **Account drift.** The coordinator keeps every account name a host has reported (from `<name>.token`, or `<name>.token.disabled`) as the expected accounts, in its database, and gives each host's state for each in `wd hosts` (`accountStates` in `GET /hosts`): `ok`; `held` (a usage-limit hold, with its end); `unhealthy` (the host's login check fails with that account; that check runs with the host's first account only, so only that one can show it); `absent` (expected, no token there); `disabled` (the owner renamed the token to `<name>.token.disabled` there: wd never re-enables it and does not report it). A host with no tokens at all bills its own login and has no account states. A change into `absent` or `unhealthy` is reported once (kind `turn`, names and the check's error only) to each caller with a queued thread, or a running or idle thread on that host, on its newest such thread. To retire an account for good, leave a `.token.disabled` file in place of the token.
 
+## Placement policy
+
+The coordinator can restrict new submissions and repository requirement updates by repository ID. First check label coverage and migrate callers, including scripts and repository defaults. Then add a section like this to `coord.json` and restart the coordinator.
+
+```json
+{
+  "placement": {
+    "capabilities": {
+      "acme/shop": ["linux", "gpu"],
+      "acme/tools": []
+    }
+  }
+}
+```
+
+An empty list permits unconstrained submissions only. Omitted repositories keep legacy placement and report constraints. For listed repositories WD refuses host names and unapproved labels at intake, including through MCP. A requirement is never silently removed. The intake allowlist leaves previously accepted jobs and follow-ups alone. Changes to resource mappings take effect at placement, including for queued work. Choose new resource labels that do not overlap existing requirements or host names. This is a scheduling policy for trusted fleets. It does not isolate workers, authenticate caller names, or restrict other administration such as host registration and draining.
+
+For a verified local dependency, `placement.resources` can map a label to approved repositories and hosts. For example, `"resources": {"verified-toolchain": {"repos": ["acme/shop"], "hosts": ["worker-a"]}}` inside `placement` reserves that label for the listed combinations, overriding worker advertisements. Include the label in the repository's capability list when enforcement is enabled. Check `wd hosts --repo acme/shop --json` before use. The mapping only routes work. It grants no access and copies no files. Remove an unavailable host from the list until reverified.
+
+Host-specific operator checks are disabled for restricted repositories unless an operator configures `placement.operatorTokenHash` with the lowercase SHA-256 digest of an independent high-entropy token. Keep its plaintext in a separate protected operator client configuration, outside worker and ordinary caller access. Use that configuration only for direct `wd submit` with one host, `--once` and a descriptive `--tag`. Additional capability requirements still apply. The operator token cannot administer hosts, change repositories or invoke MCP. A tag or caller name alone grants nothing.
+
+Upgrade the coordinator first. Rolling back to a coordinator without placement support also disables enforcement. Before restricting WD's own repository, supply `WD_SMOKE_CONFIG` to the release operator pointing to that separate client file for the same coordinator. Only smoke submissions use it. Other release operations still use the regular configuration. Where these credentials cannot be separated, leave host-specific exceptions disabled.
+
 ## Memory sizing
 
 On Linux, WD samples the unit’s `memory.current` minus active and inactive file cache. The largest sample can miss short spikes. This differs from the kernel’s full cgroup peak and from virtual address space. An address-space allocation failure alone does not establish a physical memory shortage.

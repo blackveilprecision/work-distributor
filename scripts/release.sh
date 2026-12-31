@@ -100,10 +100,17 @@ update() {
 
 # A haiku turn pinned to each host named (a host's name is a label) on wd's own repo, in an inbox of its own.
 smoke=(--caller release-smoke)
+smoke_submit() {
+  if [ -n "${WD_SMOKE_CONFIG:-}" ]; then
+    (unset WD_TOKEN WD_URL; WD_CLIENT_CONFIG="$WD_SMOKE_CONFIG" "$wd" submit "$@")
+  else
+    "$wd" submit "$@"
+  fi
+}
 smoke() {
   local h x out ids=()
   for h in "$@"; do
-    x=$("$wd" submit blackveilprecision/work-distributor "Reply with exactly: ok" --require "$h" --model haiku --once --priority --ttl 0 --tag "smoke v$v" "${smoke[@]}" | bun -e 'console.log(JSON.parse(await Bun.stdin.text()).id)') || { [ ${#ids[@]} -eq 0 ] || for h in "${ids[@]}"; do "$wd" cancel "${h#*=}" "${smoke[@]}" >/dev/null 2>&1 || true; done; back "a smoke thread could not be submitted"; }
+    x=$(smoke_submit blackveilprecision/work-distributor "Reply with exactly: ok" --require "$h" --model haiku --once --priority --ttl 0 --tag "smoke v$v" "${smoke[@]}" | bun -e 'console.log(JSON.parse(await Bun.stdin.text()).id)') || { [ ${#ids[@]} -eq 0 ] || for h in "${ids[@]}"; do "$wd" cancel "${h#*=}" "${smoke[@]}" >/dev/null 2>&1 || true; done; back "a smoke thread could not be submitted"; }
     ids+=("$h=$x")
   done
   echo "smoke threads: ${ids[*]}"

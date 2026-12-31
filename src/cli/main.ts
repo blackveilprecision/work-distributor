@@ -142,7 +142,7 @@ const submit = defineCommand({
     memory: { type: "string", valueHint: "size", description: "command only: auto (default), auto:name for comparable commands, or a fixed reservation and cap like 16G" },
     "max-time": { type: "string", valueHint: "time", description: "command only: its longest time, as 2h, 30m or 90s (default: the coordinator's runtimeMaxSec)" },
     billing: { type: "enum", options: ["api", "session"], description: "Who pays: session (default) drops API keys and bills the runner's stored subscription login; api uses the agent envFile's keys" },
-    require: { type: "string", valueHint: "label", description: "Host label the thread needs; repeat for several" },
+    require: { type: "string", valueHint: "label", description: "Required capability (repeatable). Omit for automatic placement. Avoid host names." },
     size: { type: "enum", options: ["small", "heavy"], description: "Memory hint: small (2 GB) or heavy (8 GB) until a comparable success; a heavy turn's memory cap stays at least 16 GB" },
     priority: { type: "boolean", description: "Place before threads without it" },
     ttl: { type: "string", valueHint: "hours", description: "Keep the worktree this long after the last turn, a failed one too, for follow-ups (default 6)" },
@@ -167,6 +167,10 @@ const submit = defineCommand({
       maxLoad: num(args["max-load"]), once: args.once || args.verdict || undefined, noPush: args.push === false || args.verdict || undefined, holdMemory: args["hold-memory"] || undefined,
     });
     json(r);
+    const p = r.placement;
+    if (p && (p.pinned || p.matchingHosts < p.registeredHosts))
+      console.error("wd: " + (p.pinned ? "host pin" : "placement limited") + ", labels match " + p.matchingHosts + "/" + p.registeredHosts +
+        " registered hosts. Job " + JSON.stringify(p.job) + ", repository " + JSON.stringify(p.repository));
     if (r.listening === false) console.error(`wd: warning: nothing is listening for caller ${cfg.caller} (no wd session's report stream, no webhook); thread ${r.id}'s reports will wait unread in that inbox. Pass --caller <your session's caller> or set WD_CALLER; \`wd reports --caller ${cfg.caller}\` reads them.`);
   },
 });

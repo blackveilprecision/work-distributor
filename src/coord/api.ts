@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { AgentThreads, EventsBatch, Freeze, Heartbeat, HostState, HostView, Report, SubmitRequest, TurnEnd } from "../shared/types";
 import { parseRepo, type Config } from "./config";
 import { endings, loadOf, pausesOf, threadView, verdictOf } from "./db";
@@ -21,12 +21,12 @@ export function hostViews(s: Scheduler, repo?: string): HostView[] {
     const doctorFailed = s.db.all<{ repo: string }>("SELECT repo FROM doctor WHERE host=? AND ok=0 ORDER BY repo", name).map((d) => d.repo).filter((r) => s.repo(r));
     const doctorPending = Object.entries(s.repos()).filter(([id, r]) => r.doctor && !s.db.get("SELECT 1 FROM doctor WHERE host=? AND repo=?", name, id)).map(([id]) => id).sort();
     if (!slot) {
-      return { name, os: "linux", state: "lost" as HostState, reason: "never seen", labels: c.labels ?? [], cores: 0, memTotalMb: 0, memAvailMb: 0,
+      return { name, os: "linux", state: "lost" as HostState, reason: "never seen", labels: s.labelsFor(repo, name, c.labels ?? []), cores: 0, memTotalMb: 0, memAvailMb: 0,
         diskFreePct: 0, diskFreeGb: null, load1: 0, loadLimit: 0, cpuBusyPct: null, cpuPressure: null, paused: 0, cpuRequested: 0, cpuScore: null, running: 0, maxThreads: c.maxThreads ?? null, draining: !!s.db.meta(`drain:${name}`), reservedFor: s.db.meta(`reserve:${name}`) ?? null, schedule: s.schedule(name), agentVersion: null, claudeVersion: null, loginExpiresAt: null, loginError: null,
         piVersion: null, piOk: false, piError: null, runners: [], codexVersion: null, codexError: null, accounts: [], accountStates: [], lastSeenAt: null, doctorFailed, doctorPending, ...held, ...why };
     }
     const { row, hb } = slot, p = hb.probe;
-    return { name, os: p.os, state: row.state as HostState, reason: row.reason, labels: hb.labels ?? c.labels ?? [], cores: p.cores,
+    return { name, os: p.os, state: row.state as HostState, reason: row.reason, labels: s.labelsFor(repo, name, hb.labels ?? c.labels ?? []), cores: p.cores,
       memTotalMb: p.memTotalMb, memAvailMb: p.memAvailMb, diskFreePct: p.diskFreePct, diskFreeGb: p.diskFreeBytes == null ? null : +(p.diskFreeBytes / 1e9).toFixed(1), load1: p.load1 ?? 0, loadLimit: +(p.cores * s.cfg.floors.loadPerCore).toFixed(1), cpuBusyPct: p.cpuBusyPct ?? null, cpuPressure: p.cpuPressure ?? null, paused: slot.paused, cpuRequested: slot.cpu, cpuScore: p.cpuScore ?? null,
       running: slot.run, maxThreads: slot.max, draining: slot.drain, reservedFor: slot.reserve, schedule: s.schedule(name),
       agentVersion: hb.agentVersion ?? null, claudeVersion: p.claudeVersion, loginExpiresAt: p.loginExpiresAt, loginError: p.loginOk ? null : p.loginError,
@@ -69,7 +69,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
     throw new HttpError(404, "not found");
   }
 
-  async function callerRoute(method: string, path: string, url: URL, body: any): Promise<Response> {
+  async function callerRoute(method: string, path: string, url: URL, body: any, operator = false): Promise<Response> {
     const caller = url.searchParams.get("caller");
     let m: RegExpMatchArray | null;
     if (method === "GET" && path === "/mcp/tools") return json({ version: VERSION, tools: TOOLS });
@@ -82,7 +82,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       const out = r.shape ? r.shape(v) : v, notices = /^wd_(status|hosts)$/.test(String(body.name)) ? s.notices() : [];   // wd_queue has them in its answer
       return json(notices.length ? { notices, result: out } : out);
     }
-    if (method === "POST" && path === "/threads") return json({ ...s.submit(body as SubmitRequest), listening: reports.listening(body.caller) }, 201);
+    if (method === "POST" && path === "/threads") return json({ ...s.submit(body as SubmitRequest, operator), listening: reports.listening(body.caller) }, 201);
     if (method === "GET" && path === "/threads") return json(s.views(caller));
     if ((m = path.match(/^\/threads\/([\w-]+)(?:\/(send|cancel|release|steps|extend|priority|billing|revive))?$/))) {
       const [, id, act] = m;
@@ -221,6 +221,7 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       if (typeof body?.url !== "string" || !body.url) throw new HttpError(400, "url is required");
       const repo = parseRepo(body);
       if (cfg.repos[id]) return json({ id, ...cfg.repos[id], source: "config" });   // coord.json wins
+      s.validateRequirements(id, repo.requires, "repository");
       s.db.tx(() => { s.db.run("INSERT OR REPLACE INTO reg_repos(id,spec) VALUES(?,?)", id, JSON.stringify(repo)); s.db.run("DELETE FROM doctor WHERE repo=?", id); });
       return json({ id, ...repo, source: "db" });
     }
@@ -243,8 +244,12 @@ export function makeHandler(s: Scheduler, reports: Reports) {
       }
       const body = req.method === "POST" || req.method === "PUT" ? await req.json().catch(() => ({})) : {};
       if (path.startsWith("/agent/")) return await agentRoute(path, req, body, url);
-      if (!same(bearer(req), cfg.callerToken)) throw new HttpError(401, "bad token");
-      return await callerRoute(req.method, path, url, body);
+      const token = bearer(req);
+      if (same(token, cfg.callerToken)) return await callerRoute(req.method, path, url, body);
+      const hash = cfg.placement?.operatorTokenHash;
+      if (token && hash && path === "/threads" && req.method === "POST" && same(createHash("sha256").update(token).digest("hex"), hash))
+        return await callerRoute(req.method, path, url, body, true);
+      throw new HttpError(401, "bad token");
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message }, e.status);
       console.error("api error:", e);

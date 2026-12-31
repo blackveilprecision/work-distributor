@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeHandler } from "../../src/coord/api";
 import { httpAgent } from "../../src/coord/scheduler";
-import { loadConfig } from "../../src/coord/config";
+import { loadConfig, parseConfig } from "../../src/coord/config";
 import { harness, hb, ready, turnEnd } from "./helpers";
 import { reportText } from "../../src/cli/client";
 
@@ -357,4 +358,71 @@ describe("usage-limit hold", () => {
     expect(h.db.thread(id)!.state).toBe("running");
     expect((await call("DELETE", "/hold")).body).toEqual({ cleared: false, was: null });
   });
+});
+
+test("placement explains combined coverage and protects migrated repositories without changing existing jobs", async () => {
+  const { h, call } = api();
+  h.cfg.repos["o/app"]!.requires = ["linux"];
+  await ready(h, ["a"], { labels: ["linux", "gpu"], turns: [] });
+  const job = { caller: "release-smoke", repo: "o/app", prompt: "test", once: true, tag: "diagnostic", requires: ["a"] };
+  const legacy = await call("POST", "/threads", job);
+  expect(legacy.body.placement).toEqual({job:["a"],repository:["linux"],pinned:true,matchingHosts:1,registeredHosts:3});
+  h.cfg.placement = { capabilities: {"o/app":["linux","gpu"],"o/new":[]}, operatorTokenHash: createHash("sha256").update("operator").digest("hex") };
+  await h.sched.tick();
+  expect(h.db.thread(legacy.body.id)!.host).toBe("a");
+  expect((await call("POST", "/threads", {...job, operator:true})).status).toBe(403);
+  expect((await call("POST", "/mcp/call", {name:"wd_submit",caller:"release-smoke",arguments:job})).status).toBe(403);
+  expect((await call("POST", "/threads", {...job,requires:["local-copy"]})).status).toBe(403);
+  expect((await call("POST", "/threads", {...job,requires:"a"})).status).toBe(400);
+  expect((await call("PUT", "/repos/o/new", {url:"u",requires:["a"]})).status).toBe(403);
+  expect((await call("POST", "/threads", {...job,requires:["gpu"]})).body.placement).toMatchObject({matchingHosts:1,pinned:false});
+  expect((await call("POST", "/threads", {...job,requires:[]})).status).toBe(201);
+  expect((await call("POST", "/threads", {...job,repo:"o/rs"})).status).toBe(201);
+  expect((await call("POST", "/threads", job, "operator")).status).toBe(201);
+  expect((await call("POST", "/threads", {...job,once:false}, "operator")).status).toBe(400);
+  expect((await call("POST", "/threads", {...job,tag:""}, "operator")).status).toBe(400);
+  expect((await call("POST", "/threads", {...job,requires:["a","local-copy"]}, "operator")).status).toBe(403);
+  expect((await call("PUT", "/repos/o/new", {url:"u"}, "operator")).status).toBe(401);
+  const mcp = await call("POST", "/mcp/call", {name:"wd_submit",caller:"test",arguments:{...job,requires:["gpu"]}});
+  expect(mcp.body.placement.matchingHosts).toBe(1);
+  for (const requires of [[], ["a","b"]])
+    expect((await call("POST", "/threads", {...job,requires}, "operator")).status).toBe(400);
+  h.cfg.repos["o/app"]!.requires = ["a"];
+  expect((await call("POST", "/threads", {...job,requires:[]})).body.error).toContain("repository requirement");
+  h.db.run("INSERT INTO reg_repos(id,spec) VALUES(?,?)","o/legacy",JSON.stringify({url:"u",defaultRef:"main"}));
+  expect((await call("POST", "/threads", {...job,repo:"o/legacy",requires:[]})).status).toBe(201);
+});
+
+test("placement config validates capabilities and disables operator access by default", async () => {
+  const { h, call } = api();
+  const capabilities = {"o/app":[]};
+  const parse = (placement: unknown) => parseConfig({callerToken:"ct",placement});
+  for (const invalid of [null, {}, {capabilities:{"o/app":"a"}}, {capabilities,operatorTokenHash:"short"}])
+    expect(() => parse(invalid)).toThrow("placement");
+  h.cfg.placement = parse({capabilities}).placement;
+  expect((await call("POST", "/threads", {caller:"x",repo:"o/app",prompt:"test",requires:["a"]})).status).toBe(403);
+  expect((await call("POST", "/threads", {}, "operator")).status).toBe(401);
+});
+
+test("verified resources only route to approved hosts even when another worker advertises the label", async () => {
+  const { h, call } = api();
+  h.cfg.placement = parseConfig({callerToken:"ct", placement:{
+    capabilities:{"o/app":["special"]}, resources:{special:{repos:["o/app"],hosts:["b"]}}
+  }}).placement;
+  h.cfg.hosts.special = {url:"http://special",token:"ts"};
+  await ready(h, ["a","special"], {labels:["special"],turns:[]});
+  const job = {caller:"client",repo:"o/app",prompt:"check",requires:["special"],once:true,tag:"diagnostic"};
+  expect((await call("POST", "/threads", job)).status).toBe(403);
+  expect(h.sched.labelsFor("o/app","special",["special"])).toEqual([]);
+  delete h.cfg.hosts.special;
+  expect((await call("POST", "/threads", {...job,repo:"o/rs"})).status).toBe(403);
+  const res = await call("POST", "/threads", job);
+  expect(res.body.placement.matchingHosts).toBe(1);
+  await h.sched.tick();
+  expect(h.db.thread(res.body.id)!.state).toBe("queued");
+  await ready(h, ["b"], {turns:[]});
+  await h.sched.tick();
+  expect(h.db.thread(res.body.id)!.host).toBe("b");
+  const hosts = (await call("GET", "/hosts?repo=o%2Fapp")).body;
+  expect(hosts.filter((v:any) => v.labels.includes("special")).map((v:any) => v.name)).toEqual(["b"]);
 });
