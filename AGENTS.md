@@ -6,6 +6,7 @@ wd queues threads (Claude Code, Codex or pi sessions, and plain commands), runs 
 - What it is and how to use it: [README.md](README.md).
 - How it works inside: [docs/how-it-works.md](docs/how-it-works.md). Read it before changing behaviour.
 - Contributing (setup, pull requests, security reports): [CONTRIBUTING.md](CONTRIBUTING.md).
+- `contrib/orca/`, `contrib/t3/`: optional listeners that wake an idle session when its reports arrive. Code for one session manager goes in `contrib/`, not `src/`.
 - `contrib/herdr/`: an optional panel for the Herdr app that shows `wd queue`; not part of the binary.
 
 `src/shared/types.ts` is the contract between the coordinator, the agent and the clients. Change it first, then the parts that use it.

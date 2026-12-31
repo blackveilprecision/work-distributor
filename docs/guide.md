@@ -52,7 +52,7 @@ Both installers can be run again at any time to upgrade the binary and restart t
 ### Submitting from another machine
 Copy the `client.json` that `wd coord install` wrote (its `url` must be reachable from there) to `~/.config/wd/client.json`. Reports go to the inbox used at submission. By default WD uses `<hostname>:<project directory>`. A `caller` in the file sets a shared default. `wd submit` warns if nothing is listening.
 
-**T3 notifications.** To give a thread its own inbox, add its exact ID to `t3Threads` in the submitting client's configuration and start the [T3 listener](../contrib/t3/README.md) separately. A matching `T3CODE_THREAD_ID` overrides the file's `caller`. An explicit `--caller` or `WD_CALLER` overrides automatic routing. Existing jobs keep their original inbox.
+**Session managers.** Set `WD_CALLER` in a session's shell to give it its own inbox. An explicit `--caller` still wins. A listener for that inbox can then wake the session: see [Orca](../contrib/orca/README.md) and [T3](../contrib/t3/README.md).
 
 The caller token is an admin credential: whoever holds it can submit and cancel threads, register and rotate hosts and repos, and point a registered host at another URL. Copy it only to machines you trust.
 
