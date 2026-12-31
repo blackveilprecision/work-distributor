@@ -9,7 +9,7 @@ export interface ThreadRow {
   prompt: string; model: string | null; runner: Runner | null; billing: "api" | "session" | null; effort: string | null; account: string | null; requires: string; size: string | null; priority: number; ttl_hours: number | null;
   once: number | null; hold_mem: number | null; no_push: number | null;   // 1: SubmitRequest.once, holdMemory, noPush
   verdict: number | null;   // 1: SubmitRequest.verdict
-  mem_mb: number | null; max_sec: number | null;   // command jobs: memory, maxTime
+  mem_mb: number | null; mem_group: string | null; mem_min: number | null; max_sec: number | null;   // command jobs: memory, maxTime
   max_load: number | null;   // the max_per_host and max_running columns are unused
   state: ThreadState; host: string | null; epoch: number; turns: number; head: string | null; cost: number;
   last_message: string | null; reason: string | null; session_id: string; released: number;   // 1: worktree gone; 2: a cut-short thread's release was asked for, not confirmed
@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY, caller TEXT NOT NULL, re
   prompt TEXT, model TEXT, runner TEXT, billing TEXT, effort TEXT, requires TEXT, size TEXT, priority INTEGER DEFAULT 0, ttl_hours REAL, state TEXT,
   host TEXT, epoch INTEGER DEFAULT 0, turns INTEGER DEFAULT 0, head TEXT, cost REAL DEFAULT 0, last_message TEXT, reason TEXT,
   session_id TEXT, released INTEGER DEFAULT 0, created INTEGER, updated INTEGER, idle_at INTEGER, final_at INTEGER, account TEXT,
-  max_per_host INTEGER, max_running INTEGER, max_load REAL, once INTEGER, hold_mem INTEGER, no_push INTEGER, verdict INTEGER, mem_mb INTEGER, max_sec INTEGER);
+  max_per_host INTEGER, max_running INTEGER, max_load REAL, once INTEGER, hold_mem INTEGER, no_push INTEGER, verdict INTEGER, mem_mb INTEGER, max_sec INTEGER, mem_group TEXT, mem_min INTEGER);
 CREATE INDEX IF NOT EXISTS threads_state ON threads(state);
 CREATE TABLE IF NOT EXISTS turns(thread TEXT, n INTEGER, epoch INTEGER, host TEXT, started INTEGER, ended INTEGER, kind TEXT,
   cost REAL DEFAULT 0, mem_peak INTEGER DEFAULT 0, result TEXT, est_mb INTEGER, mem_max INTEGER, last_activity INTEGER,
@@ -93,6 +93,10 @@ export class Db {
       try { this.raw.exec(`ALTER TABLE ${c}`); } catch {}   // a database from before 0.4.88
     for (const c of ["threads ADD COLUMN verdict INTEGER", "threads ADD COLUMN mem_mb INTEGER", "threads ADD COLUMN max_sec INTEGER", "turns ADD COLUMN verdict TEXT"])
       try { this.raw.exec(`ALTER TABLE ${c}`); } catch {}   // a database from before 0.4.90
+    if (!this.raw.query("SELECT 1 FROM pragma_table_info('threads') WHERE name='mem_group'").get())
+      this.raw.exec("ALTER TABLE threads ADD COLUMN mem_group TEXT");
+    if (!this.raw.query("SELECT 1 FROM pragma_table_info('threads') WHERE name='mem_min'").get())
+      this.raw.exec("ALTER TABLE threads ADD COLUMN mem_min INTEGER");
     for (const c of ["command_start", "confirmed_sec", "requested_sec"])
       try { this.raw.exec(`ALTER TABLE turns ADD COLUMN ${c} INTEGER`); } catch {}
     // Before 0.4.65 every thread stored its TTL, 24 by default; NULL now means the default, which is 6 hours. SQLite cannot change a column's

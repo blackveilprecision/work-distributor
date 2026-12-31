@@ -154,6 +154,16 @@ wd submit acme/shop "bun install && bunx tsc --noEmit && bun test" --runner comm
 - **`wd extend <id> --max-time 3h`** requests three hours **total from launch** for a running Linux command. Repeating the same total is safe. Allow several heartbeats and check `wd status <id>`. Only `runtime.maxSec` is confirmed. `runtime.elapsedMs` shows time used at the latest live heartbeat, measured by the watchdog clock. While `runtime.pending` is true, the earlier limit may still stop the command. Wait for confirmation before asking for more. Requires a new agent and a command launched with its watchdog. The largest extension total is 168h. macOS and older turns keep their original limits. Agent updates and rollbacks wait until watchdog commands finish.
 - Both run once and push nothing.
 
+### Choosing command memory
+
+Omit `--memory` or use `--memory auto` for a repeated command. WD learns from identical commands in the same repository and size. Use a stable group name when only an argument changes.
+
+```sh
+wd submit acme/shop "make check BASE=$SHA" --runner command --memory auto:check
+```
+
+Group names start with a letter or digit and accept up to 64 ASCII letters, digits, dots, underscores or hyphens. Keep unrelated builds separate. Automatic command submissions return the target `memoryMb`. WD can trim the extra margin at placement. A numeric size such as `--memory 2G` keeps a fixed reservation. See [memory sizing](how-it-works.md#memory-sizing) for cold starts, headroom and OOM handling.
+
 ### Waiting for reports
 `wd reports --wait` blocks until the caller has an unacknowledged report, prints the pending reports as JSON and exits 0. It does not acknowledge them, so a watcher that is killed and started again loses nothing; `wd ack` them once handled. It retries while the coordinator is unreachable and exits 1 on a bad token. A program that wakes on its children's exits can run it as one, for example with herdr's `hc`, whose children do not inherit the caller's environment:
 ```sh

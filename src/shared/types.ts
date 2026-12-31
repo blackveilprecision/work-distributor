@@ -32,7 +32,7 @@ export interface SubmitRequest {
   effort?: Effort;           // claude --effort, pi --thinking, codex model_reasoning_effort; default the host's settings
   runner?: Runner;           // default claude. pi models are "provider/id[:thinking]"
   verdict?: boolean;         // claude and codex: a review whose answer is a Verdict; runs once and pushes nothing
-  memory?: string;           // command only, required: "16G" or "512M", both reserved for it and its cap
+  memory?: string;           // command only: auto (default), auto:group, or a fixed reservation and cap such as 16G
   maxTime?: string;          // command only: "2h", "30m" or "90s", its longest time; default the coordinator's runtimeMaxSec
   billing?: "api" | "session";  // who pays for the turn; default session (the runner's stored subscription login). api: the envFile's keys
   requires?: string[];       // host labels that must all be present; every host also has its own name as a label
@@ -47,7 +47,7 @@ export interface SubmitRequest {
   holdMemory?: boolean;      // its memory estimate stays reserved in full until the turn ends, also once it has peaked
 }
 // listening: a report stream or webhook is there for the caller; false means reports wait until someone asks for them.
-export interface SubmitResponse { id: string; position: number; listening?: boolean }
+export interface SubmitResponse { id: string; position: number; memoryMb?: number; listening?: boolean }
 // POST /threads/:id/send. delivered: written into the running turn, which reads it after its current tool call; queued: it
 // waits for the next turn. queued counts the thread's messages that no turn has answered yet.
 export interface SendResponse { queued: number; state: "delivered" | "queued" }

@@ -139,7 +139,7 @@ const submit = defineCommand({
     effort: { type: "enum", options: [...EFFORTS], description: "Reasoning effort: claude --effort, pi --thinking (default: the host's settings for the model)" },
     runner: { type: "enum", options: [...RUNNERS], description: "What runs the thread (default: claude); pi models are provider/id[:thinking]; command runs the prompt with bash, no model" },
     verdict: { type: "boolean", description: "claude or codex: a review whose answer is a verdict as data (approve or reject, with findings); once and no push" },
-    memory: { type: "string", valueHint: "size", description: "command only, required: what it gets and is capped at, as 16G or 512M" },
+    memory: { type: "string", valueHint: "size", description: "command only: auto (default), auto:name for comparable commands, or a fixed reservation and cap like 16G" },
     "max-time": { type: "string", valueHint: "time", description: "command only: its longest time, as 2h, 30m or 90s (default: the coordinator's runtimeMaxSec)" },
     billing: { type: "enum", options: ["api", "session"], description: "Who pays: session (default) drops API keys and bills the runner's stored subscription login; api uses the agent envFile's keys" },
     require: { type: "string", valueHint: "label", description: "Host label the thread needs; repeat for several" },
