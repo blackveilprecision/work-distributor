@@ -99,7 +99,7 @@ For a verified local dependency, `placement.resources` can map a label to approv
 
 Host-specific operator checks are disabled for restricted repositories unless an operator configures `placement.operatorTokenHash` with the lowercase SHA-256 digest of an independent high-entropy token. Keep its plaintext in a separate protected operator client configuration, outside worker and ordinary caller access. Use that configuration only for direct `wd submit` with one host, `--once` and a descriptive `--tag`. Additional capability requirements still apply. The operator token cannot administer hosts, change repositories or invoke MCP. A tag or caller name alone grants nothing.
 
-Upgrade the coordinator first. Rolling back to a coordinator without placement support also disables enforcement. Before restricting WD's own repository, supply `WD_SMOKE_CONFIG` to the release operator pointing to that separate client file for the same coordinator. Only smoke submissions use it. Other release operations still use the regular configuration. Where these credentials cannot be separated, leave host-specific exceptions disabled.
+Upgrade the coordinator first. Rolling back to a coordinator without placement support also disables enforcement. Where the operator credentials cannot be kept apart from ordinary ones, leave host-specific exceptions disabled.
 
 ## Memory sizing
 

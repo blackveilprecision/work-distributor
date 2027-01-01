@@ -6,12 +6,12 @@
 # the Linux binaries and SHA256SUMS and commits Formula/wd.rb to main; this waits for it.
 #   <version>          first sets package.json's version, commits that ("wd <version>") and pushes it to main.
 #   --deploy <host>    then runs `wd coord install <host>` and changes the hosts one step at a time: first one host that can
-#                      take a job (the coordinator's own when it can) is told to update and must end a one-line smoke
-#                      thread without error; then the other hosts that are ok do the same together. Hosts not ok are named
-#                      with the command to run when they are back; draining or reserved ones and those without a claude
-#                      login are updated without a smoke thread. Smoke threads are priority threads with 30 min, so on a full host they take the first free
-#                      slot. It stops at the first failure, with the hosts not reached still on their release, and prints
-#                      the way back.
+#                      take a job (the coordinator's own when it can) is told to update, and a one-line smoke thread must
+#                      end without error; then the other hosts that are ok do the same together. wd chooses the smoke
+#                      thread's host; the output says when it was not an updated one. Hosts not ok are named with the
+#                      command to run when they are back; draining or reserved ones and those without a claude login are
+#                      updated without a smoke thread. It stops at the first failure, with the hosts not reached still on
+#                      their release, and prints the way back.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -87,55 +87,46 @@ back() {
 update() {
   local h left="" want=" $* "
   for h in "$@"; do "$wd" host update "$h" || back "$h could not be told to update"; done
-  # 15 min: an agent retries a failed download after 10 (src/agent/update.ts), plus time to download and restart.
-  for _ in $(seq 90); do
+  echo "waiting for$want: an agent updates in a gap between commands with a deadline, so a busy host can take a while"
+  for _ in $(seq 720); do
     left=$("$wd" hosts --json | bun -e 'const [v, names] = process.argv.slice(1);
       console.log(JSON.parse(await Bun.stdin.text()).filter((h) => names.includes(` ${h.name} `) && !(h.state === "ok" && h.agentVersion === v)).map((h) => `${h.name}=${h.agentVersion} (${h.state})`).join(" "));' "$v" "$want") || left="wd hosts failed"
     [ -n "$left" ] || { echo "on $v:$want"; return 0; }
     sleep 10
   done
-  back "not on $v after 15 minutes: $left"
+  back "not on $v after 2 hours: $left"
 }
 
-# A haiku turn pinned to each host named (a host's name is a label) on wd's own repo, in an inbox of its own.
+# One haiku turn on wd's own repo, in an inbox of its own. wd chooses the host (a fleet with placement.automaticOnly refuses
+# a host name), so it says when that was not one of the hosts just updated.
 smoke=(--caller release-smoke)
-smoke_submit() {
-  if [ -n "${WD_SMOKE_CONFIG:-}" ]; then
-    (unset WD_TOKEN WD_URL; WD_CLIENT_CONFIG="$WD_SMOKE_CONFIG" "$wd" submit "$@")
-  else
-    "$wd" submit "$@"
-  fi
-}
 smoke() {
-  local h x out ids=()
-  for h in "$@"; do
-    x=$(smoke_submit blackveilprecision/work-distributor "Reply with exactly: ok" --require "$h" --model haiku --once --priority --ttl 0 --tag "smoke v$v" "${smoke[@]}" | bun -e 'console.log(JSON.parse(await Bun.stdin.text()).id)') || { [ ${#ids[@]} -eq 0 ] || for h in "${ids[@]}"; do "$wd" cancel "${h#*=}" "${smoke[@]}" >/dev/null 2>&1 || true; done; back "a smoke thread could not be submitted"; }
-    ids+=("$h=$x")
-  done
-  echo "smoke threads: ${ids[*]}"
-  # A thread with an error in any report, one that did not answer ok, or one not ended by the deadline fails the release. 30 min gives a priority thread
-  # on a host full of real work time to take the first free slot; one still queued then is named with the queue's reason.
+  local id out
+  id=$("$wd" submit blackveilprecision/work-distributor "Reply with exactly: ok" --model haiku --once --priority --ttl 0 --tag "smoke v$v" "${smoke[@]}" | bun -e 'console.log(JSON.parse(await Bun.stdin.text()).id)') || back "the smoke thread could not be submitted"
+  echo "smoke thread: $id"
+  # An error in any report, no ok or no end by the deadline fails the release. 30 min gives a priority thread on a full
+  # fleet time to take the first free slot; one still queued then is named with the queue's reason.
   out=$(bun -e '
-    const [wd, ...want] = process.argv.slice(1), c = ["--caller", "release-smoke"];
+    const [wd, id, ...updated] = process.argv.slice(1), c = ["--caller", "release-smoke"];
     const verdict = async (last) => {
-      const rs = await Bun.$`${wd} reports ${c}`.json(), res = [];
-      for (const [h, id] of want.map((x) => x.split("="))) {
-        const mine = rs.filter((r) => r.thread === id), bad = mine.find((r) => r.isError || !["queued", "running", "idle", "done"].includes(r.state));
-        if (bad) { res.push(`${h} FAILED (${bad.state}: ${bad.reason ?? bad.message ?? ""})`); continue; }
-        if (mine.some((r) => r.kind === "final" || r.state === "idle")) { res.push(mine.some((r) => r.host === h && /\bok\b/i.test(r.message ?? "")) ? `${h} ok` : `${h} FAILED (no ok from the expected host)`); continue; }
-        if (!last) return null;
-        const t = await Bun.$`${wd} status ${id} ${c}`.json(), q = await Bun.$`${wd} queue --json ${c}`.json();
-        res.push(t.state === "queued" ? `${h} FAILED (not run in 30 min: ${q.queued.find((e) => e.id === id)?.waiting ?? "queued"})` : `${h} FAILED (${t.state} after 30 min)`);
+      const mine = (await Bun.$`${wd} reports ${c}`.json()).filter((r) => r.thread === id);
+      const bad = mine.find((r) => r.isError || !["queued", "running", "idle", "done"].includes(r.state));
+      if (bad) return `FAILED on ${bad.host} (${bad.state}: ${bad.reason ?? bad.message ?? ""})`;
+      if (mine.some((r) => r.kind === "final" || r.state === "idle")) {
+        const ok = mine.find((r) => /\bok\b/i.test(r.message ?? ""));
+        return !ok ? "FAILED (no ok)" : `ok on ${ok.host}` + (updated.includes(ok.host) ? "" : `; wd did not choose ${updated.join(" or ")}, so no smoke thread ran there`);
       }
-      return res.join(", ");
+      if (!last) return null;
+      const t = await Bun.$`${wd} status ${id} ${c}`.json(), q = await Bun.$`${wd} queue --json ${c}`.json();
+      return t.state === "queued" ? `FAILED (not run in 30 min: ${q.queued.find((e) => e.id === id)?.waiting ?? "queued"})` : `FAILED (${t.state} after 30 min)`;
     };
-    for (let i = 0; i < 180; i++) { const v = await verdict(i === 179).catch((e) => (i === 179 ? `FAILED (no reports: ${e.message})` : null)); if (v) { console.log(v); break; } await Bun.sleep(10_000); }' "$wd" "${ids[@]}") || out=""
-  # Acknowledge and free the smoke threads whatever happened, so they leave no unread inbox and no worktree.
-  for x in "${ids[@]}"; do "$wd" release "${x#*=}" "${smoke[@]}" >/dev/null 2>&1 || "$wd" cancel "${x#*=}" "${smoke[@]}" >/dev/null 2>&1 || true; done
+    for (let i = 0; i < 180; i++) { const v = await verdict(i === 179).catch((e) => (i === 179 ? `FAILED (no reports: ${e.message})` : null)); if (v) { console.log(v); break; } await Bun.sleep(10_000); }' "$wd" "$id" "$@") || out=""
+  # Acknowledge and free the smoke thread whatever happened, so it leaves no unread inbox and no worktree.
+  "$wd" release "$id" "${smoke[@]}" >/dev/null 2>&1 || "$wd" cancel "$id" "${smoke[@]}" >/dev/null 2>&1 || true
   "$wd" reports "${smoke[@]}" | bun -e 'console.log(JSON.parse(await Bun.stdin.text()).map((r) => r.id).join(" "))' | xargs "$wd" ack "${smoke[@]}" 2>/dev/null || true
   case "$out" in
     "") back "smoke: no verdict" ;;
-    *FAILED*) back "smoke: $out" ;;
+    FAILED*) back "smoke: $out" ;;
     *) echo "smoke: $out" ;;
   esac
 }
