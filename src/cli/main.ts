@@ -153,7 +153,7 @@ const submit = defineCommand({
     once: { type: "boolean", description: "One turn and no more: it takes no sends and is never resumed or started a second time; it survives 10 minutes without contact with its host" },
     // citty reads --no-x as x=false, so the flag is declared the other way round.
     push: { type: "boolean", default: true, negativeDescription: "Nothing it commits leaves its host, also not at release: for reviews, checks and runs. Its commits stay there on refs/wd/left/<thread>/", description: "Push its commits to its branch" },
-    "hold-memory": { type: "boolean", description: "Omit on automatic-only fleets. Keep its whole memory estimate reserved until the turn ends, also after it has peaked: for work whose memory goes up and down" },
+    "hold-memory": { type: "boolean", description: "Omit on automatic-only fleets. Keep its whole memory estimate reserved until the turn ends. Without it, a session releases what is left once it has peaked, and an automatically sized command what it has not used for 10 minutes: for work whose memory goes up and down" },
     // shortcut: declared only so callers that still pass them do not get their value read as prompt words; delete once they stop.
     "max-per-host": { type: "string", valueHint: "n", description: "Ignored: per-caller limits were removed" },
     "max-running": { type: "string", valueHint: "n", description: "Ignored: per-caller limits were removed" },

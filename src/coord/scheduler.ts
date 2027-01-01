@@ -87,13 +87,16 @@ const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.
 const median = (v: number[]) => (v.sort((a, b) => a - b), v.length ? (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2 : 0);
 const coldMb = (size: string | null) => size === "heavy" ? 16384 : 8192;   // a command nothing is known about
 const SETTLE_MS = 5 * 60_000;
+const USE_MS = 10 * 60_000, USE_GAP_MS = 60_000;   // how long a command's recent use looks back; a longer silence starts it again
 // What a running command is charged for. A fixed amount or a burst: its whole cap until it exits. An automatic one: its
-// estimate; its whole cap once it outgrew that; and after SETTLE_MS at most 1.5 times its peak so far (not with holdMemory),
-// because a build that misses the cache has normally grown by then. Slot.growth covers one that grows later.
-function commandReserve(u: { est_mb: number; mem_max: number; mem_peak: number; hold_mem: number | null; mem_min: number | null; mem_burst: number | null }, ranMs: number) {
+// estimate; its whole cap once it outgrew that; and after SETTLE_MS at most 1.5 times the most it used in the last USE_MS
+// (not with holdMemory), because a build that misses the cache has normally grown by then. `recent` is null until that
+// long has been seen: its peak so far counts then. Slot.growth covers one that grows later.
+function commandReserve(u: { est_mb: number; mem_max: number; mem_peak: number; hold_mem: number | null; mem_min: number | null; mem_burst: number | null }, ranMs: number, recent: number | null) {
   const cap = Math.max(u.mem_max, u.est_mb);
-  if (u.mem_min === null || u.mem_burst || u.mem_peak > u.est_mb) return cap;
-  return !u.hold_mem && u.mem_peak && ranMs >= SETTLE_MS ? Math.min(u.est_mb, Math.ceil(1.5 * u.mem_peak)) : u.est_mb;
+  if (u.mem_min === null || u.mem_burst) return cap;
+  const most = u.mem_peak > u.est_mb ? cap : u.est_mb, use = recent || u.mem_peak;
+  return !u.hold_mem && use && ranMs >= SETTLE_MS ? Math.min(most, Math.ceil(1.5 * use)) : most;
 }
 type Sized = Pick<ThreadRow, "repo" | "size"> & Partial<Pick<ThreadRow, "runner" | "mem_mb" | "mem_min" | "mem_group" | "mem_key" | "id" | "state">>;
 export type Est = MemoryDecision & { burst?: number; mb: number; capMb?: number; minMb?: number; cpu: number };
@@ -185,6 +188,10 @@ export class Scheduler {
   private releaseFailed = new Map<string, { host: string; error: string; at: number }>();
   // turnKey -> since when its host's heartbeats leave the turn out. Lost on a restart, which only starts the wait again.
   private missing = new Map<string, number>();
+  // Host -> turnKey -> what the turn used lately: since when it is watched, and its readings of the last USE_MS that no later
+  // one reached, so the first is the highest. Lost on a restart, which only keeps the charge at the peak for USE_MS.
+  // shortcut: one reading per heartbeat, so a shorter spike under the peak is missed; have the agent send the most since its last one if that matters.
+  private used = new Map<string, Map<string, { since: number; at: number; top: { at: number; mb: number }[] }>>();
   constructor(public db: Db, public cfg: Config, public agent: AgentClient, public reports: Reports, public now: () => number = Date.now) { this.started = now(); }
 
   // Hosts and repos: coord.json entries plus the ones registered through the API. Read on every use, so a registration takes effect at once; coord.json wins on a clash.
@@ -555,6 +562,8 @@ export class Scheduler {
       this.db.run("UPDATE threads SET reason=NULL WHERE host=? AND state='running' AND reason='host-asleep'", hb.host);
     }
     const stop: StopTurn[] = [], extend: NonNullable<HeartbeatReply["extend"]> = [];
+    const before = this.used.get(hb.host), used: NonNullable<typeof before> = new Map();
+    this.used.set(hb.host, used);
     for (const u of hb.units) {
       if (!u.running) continue;
       const t = this.db.thread(u.thread);
@@ -570,6 +579,14 @@ export class Scheduler {
           if (!sched || !commandOff(sched, now, cur.requested_sec - r.elapsedMs / 1000))
             extend.push({ thread: t.id, epoch: t.epoch, turn: u.turn, maxSec: cur.requested_sec });
         }
+      }
+      // A paused turn's low use says nothing about what it needs: its time starts again when it resumes.
+      if (t.runner === "command" && u.memMb !== undefined && !u.paused) {
+        const old = before?.get(turnKey(u)), w = old && now - old.at <= USE_GAP_MS ? old : { since: now, at: now, top: [] };
+        const mb = u.memPeakMb > cur.mem_peak ? Math.max(u.memMb, u.memPeakMb) : u.memMb;   // a new peak between two heartbeats counts
+        w.top = [...w.top.filter((r) => r.at > now - USE_MS && r.mb > mb), { at: now, mb }];
+        w.at = now;
+        used.set(turnKey(u), w);
       }
       // cpu_rate: cores used since the last heartbeat. A turn that resumes restarts the stall clock: it was paused, not stuck.
       // Only real work counts as activity: a session idling on a hung command still uses about 0.01 cores.
@@ -682,8 +699,12 @@ export class Scheduler {
       // What a turn has used of its estimate: its peak, or with holdMemory only what it uses now, as it may need the rest again.
       const current = (u: (typeof turns)[number]) =>
         hb.units.find(x => x.thread === u.thread && x.epoch === u.epoch && x.turn === u.n)?.memMb ?? 0;
+      const recent = (u: (typeof turns)[number]) => {
+        const w = this.used.get(row.name)?.get(turnKey({ ...u, turn: u.n }));
+        return w && w.at - w.since >= USE_MS ? w.top[0]!.mb : null;
+      };
       const charged = new Map(mine.filter((u) => u.runner === "command").map((u) =>
-        [u, commandReserve(u, this.now() - u.started - 1000 * (pausesOf(this.db, u.thread, u.n).pausedSec ?? 0))]));
+        [u, commandReserve(u, this.now() - u.started - 1000 * (pausesOf(this.db, u.thread, u.n).pausedSec ?? 0), recent(u))]));
       const unused = (u: (typeof turns)[number]) => Math.max(0, u.runner === "command"
         ? charged.get(u)! - current(u) : u.est_mb - (u.hold_mem ? current(u) : u.mem_peak));
       const releases = new Map(mine.map(u => {
