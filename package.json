@@ -5,8 +5,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "test": "bun test",
-    "typecheck": "tsc --noEmit",
+    "check": "tsc --noEmit && bun test && bun run build",
     "build": "bun build --compile src/main.ts --outfile dist/wd; s=$?; rm -f .*.bun-build; exit $s",
     "build:linux": "bun build --compile --target=bun-linux-x64 src/main.ts --outfile dist/wd-linux-x64; s=$?; rm -f .*.bun-build; exit $s"
   },

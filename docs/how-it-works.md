@@ -360,8 +360,7 @@ WD reads `~/.config/wd/client.json` or the file named by `WD_CLIENT_CONFIG`. Env
 
 1. The command's `--caller` option.
 2. The `WD_CALLER` environment variable.
-3. A dedicated caller if `T3CODE_THREAD_ID` exactly matches an entry in the optional `t3Threads` array. See [T3 listener setup](../contrib/t3/README.md).
-4. The optional `caller` in the file.
-5. `<hostname>:<name>`, using the last component of `CLAUDE_PROJECT_DIR` or the current directory.
+3. The optional `caller` in the file.
+4. `<hostname>:<name>`, using the last component of `CLAUDE_PROJECT_DIR` or the current directory.
 
 The plugin's SessionStart hook (`wd reports --hook --event SessionStart`) writes `export WD_CALLER=<that caller>` to `CLAUDE_ENV_FILE`, so the session's Bash commands keep the session's inbox after a `cd`. `POST /threads` answers `listening: false` when no report stream or webhook is there for the caller, and `wd submit` then warns on stderr that the reports will sit unread. The installers do not write a `caller`.

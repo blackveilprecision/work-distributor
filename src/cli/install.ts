@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { answer, answers } from "../shared/answers.ts";
 import { AGENT_PORT, COORD_PORT, type HostView } from "../shared/types.ts";
 import { call, clientConfigPath, loadCfg, type Cfg } from "./client.ts";
 import { releaseUrl, VERSION } from "../shared/version.ts";
@@ -92,18 +93,18 @@ interface Facts { uname: string; home: string; loginPath: string; claude?: strin
 // `bash -s`, so it works whatever the target's login shell is (fish, ...).
 const PROBE_PRELUDE = `S="$SHELL"; case "\${S##*/}" in bash|zsh) ;; *) S=bash;; esac
 FIX='for d in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin"; do [ -d "$d" ] && case ":$PATH:" in *":$d:"*) ;; *) PATH="$PATH:$d";; esac; done;'
-# Keep login banners out of the answers, even when command -v prints nothing.
-lp() { "$S" -lc "exec >&3; $FIX $1" </dev/null 3>&1 >/dev/null; }
-li() { r=$("$S" -lic "$FIX $1 || echo" </dev/null 2>/dev/null | tail -1); [ -n "$r" ] && echo "$r"; }
+# ask <name> <command>: the login shell's answer, or else an interactive one's (~/.bashrc adds linuxbrew), as a named line.
+ask() { for o in -lc -lic; do
+  r=$("$S" $o "$FIX"' ${answer("ask", '$(eval "$1")')}' wd "$2" </dev/null 2>/dev/null | sed -n 's/^__WD_ask__=//p')
+  [ -n "$r" ] && break; done; ${answer("$1", "$r")}; }
 `;
-// Workers get the target's login PATH (cargo, bun, ...); the services bind to its tailnet address. claude and pi may be on PATH only in an
-// interactive shell (~/.bashrc adds linuxbrew), so that is tried too; tail keeps its answer and drops what rc files print.
-// Each answer is one line, empty when not found: a missing line (a host without pi) shifted the tailnet address out of reach.
+// Runs on the target; what it prints is read back by name (src/shared/answers.ts).
+const probe = async (t: Target, script: string) => answers(await t.sh("bash -s", PROBE_PRELUDE + script + "\n"));
+// Workers get the target's login PATH (cargo, bun, ...); the services bind to its tailnet address.
 async function facts(t: Target): Promise<Facts> {
-  const [uname, home, loginPath, claude, pi, ip] = (await t.sh("bash -s", PROBE_PRELUDE +
-    `uname -sm; echo $HOME; lp 'echo $PATH'; lp 'command -v claude' || li 'command -v claude' || echo; lp 'command -v pi' || li 'command -v pi' || echo; lp 'tailscale ip -4 || /Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4' 2>/dev/null | head -1\n`,
-  )).trim().split("\n");
-  return { uname, home, loginPath, claude: claude?.trim() || undefined, pi: pi?.trim() || undefined, tsIp: /^\d+\.\d+\.\d+\.\d+$/.test(ip?.trim() ?? "") ? ip.trim() : undefined };
+  const a = await probe(t, `${answer("uname", "$(uname -sm)")}; ${answer("home", "$HOME")}; ask path 'echo "$PATH"'; ask claude 'command -v claude'; ask pi 'command -v pi'; ask ip 'tailscale ip -4 || /Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4'`);
+  if (!a.uname || !a.home || !a.path) throw new Error(`${t.name} did not answer the probe: ${JSON.stringify(a)}`);
+  return { uname: a.uname, home: a.home, loginPath: a.path, claude: a.claude, pi: a.pi, tsIp: /^\d+\.\d+\.\d+\.\d+$/.test(a.ip ?? "") ? a.ip : undefined };
 }
 
 // From a source checkout the target's binary is built here. Without one, this wd copies itself to a target of its own
@@ -227,7 +228,8 @@ export async function hostInstall(o: InstallOpts, t: Target = openTarget(o.host)
       log(`registered host ${o.name} (${agentUrl}) with the coordinator at ${client.url}`);
     }
     if (!o.gitTokenFile) {
-      const r = (await t.sh("bash -s", PROBE_PRELUDE + `lp 'f=${GIT_TOKEN}; if [ -s "$f" ]; then echo kept; elif ! command -v gh >/dev/null 2>&1; then echo nogh; elif t=$(gh auth token 2>/dev/null) && [ -n "$t" ]; then umask 077; mkdir -p ~/.config/wd; printf %s "$t" > "$f"; echo wrote; else echo none; fi'\n`)).trim();
+      const r = (await probe(t, `ask git 'f=${GIT_TOKEN}; if [ -s "$f" ]; then echo kept; elif ! command -v gh >/dev/null 2>&1; then echo nogh; elif t=$(gh auth token 2>/dev/null) && [ -n "$t" ]; then umask 077; mkdir -p ~/.config/wd; printf %s "$t" > "$f"; echo wrote; else echo none; fi'`)).git;
+      if (!r) throw new Error(`${t.name} did not answer the git token probe`);
       if (r === "none" || r === "nogh") log(`git token: none (gh ${r === "none" ? "is not logged in" : "was not found"} on the host). Pushes need --git-token-file or a credential helper on the host`);
       else { o.gitTokenFile = GIT_TOKEN; log(r === "wrote" ? `git token: wrote ${GIT_TOKEN} on the host from \`gh auth token\`` : `git token: using the existing ${GIT_TOKEN}`); }
     }

@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { userInfo } from "node:os";
-import { COMMAND_LIMIT_SEC, RUNNERS, type StartTurn, type TurnEnd, turnKey } from "../shared/types";
+import { COMMAND_LIMIT_SEC, RUNNERS, type CommandRuntime, type StartStamp, type StartTurn, type TurnEnd, turnKey } from "../shared/types";
 import { VERDICT_NOTE, VERDICT_SCHEMA } from "../shared/verdict";
 import { type AgentConfig, codexBin, envFromFile, run, type Ran, sleep } from "./config";
 import { recipeOf } from "./workspace";
@@ -186,12 +186,12 @@ done < <(
 `;
 }
 
-export function commandRuntime(meta: TurnMeta) {
+export function commandRuntime(meta: TurnMeta): CommandRuntime | undefined {
   if (!meta.watchdog || meta.mode !== "systemd" || meta.s.runner !== "command") return;
   let maxSec: number;
   try { maxSec = Number(read(join(meta.dir, "runtime"))); } catch { return; }
   if (Number.isSafeInteger(maxSec) && maxSec >= meta.s.runtimeMaxSec && maxSec <= COMMAND_LIMIT_SEC)
-    return { startedAt: meta.startedAt, maxSec };
+    return { startedAt: meta.startedAt as unknown as StartStamp, maxSec };
 }
 
 export function watchdogSample(meta: TurnMeta) {

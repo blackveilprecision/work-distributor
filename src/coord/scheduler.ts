@@ -412,7 +412,7 @@ export class Scheduler {
 
   // Only the watchdog can acknowledge a limit. A turn end can carry the last ack between heartbeats.
   private confirm(u: TurnRow, r: CommandRuntime) {
-    if (!u.requested_sec || !Number.isSafeInteger(r.startedAt) || r.startedAt <= 0 ||
+    if (!u.requested_sec || !Number.isSafeInteger(r.startedAt) || Number(r.startedAt) <= 0 ||
         (u.command_start && u.command_start !== r.startedAt) || r.maxSec !== u.requested_sec) return;
     if (r.maxSec !== u.confirmed_sec)
       this.db.run("UPDATE turns SET command_start=?, confirmed_sec=? WHERE thread=? AND n=?", r.startedAt, r.maxSec, u.thread, u.n);
