@@ -80,9 +80,9 @@ test("a host without a claude login still takes codex and command jobs", async (
   expect(thread(k).state).toBe("queued");
 });
 
-test("a command is run once, unpushed, capped at what was reserved and stopped only by its longest time", async () => {
+test("a command is run once, unpushed, capped and stopped only by its longest time", async () => {
   const c = command({ maxTime: "2h" });
-  expect(thread(c)).toMatchObject({ once: 1, no_push: 1, hold_mem: 1, mem_mb: 8192, max_sec: 7200 });
+  expect(thread(c)).toMatchObject({ once: 1, no_push: 1, hold_mem: null, mem_mb: 8192, max_sec: 7200 });
   await ready(h, ["a"], NEW);
   expect(body(c)).toMatchObject({ memoryMaxMb: 8192, runtimeMaxSec: 7200, noPush: true, prompt: "make check" });
   expect(body(c).stallSec).toBeUndefined();
@@ -425,7 +425,8 @@ test("learned command fits where a fixed cap waits, leaving that cap untouched",
   const auto = command({memory:undefined}), fixed = command({memory:"16G"});
   expect(thread(auto).mem_mb).toBe(7625);
   await ready(h, ["a"], {...NEW, memAvailMb:10500});
-  expect(body(auto).memoryMaxMb).toBe(7625);
+  expect(h.db.turn(auto,1)!.est_mb).toBe(7625);
+  expect(body(auto).memoryMaxMb).toBe(8192);   // a run that misses the cache still has room
   expect(thread(fixed)).toMatchObject({state:"queued", mem_mb:16384});
   expect(thread(command({memory:"auto",prompt:"make other"})).mem_mb).toBe(25000);
   expect(thread(command({memory:"auto",size:"heavy"})).mem_mb).toBe(16384);
@@ -569,10 +570,61 @@ test("queued estimates learn a changed wrapper, stay isolated and freeze on laun
   expect(queue().find(t => t.id === fixed)).toMatchObject({estimateMb:8192,memorySource:"fixed"});
 
   await ready(h, ["a"], {...NEW,memAvailMb:5400});
-  expect(body(auto).memoryMaxMb).toBe(2000);
+  expect(body(auto).memoryMaxMb).toBe(3352);   // all an idle host has
   sample(5000,"auto:unit");
   expect(h.db.turn(auto,1)!.est_mb).toBe(2000);
   expect(thread(fixed).mem_mb).toBe(8192);
+});
+
+// Beats host a with these jobs at these peaks, and answers what each is charged.
+const charge = (memAvailMb:number, jobs:string[], peaks:number[]) => {
+  h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb,turns:jobs.map(id => `${id}-1-1`),units:jobs.map((thread,i) =>
+    ({thread,epoch:1,turn:1,running:true,cpuMs:1,memPeakMb:peaks[i]!,memMb:peaks[i]!}))}));
+  const s = h.sched.snapshot().get("a")!;
+  return { mb: jobs.map(id => [...s.releases.values()].find(r => r.thread === id)!.mb), growth: s.growth };
+};
+
+test("a running command is charged its estimate, then what it turned out to need, and never loses a cold build's cap", async () => {
+  sample(1600);
+  const jobs = [command({memory:"auto"}), command({memory:"auto",prompt:"make new"}), command({memory:"8G",prompt:"make fixed"}), command({memory:"auto",holdMemory:true})];
+  await ready(h, ["a"], {...NEW,memAvailMb:40000});
+  for (const id of jobs) expect(body(id).memoryMaxMb).toBe(8192);
+  const at = (...peaks:number[]) => charge(40000,jobs,peaks);
+  expect(at(1000,1500,1500,1000)).toEqual({mb:[2000,8192,8192,2000],growth:6192});
+  h.db.run("INSERT INTO pauses(thread,turn,started,ended) VALUES(?,1,?,?)", jobs[1], h.clock.t, h.clock.t + 60_000);
+  h.advance(5*60_000);
+  expect(at(1000,1500,1500,1000)).toEqual({mb:[1500,8192,8192,2000],growth:6692});   // the paused one has run 4 minutes
+  h.advance(60_000);
+  expect(at(1000,1500,1500,1000)).toEqual({mb:[1500,2250,8192,2000],growth:6692});
+  expect(at(2100,6000,1500,2100)).toEqual({mb:[8192,8192,8192,8192],growth:0});   // compiling after all
+});
+
+test("jobs served from the cache share a host, which keeps room for one of them to miss it", async () => {
+  sample(1600);
+  const jobs = [1,2,3,4].map(() => command({memory:"auto"}));
+  await ready(h, ["a"], {...NEW,memAvailMb:2048 + 3*2000 + 6192});
+  expect(jobs.map(id => thread(id).state)).toEqual(["running","running","running","queued"]);
+  expect(JSON.stringify(h.sched.queue([]))).toContain("in case a build misses its cache");
+  // One misses and takes its whole cap: the room was there, and nothing more starts.
+  charge(2048 + 2*1000, jobs.slice(0,3), [1000,1000,8192]);
+  await h.sched.tick();
+  expect(thread(jobs[3]!).state).toBe("queued");
+  expect(h.sched.snapshot().get("a")!.reserved).toBe(2000);
+});
+
+test("a held job's own growth is not lent, and a follow-up is trimmed to what the growth leaves", async () => {
+  sample(1600);
+  await ready(h, ["a"], {...NEW,memAvailMb:14000});
+  const big = command({memory:"4G",prompt:"make big"});
+  await agrees(h);
+  const learned = command({memory:"auto"});   // needs 2000+2048+6192, 9904 is free; once big ends 3760 is spare
+  const small = command({memory:"1G",prompt:"make small"}), large = command({memory:"5G",prompt:"make large"});
+  await agrees(h);
+  expect([big,learned,small,large].map(id => thread(id).state)).toEqual(["running","queued","running","queued"]);
+  const s = h.sched.snapshot().get("a")!, t = {...thread(learned),runner:"claude" as const,mem_min:null};
+  const fit = (growth:number) => (h.sched as any).fit(t, {mb:4000,minMb:1000,cpu:0}, {...s,hb:{...s.hb,probe:{...s.hb.probe,memAvailMb:s.reserved+6688}},growth,run:0,last:0}, 0, true);
+  expect(fit(0).mb).toBe(4000);
+  expect(fit(2000).mb).toBe(2640);
 });
 
 test("an OOM invalidates a sparse low estimate even after an idle night", () => {

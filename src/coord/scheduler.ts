@@ -85,14 +85,27 @@ const overloaded = (p: Probe, avg: number, floor: number) => avg >= floor && (p.
 const PAUSE_HOLD_MS = 10 * 60_000;
 const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.9 * v.length) - 1] : 0);
 const median = (v: number[]) => (v.sort((a, b) => a - b), v.length ? (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2 : 0);
+const coldMb = (size: string | null) => size === "heavy" ? 16384 : 8192;   // a command nothing is known about
+const SETTLE_MS = 5 * 60_000;
+// What a running command is charged for. A fixed amount or a burst: its whole cap until it exits. An automatic one: its
+// estimate; its whole cap once it outgrew that; and after SETTLE_MS at most 1.5 times its peak so far (not with holdMemory),
+// because a build that misses the cache has normally grown by then. Slot.growth covers one that grows later.
+function commandReserve(u: { est_mb: number; mem_max: number; mem_peak: number; hold_mem: number | null; mem_min: number | null; mem_burst: number | null }, ranMs: number) {
+  const cap = Math.max(u.mem_max, u.est_mb);
+  if (u.mem_min === null || u.mem_burst || u.mem_peak > u.est_mb) return cap;
+  return !u.hold_mem && u.mem_peak && ranMs >= SETTLE_MS ? Math.min(u.est_mb, Math.ceil(1.5 * u.mem_peak)) : u.est_mb;
+}
 type Sized = Pick<ThreadRow, "repo" | "size"> & Partial<Pick<ThreadRow, "runner" | "mem_mb" | "mem_min" | "mem_group" | "mem_key" | "id" | "state">>;
-export type Est = MemoryDecision & { burst?: number; mb: number; minMb?: number; cpu: number };
-type Fit = { mb: number; score: number; freeMb: number };
+export type Est = MemoryDecision & { burst?: number; mb: number; capMb?: number; minMb?: number; cpu: number };
+// What a start takes from a hold's spare: its memory, and what it may grow beyond the growth the hold already allows for.
+const lent = (f: Fit, hold: { growth: number }) => f.mb + Math.max(0, f.capMb - f.mb - hold.growth);
+type Fit = { mb: number; capMb: number; score: number; freeMb: number };
 type Anchor = { host: string; thread: string; baseline: string[]; expected?: number; lendUntil?: number; loans?: string[] };
-type Hold = Anchor & { spare: number; slots: number; cores: number };   // spare: MB the holder can lend and still fit
+type Hold = Anchor & { spare: number; growth: number; slots: number; cores: number };   // spare: MB the holder can lend and still fit
 // off: why the host's schedule stops starts now (offWhy), or null.
+// growth: the most one running command may still grow past what it is charged (its cap less its charge), kept free once per host.
 type Slot = { row: HostRow; hb: Heartbeat; max: number | null; drain: boolean; older: string | null; reserve: string | null; off: string | null; sched: Schedule | null; run: number; last: number;
-  doctors: Map<string, { ok: number; output: string }>; reserved: number; currentMb: number; releases: Map<string, { mb: number; cpu: number; thread: string; started: number }>; cpu: number; paused: number };
+  doctors: Map<string, { ok: number; output: string }>; reserved: number; growth: number; currentMb: number; releases: Map<string, { mb: number; growth: number; cpu: number; thread: string; started: number }>; cpu: number; paused: number };
 // A thread's place in the plan: the host it starts on next tick (null: none), each host's reason when not, the host it holds.
 type Placed = { t: ThreadRow; est: Est; host: Slot | null; why: Record<string, string>; holds: string | null; expectedStartAt?: number };
 const whyText = (why: Record<string, string>) => Object.entries(why).map(([n, w]) => `${n}: ${w}`).join("; ") || "no host has reported";
@@ -272,8 +285,8 @@ export class Scheduler {
       throw new HttpError(400, "memoryBurst requires automatic command memory and a positive size");
     const maxSec = r.maxTime != null ? seconds(r.maxTime) : null;
     if (maxSec === 0 || (maxSec !== null && !Number.isSafeInteger(maxSec * 1000))) throw new HttpError(400, 'maxTime is a time as "2h", "30m" or "90s"');
-    // A command and a verdict run once and push nothing; a command also holds its memory until it ends.
-    const once = r.once || r.verdict || command, noPush = r.noPush || r.verdict || command, holdMemory = r.holdMemory || command;
+    // A command and a verdict run once and push nothing. What a command holds while it runs: commandReserve().
+    const once = r.once || r.verdict || command, noPush = r.noPush || r.verdict || command, holdMemory = r.holdMemory;
     if (r.effort && !EFFORTS.includes(r.effort)) throw new HttpError(400, `effort is one of ${EFFORTS.join(", ")}`);
     // `--tag --size=heavy` parses as the tag "--size=heavy" and silently drops the flag.
     if (r.tag?.startsWith("-")) throw new HttpError(400, `tag ${JSON.stringify(r.tag)} starts with "-": was it meant as a flag?`);
@@ -655,8 +668,8 @@ export class Scheduler {
   // Every configured host as placement sees it now: a heartbeat row left by a host no longer configured is ignored. reserved and peaks count every unended turn; cpu and paused only the current
   // turns of running threads, as pace() does.
   snapshot(est = this.estimates()): Map<string, Slot> {
-    const turns = this.db.all<{ host: string; started: number; mem_max: number; runner: string | null; est_mb: number; est_cpu: number | null; mem_peak: number; paused_at: number | null; repo: string | null; size: string | null; hold_mem: number | null; thread: string; epoch: number; n: number }>(
-      `SELECT u.thread, u.epoch, u.n, u.host, u.started, u.mem_max, t.runner, u.est_mb, u.est_cpu, u.mem_peak, u.paused_at, t.repo, t.size, t.hold_mem FROM turns u
+    const turns = this.db.all<{ host: string; started: number; mem_max: number; runner: string | null; est_mb: number; est_cpu: number | null; mem_peak: number; paused_at: number | null; repo: string | null; size: string | null; hold_mem: number | null; mem_min: number | null; mem_burst: number | null; thread: string; epoch: number; n: number }>(
+      `SELECT u.thread, u.epoch, u.n, u.host, u.started, u.mem_max, t.runner, u.est_mb, u.est_cpu, u.mem_peak, u.paused_at, t.repo, t.size, t.hold_mem, t.mem_min, t.mem_burst FROM turns u
        LEFT JOIN threads t ON t.id=u.thread AND t.turns=u.n AND t.epoch=u.epoch AND t.state='running' AND t.host=u.host WHERE u.ended IS NULL`);
     const per = (sql: string) => new Map(this.db.all<{ host: string; c: number }>(sql).map((r) => [r.host, r.c]));
     const run = per("SELECT host, COUNT(*) c FROM threads WHERE state='running' GROUP BY host"), last = per("SELECT host, MAX(started) c FROM turns GROUP BY host");
@@ -669,17 +682,20 @@ export class Scheduler {
       // What a turn has used of its estimate: its peak, or with holdMemory only what it uses now, as it may need the rest again.
       const current = (u: (typeof turns)[number]) =>
         hb.units.find(x => x.thread === u.thread && x.epoch === u.epoch && x.turn === u.n)?.memMb ?? 0;
+      const charged = new Map(mine.filter((u) => u.runner === "command").map((u) =>
+        [u, commandReserve(u, this.now() - u.started - 1000 * (pausesOf(this.db, u.thread, u.n).pausedSec ?? 0))]));
       const unused = (u: (typeof turns)[number]) => Math.max(0, u.runner === "command"
-        ? Math.max(u.mem_max, u.est_mb) - current(u) : u.est_mb - (u.hold_mem ? current(u) : u.mem_peak));
+        ? charged.get(u)! - current(u) : u.est_mb - (u.hold_mem ? current(u) : u.mem_peak));
       const releases = new Map(mine.map(u => {
         const unit = hb.units.find(x => x.thread === u.thread && x.epoch === u.epoch && x.turn === u.n);
-        return [turnKey({...u, turn:u.n}), { thread: u.thread, started: u.started, cpu: u.est_cpu ?? 0,
+        return [turnKey({...u, turn:u.n}), { thread: u.thread, started: u.started, cpu: u.est_cpu ?? 0, growth: Math.max(0, u.mem_max - (charged.get(u) ?? u.mem_max)),
           mb: unused(u) + (unit?.memMb ?? (unit ? u.mem_peak : 0)) }] as const;
       }));
       return [row.name, { row, hb, max: hb.maxThreads ?? cfgs[row.name].maxThreads ?? null, drain: !!this.db.meta(`drain:${row.name}`), older: this.goingBack(row.name), reserve: this.db.meta(`reserve:${row.name}`) ?? null,
         sched, off: sched && offWhy(sched, this.now()),
         run: run.get(row.name) ?? 0, last: last.get(row.name) ?? 0, doctors: new Map(docs.filter((d) => d.host === row.name).map((d) => [d.repo, d])),
         currentMb: sum(mine, current), reserved: sum(mine, unused), releases,
+        growth: Math.max(0, ...[...releases.values()].map((r) => r.growth)),
         cpu: sum(live, (u) => u.est_cpu ?? est(u as { repo: string; size: string | null }).cpu), paused: live.filter((u) => u.paused_at).length }];
     }));
   }
@@ -952,7 +968,7 @@ export class Scheduler {
 
   private memory(repo: string, size: "small" | "heavy", runner: string, group: string | null = null, key: string | null = null) {
     const command = runner === "command";
-    const cold = command ? (size === "heavy" ? 16384 : 8192) : DEFAULT_MB[size];
+    const cold = command ? coldMb(size) : DEFAULT_MB[size];
     // A verified example also identifies its recipe when the caller omits the profile.
     const inferred = command && !group && this.cfg.placement?.automaticOnly;
     if (inferred && key) {
@@ -986,7 +1002,7 @@ export class Scheduler {
       if (r.kind === "oom") peak = Math.max(peak, r.mem_peak);
       else if (++successes === HEAVY_SEEN) break;
     }
-    // Agent caps are twice the reservation. Commands have no burst allowance.
+    // Agent caps are twice the reservation. A command's cap: fit().
     const source = !peaks.length ? "cold" : !command ? "agent" : !group ? "recipe" :
       rows.some(r => r.mem_group === null && r.kind !== "oom") ? "profile+history" : "profile";
     return { memorySource: source + (recover || peak > measured ? "+oom" : ""), memorySamples: peaks.length,
@@ -1024,7 +1040,7 @@ export class Scheduler {
     // A heavy turn's cap keeps the hint's room even once measured estimates take over placement: a repo's heavy history
     // mixes light turns with big builds, and 2x a p90 of 4 GB killed the builds that peak past 8 GB.
     // Extra space is charged in full while the command runs.
-    const command = t.runner === "command", cap = command ? est.mb + (est.burst ?? 0) : 2 * Math.max(est.mb, t.size === "heavy" ? DEFAULT_MB.heavy : 0);
+    const command = t.runner === "command", cap = command ? Math.max(est.mb + (est.burst ?? 0), est.capMb ?? 0) : 2 * Math.max(est.mb, t.size === "heavy" ? DEFAULT_MB.heavy : 0);
     const memMax = Math.round(memTotal ? Math.min(cap, memTotal * 0.9) : cap);
     // CPU: a hard cap of twice the request (never more than the host's cores), so one turn's build cannot take the host; and a
     // share by request (CPUWeight, request x 100), so under contention turns split the CPU by what they asked for while idle
@@ -1178,7 +1194,7 @@ export class Scheduler {
 
   // A reason string when thread t cannot start on host s now, else how well it would run there and the memory it would leave.
   // back: memory counted as free on top of what the host has now (what its running turns would give back).
-  private fit(t: Pick<ThreadRow, "repo" | "requires" | "runner" | "billing" | "account" | "caller" | "max_load" | "once" | "no_push" | "verdict" | "max_sec">, est: Est, s: Slot, back = 0, followUp = false): Fit | string {
+  private fit(t: Pick<ThreadRow, "repo" | "requires" | "runner" | "billing" | "account" | "caller" | "max_load" | "once" | "no_push" | "verdict" | "max_sec" | "size" | "mem_min" | "mem_burst">, est: Est, s: Slot, back = 0, followUp = false): Fit | string {
     const h = s.row, hb = s.hb, p = hb.probe, f = this.cfg.floors;
     if (h.state !== "ok") return h.reason ? `${h.state}: ${h.reason}` : h.state;
     if (s.drain) return "draining";
@@ -1213,7 +1229,7 @@ export class Scheduler {
       (p.memTotalMb || Infinity) - f.memReserveMb);
     // Padding cannot cost a job its hold. Pinned follow-ups get no hold, so let them use available slack.
     const room = p.memAvailMb + back - s.reserved;
-    const mb = Math.max(est.minMb ?? est.mb, Math.min(est.mb, ceiling, back || followUp ? room - f.memReserveMb : Infinity));
+    const mb = Math.max(est.minMb ?? est.mb, Math.min(est.mb, ceiling, back || followUp ? room - f.memReserveMb - (back ? 0 : s.growth) : Infinity));
     // Before what passes with time (load, disk, a full host), which would hide it: no wait helps, so it is not in BUSY.
     if (p.memTotalMb && mb + f.memReserveMb > p.memTotalMb) return `needs ${mb}+${f.memReserveMb} MB, the host has ${p.memTotalMb} MB`;
     if (runner === "command" && p.memTotalMb && mb > Math.floor(p.memTotalMb * 0.9)) return `needs ${mb} MB, the host has ${p.memTotalMb} MB and caps a command at 90% of it`;
@@ -1231,11 +1247,17 @@ export class Scheduler {
     // the last probe says: a build that peaks twenty minutes in must not find its memory handed to another thread.
     const freeMb = room - mb;
     if (freeMb < f.memReserveMb) return `memory ${room} MB free, needs ${mb}+${f.memReserveMb}`;
+    // An automatic command keeps a cold build's cap (or what the idle host has) even when its history is small: the same
+    // recipe peaks at 1.5 GB with its compiles cached and at 8 GB without. Room for one such growth stays free per host;
+    // a hold looks past it, as it ends with the running turns.
+    const capMb = runner === "command" && t.mem_min != null && !t.mem_burst ? Math.max(mb, Math.min(coldMb(t.size), ceiling)) : mb;
+    const growth = Math.max(s.growth, capMb - mb);
+    if (!back && freeMb < f.memReserveMb + growth) return `memory ${room} MB free, needs ${mb}+${f.memReserveMb}+${growth} in case a build misses its cache`;
     // CPU, as in Kubernetes, is requested: a start needs its request to fit in the cores beside the requests of the turns
     // already here (paused ones too). Pressure and load then guard against requests set too low, and the score ranks hosts
     // by single-core speed times the idle share, split over the turns there. A hold looks past all of it (back > 0): the
     // requests and the load end with the running turns, like their memory.
-    if (!p.cores) return { mb, score: 0, freeMb };
+    if (!p.cores) return { mb, capMb, score: 0, freeMb };
     const ask = Math.min(est.cpu, p.cores);
     if (!back && s.cpu + ask > p.cores) return `cpu ${s.cpu} of ${p.cores} cores requested, needs ${ask}`;
     const load = p.load1 ?? 0, cp = p.cpuPressure;
@@ -1247,7 +1269,7 @@ export class Scheduler {
       if (s.last >= h.seen) return "waiting for a heartbeat after its last start";
     }
     if (!cp && !back && load > p.cores * f.loadPerCore) return `cpu load ${load} on ${p.cores} cores, limit ${+(p.cores * f.loadPerCore).toFixed(1)}`;
-    return { mb, score: ((p.cpuScore ?? 1) * Math.max(0.05, 1 - load / p.cores)) / (1 + s.run), freeMb };
+    return { mb, capMb, score: ((p.cpuScore ?? 1) * Math.max(0.05, 1 - load / p.cores)) / (1 + s.run), freeMb };
   }
 
   // Only the original blockers can give room back. Crediting later borrowers
@@ -1266,14 +1288,16 @@ export class Scheduler {
       if (saved && typeof f === "string" && /^(memory |full )/.test(f)) {
         const all = [...s.releases.values()].reduce((sum, u) => sum + u.mb, 0);
         if (all > 0 && typeof this.fit(t, est, { ...s, run: s.run-s.releases.size }, all) !== "string")
-          return { ...saved, spare: 0, cores: 0, slots: 0, expected: undefined };
+          return { ...saved, spare: 0, growth: 0, cores: 0, slots: 0, expected: undefined };
       }
       if (typeof f === "string") continue;
-      const spare = f.freeMb - this.cfg.floors.memReserveMb;
+      // Its start needs the room fit() keeps for one job's growth: its own, or that of a turn still running then.
+      const growth = Math.max(f.capMb - f.mb, ...[...s.releases].filter(([k]) => !baseline.includes(k)).map(([, r]) => r.growth));
+      const spare = Math.max(0, f.freeMb - this.cfg.floors.memReserveMb - growth);
       if (!saved && best && best.spare >= spare) continue;
       const slotsLeft = s.max === null ? Infinity : s.max - s.run - 1;
       const cores = (s.hb.probe.cores || Infinity) - s.cpu + active.reduce((a,u) => a + u.cpu, 0) - est.cpu;
-      best = { host: s.row.name, thread: t.id, baseline, spare, slots: slotsLeft, cores, loans: saved?.loans };
+      best = { host: s.row.name, thread: t.id, baseline, spare, growth, slots: slotsLeft, cores, loans: saved?.loans };
       if (saved) break;
     }
     if (!best) return null;
@@ -1361,7 +1385,7 @@ export class Scheduler {
         if (kept) { why[s.row.name] = kept; continue; }
         const f = this.fit(t, target, s, 0, only !== undefined);
         if (typeof f === "string" || (s.row.name === hold?.host &&
-            (f.mb > hold.spare || hold.slots < 1 || target.cpu > hold.cores) &&
+            (lent(f, hold) > hold.spare || hold.slots < 1 || target.cpu > hold.cores) &&
             !(s.hb.probe.os === "linux" && short(t,hold)))) { why[s.row.name] = typeof f === "string" ? f : `held for ${hold!.thread}`; continue; }
         const near = best && Math.abs(f.score - best.score) <= 0.05 * Math.max(f.score, best.score);
         const last = shy.includes(s.row.name), was = best && shy.includes(best.s.row.name);
@@ -1369,12 +1393,14 @@ export class Scheduler {
         else if (last && !was) continue;
         else if (near ? f.freeMb > best.freeMb : f.score > best.score) best = { ...f, s };
       }
-      const s = best?.s ?? null, e = best ? { ...target, mb: best.mb } : target;
-      if (s) Object.assign(s, { run: s.run + 1, reserved: s.reserved + e.mb, cpu: s.cpu + e.cpu, last: now });
+      const s = best?.s ?? null, e = best ? { ...target, mb: best.mb, capMb: best.capMb } : target;
+      if (s) Object.assign(s, { run: s.run + 1, reserved: s.reserved + e.mb, growth: Math.max(s.growth, (e.capMb ?? e.mb) - e.mb), cpu: s.cpu + e.cpu, last: now });
       if (s && s.row.name === hold?.host) {
-        if (e.mb > hold.spare || hold.slots < 1 || e.cpu > hold.cores)
+        const mb = lent(best!, hold);
+        if (mb > hold.spare || hold.slots < 1 || e.cpu > hold.cores)
           (hold.loans ??= []).push(t.id);
-        hold.spare -= e.mb;
+        hold.spare -= mb;
+        hold.growth = Math.max(hold.growth, best!.capMb - best!.mb);
         hold.slots--;
         hold.cores -= e.cpu;
       }
@@ -1397,7 +1423,7 @@ export class Scheduler {
     // Only allocate bursts once every ordinary start has been booked.
     for (const {t, host:s, est:e} of queued) {
       if (!s || !t.mem_burst || s.hb.probe.os !== "linux" || hold?.host === s.row.name) continue;
-      const room = s.hb.probe.memAvailMb - s.reserved - this.cfg.floors.memReserveMb;
+      const room = s.hb.probe.memAvailMb - s.reserved - s.growth - this.cfg.floors.memReserveMb;
       e.burst = Math.max(0, Math.min(t.mem_burst, room, Math.floor(s.hb.probe.memTotalMb * 0.9)-e.mb));
       s.reserved += e.burst;
     }
@@ -1528,7 +1554,7 @@ export class Scheduler {
   // Per host, why a new thread of this repo could not start there now, null when it could: the host as it is, before
   // the queue's planned starts are counted.
   eligibility(repo: string, base = this.snapshot()): Record<string, string | null> {
-    const t = { repo, caller: "", requires: "[]", size: null, runner: "claude" as const, billing: null, account: null, max_load: null, once: null, no_push: null, verdict: null, max_sec: null }, est = this.estimate(t), paused = this.paused(repo);
+    const t = { repo, caller: "", requires: "[]", size: null, mem_min: null, mem_burst: null, runner: "claude" as const, billing: null, account: null, max_load: null, once: null, no_push: null, verdict: null, max_sec: null }, est = this.estimate(t), paused = this.paused(repo);
     return Object.fromEntries([...base.values()].map((s) => { const f = this.fit(t, est, s); return [s.row.name, paused ? "project paused" : typeof f === "string" ? f : null]; }));
   }
 
