@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 2,
+  "id": "wd-monitor",
+  "name": "WD Monitor",
+  "version": "0.1.0",
+  "description": "What wd runs, what waits and why, its hosts and accounts, and an alert when something needs you. Read-only.",
+  "engines": { "orca": ">=1.4.248" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [{ "id": "wd", "title": "WD Monitor", "icon": "layers", "entry": "panel/index.html", "ui": "html" }],
+    "commands": [{ "id": "wd.show", "title": "Show WD Monitor" }],
+    "statusBarItems": [{ "id": "wd", "text": "wd", "icon": "layers", "tooltip": "WD Monitor", "command": "wd.show" }],
+    "settings": [
+      {
+        "key": "notify", "title": "Desktop notifications", "type": "boolean", "default": true,
+        "description": "Notify when a host is lost outside its schedule, every account is held, a disk is low, a thread goes quiet, or no host can take a queued thread. Off, these still show in the panel and the status bar."
+      },
+      {
+        "key": "quietMinutes", "title": "Quiet thread after (minutes)", "type": "integer", "default": 30, "minimum": 5, "maximum": 1440,
+        "description": "A running thread with no new step for this long needs attention."
+      },
+      {
+        "key": "diskPercent", "title": "Low disk below (% free)", "type": "integer", "default": 10, "minimum": 1, "maximum": 50,
+        "description": "A host with less free disk than this needs attention. One under wd's own disk floor always does."
+      }
+    ]
+  },
+  "capabilities": [{ "kind": "notifications:show" }, { "kind": "settings:own" }, { "kind": "storage:own" }]
+}
