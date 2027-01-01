@@ -69,6 +69,11 @@ export const holdKey = (account: string) => (account ? `hold:${account}` : "hold
 const DEFAULT_MB = { small: 2048, heavy: 8192 }, HEAVY_SEEN = 5;
 // CPU request in cores until HEAVY_SEEN turns of the repo and size are measured.
 const DEFAULT_CPU = { small: 1, heavy: 4 };
+// A command that ran shorter or used less than this (a failed start, a sleep that polls) says nothing about a build's CPU.
+const COMMAND_SAMPLE = { ms: 60_000, cores: 0.1 };
+// The least quota of a command on a held host: a test run sizes its workers from the quota it started with.
+const COMMAND_HELD_CPU = 2;
+const heldCpu = (request: number, max: number, command: boolean) => Math.min(Math.max(request, command ? COMMAND_HELD_CPU : 0), max);
 // CPU pressure is overload only while the host is also this busy (%): tasks throttled at their unit's quota count as
 // waiting, so a host with idle cores read 65-81% pressure.
 const BUSY_PCT = 90;
@@ -633,8 +638,8 @@ export class Scheduler {
   }
 
   private live(host: string) {
-    return this.db.all<TurnRow & { priority: number; size: string | null; repo: string }>(
-      "SELECT u.*, t.priority, t.size, t.repo FROM turns u JOIN threads t ON t.id=u.thread AND t.turns=u.n AND t.epoch=u.epoch WHERE t.state='running' AND t.host=? AND u.ended IS NULL", host);
+    return this.db.all<TurnRow & { priority: number; size: string | null; repo: string; runner: string | null }>(
+      "SELECT u.*, t.priority, t.size, t.repo, t.runner FROM turns u JOIN threads t ON t.id=u.thread AND t.turns=u.n AND t.epoch=u.epoch WHERE t.state='running' AND t.host=? AND u.ended IS NULL", host);
   }
   // A running turn counts the request it started with: a later rise in its repo's estimate must not make a full host of
   // turns that use less. Turns started before est_cpu was stored count the request as it is now.
@@ -698,7 +703,7 @@ export class Scheduler {
   // floors.pressureStart, resume one whose request fits beside that use (highest priority, then paused longest). One
   // turn always keeps running. A pause stops the turn competing for CPU and keeps its memory, its worktree and its place.
   // shortcut: paused time counts toward the turn's runtime limit (systemd RuntimeMaxSec); subtract it if pauses get long.
-  // While held (see held()), every turn's quota is its request, paused ones included (weight is work-conserving, so a
+  // While held (see held()), every turn's quota is its request (a command's at least COMMAND_HELD_CPU), paused ones included (weight is work-conserving, so a
   // paused turn at 2x used 8 cores); after, its start quota again.
   private pace(host: string, p: Probe, units: UnitStatus[]): Pick<HeartbeatReply, "pause" | "resume" | "quota"> {
     const cp = p.cpuPressure, f = this.cfg.floors, now = this.now(), key = `paced:${host}`, live = this.live(host);
@@ -725,7 +730,7 @@ export class Scheduler {
     const ref = (u: TurnRow) => ({ thread: u.thread, epoch: u.epoch }), tight = this.held(host, live, now);
     const has = new Map(units.map((u) => [`${u.thread} ${u.epoch}`, u.cpuQuota]));
     const quota = live.filter((u) => u.cpu_max).flatMap((u) => {
-      const cores = tight ? Math.min(this.req(u), u.cpu_max) : u.cpu_max, got = has.get(`${u.thread} ${u.epoch}`);
+      const cores = tight ? heldCpu(this.req(u), u.cpu_max, u.runner === "command") : u.cpu_max, got = has.get(`${u.thread} ${u.epoch}`);
       return got === undefined || Math.abs(got - cores) < 0.01 ? [] : [{ ...ref(u), cores }];   // undefined: macOS, no quota, or an older agent
     });
     return { pause: live.filter((u) => u.paused_at && !u.frozen).map(ref), resume: live.filter((u) => !u.paused_at && u.frozen).map(ref), quota };
@@ -999,7 +1004,8 @@ export class Scheduler {
     // (6 of that repo's last 20 heavy turns, at 0.01-0.07 cores) pulled the median down.
     const cpu = this.db.all<{ avg: number }>(
       `SELECT SUM(u.cpu_ms)*1.0/SUM(MAX(u.ended-u.started,1)) avg FROM turns u JOIN threads x ON x.id=u.thread
-       WHERE x.repo=? AND COALESCE(x.size,'small')=? AND (COALESCE(x.runner,'')='command')=? AND u.ended IS NOT NULL AND u.cpu_ms>0 GROUP BY u.thread ORDER BY MAX(u.started) DESC LIMIT 20`, t.repo, size, command);
+       WHERE x.repo=? AND COALESCE(x.size,'small')=? AND (COALESCE(x.runner,'')='command')=? AND u.ended IS NOT NULL AND u.cpu_ms>0 GROUP BY u.thread
+       HAVING SUM(u.ended-u.started)>=? AND avg>=? ORDER BY MAX(u.started) DESC LIMIT 20`, t.repo, size, command, command ? COMMAND_SAMPLE.ms : 0, command ? COMMAND_SAMPLE.cores : 0);
     const half = (n: number) => Math.max(0.5, Math.ceil(n * 2) / 2);
     const memory = !command ? this.memory(t.repo, size, t.runner ?? "claude") :
       t.state === "queued" && t.mem_min != null ? this.memory(t.repo, size, "command", t.mem_group, t.mem_key) :
@@ -1024,9 +1030,10 @@ export class Scheduler {
     // share by request (CPUWeight, request x 100), so under contention turns split the CPU by what they asked for while idle
     // cores stay usable. The weight stays above 1, the pause weight. Unmeasured turns are capped at twice the default request.
     // A heavy turn's cap is never below twice the heavy default: a cap of 2x a low request kept heavy builds at 1-2 cores on
-    // idle hosts, and what they used there became the next request.
-    const burst = Math.max(2 * est.cpu, t.size === "heavy" ? 2 * DEFAULT_CPU.heavy : 0);
-    const full = probe.cores ? Math.min(burst, probe.cores) : burst, quota = this.held(host, this.live(host), now) ? Math.min(est.cpu, full) : full;
+    // idle hosts, and what they used there became the next request. A command cannot say it is heavy, so its cap is at
+    // least half the host's cores, for the same reason.
+    const burst = Math.max(2 * est.cpu, t.size === "heavy" ? 2 * DEFAULT_CPU.heavy : 0, command ? (probe.cores ?? 0) / 2 : 0);
+    const full = probe.cores ? Math.min(burst, probe.cores) : burst, quota = this.held(host, this.live(host), now) ? heldCpu(est.cpu, full, command) : full;
     const weight = Math.min(10_000, Math.max(2, Math.round(est.cpu * 100)));
     const account = this.account(t, s.hb.accounts) || "";
     // A codex turn that died before its session had a number starts anew, with the task.

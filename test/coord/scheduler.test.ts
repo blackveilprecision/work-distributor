@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { userLine } from "../../src/agent/launch";
 import { offWhy } from "../../src/coord/scheduler";
 import { reportText } from "../../src/cli/client";
+import { turnKey } from "../../src/shared/types";
 import { agrees, harness, hb, ready, submit, turnEnd, type H } from "./helpers";
 
 const state = (h: ReturnType<typeof harness>, id: string) => h.db.thread(id)!.state;
@@ -366,6 +367,25 @@ describe("placement", () => {
     submit(h6, { size: "heavy" });
     await h6.sched.tick();
     expect(h6.agent.started[0].b).toMatchObject({ cpuQuota: 6, cpuWeight: 400 });
+  });
+
+  test("a command's quota is at least half the host's cores; its request and weight stay measured, without short and idle runs", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 100_000, cores: 12, runners: ["command"], turns: [] });
+    const old = (id: string, sec: number, avg: number) => {
+      h.db.run("INSERT INTO threads(id, caller, repo, runner, state) VALUES(?, 'c', 'o/app', 'command', 'done')", id);
+      h.db.run("INSERT INTO turns(thread, n, epoch, host, started, ended, cpu_ms) VALUES(?, 1, 1, 'a', 0, ?, ?)", id, sec * 1000, avg * sec * 1000);
+    };
+    const cpu = () => h.sched.estimate({ repo: "o/app", size: null, runner: "command", mem_mb: 1024 }).cpu;
+    for (let i = 0; i < 20; i++) { old(`poll${i}`, 600, 0.01); old(`short${i}`, 59, 0.4); }
+    expect(cpu()).toBe(1);   // none of them counts: the default
+    for (let i = 0; i < 5; i++) old(`build${i}`, 60, 1.5);
+    expect(cpu()).toBe(1.5);
+    const id = submit(h, { runner: "command" });
+    await h.sched.tick();
+    expect(h.agent.started[0].b).toMatchObject({ cpuQuota: 6, cpuWeight: 150 });
+    expect(h.db.turn(id, 1)).toMatchObject({ est_cpu: 1.5, cpu_max: 6 });
+    expect(hostViews(h.sched)[0].cpuRequested).toBe(1.5);
   });
 
   test("a CPU request takes one sample per thread, so one thread's idle follow-ups do not set the median", async () => {
@@ -1042,6 +1062,42 @@ describe("overload: pressure needs a busy host; long pauses tighten quotas", () 
     expect(beat(P(10), 50, [lo]).resume).toEqual([{ thread: lo, epoch: 1 }]);
     h.advance(10 * 60_000);
     expect(beat(P(10), 50).quota).toEqual([lo, b, c].map((thread) => ({ thread, epoch: 1, cores: 8 })));
+  });
+
+  test("a hold lowers commands to their request but not under 2 cores, an agent turn to its request, then gives back each start quota", async () => {
+    const h = harness();
+    await ready(h, ["a"], { memAvailMb: 100_000, cores: 12, runners: ["command"], turns: [] });
+    for (let i = 0; i < 5; i++) {   // o/rs: commands measured at 4 cores
+      h.db.run("INSERT INTO threads(id, caller, repo, runner, state) VALUES(?, 'c', 'o/rs', 'command', 'done')", `big${i}`);
+      h.db.run("INSERT INTO turns(thread, n, epoch, host, started, ended, cpu_ms) VALUES(?, 1, 1, 'a', 0, 60000, 240000)", `big${i}`);
+    }
+    const lo = submit(h, { runner: "command" }), cmd = submit(h, { runner: "command", priority: true });
+    const big = submit(h, { runner: "command", repo: "o/rs", priority: true }), agent = submit(h, { priority: true });
+    await h.sched.tick();
+    const started = () => h.agent.started.map((s) => s.b), quotas = () => Object.fromEntries(started().map((t) => [t.thread, t.cpuQuota!]));
+    expect(quotas()).toEqual({ [lo]: 6, [cmd]: 6, [big]: 8, [agent]: 2 });
+    const applied: Record<string, number> = {};
+    let ms = 0;
+    const beat = (p: number, busy: number, paused: string[] = []) => {
+      ms += 60_000;
+      const r = h.sched.onHeartbeat(hb("a", { pressure: P(p), busy, cores: 12, memAvailMb: 100_000, runners: ["command"], turns: started().map(turnKey),
+        units: started().map((t) => unit(t.thread, ms, { paused: paused.includes(t.thread), cpuQuota: applied[t.thread] ?? t.cpuQuota })) }));
+      for (const x of r.quota ?? []) applied[x.thread] = x.cores;   // the agent applies it
+      return r;
+    };
+    const set = (r: ReturnType<typeof beat>) => Object.fromEntries(r.quota!.map((x) => [x.thread, x.cores]));
+    h.advance(61_000);
+    expect(beat(95, 100).pause).toEqual([{ thread: lo, epoch: 1 }]);
+    h.advance(11 * 60_000);
+    expect(set(beat(70, 100, [lo]))).toEqual({ [lo]: 2, [cmd]: 2, [big]: 4, [agent]: 1 });
+    h.advance(60_000);
+    expect(beat(10, 50, [lo]).resume).toEqual([{ thread: lo, epoch: 1 }]);
+    const late = submit(h, { runner: "command" });
+    await h.sched.tick();
+    expect(started().at(-1)).toMatchObject({ thread: late, cpuQuota: 2 });
+    expect(h.db.turn(late, 1)!.cpu_max).toBe(6);
+    h.advance(10 * 60_000);
+    expect(set(beat(10, 50))).toEqual({ [lo]: 6, [cmd]: 6, [big]: 8, [agent]: 2, [late]: 6 });
   });
 
   test("a pause during the hold extends it; the paused turn ending does not end it", async () => {
