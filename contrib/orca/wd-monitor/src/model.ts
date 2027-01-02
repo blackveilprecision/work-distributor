@@ -3,15 +3,17 @@ import type { QueueView, Schedule } from "../../../../src/shared/types.ts";
 
 export interface Options { quietMinutes: number; diskPercent: number }
 export type Tone = "danger" | "warning" | "info";
-/** notify: worth a desktop notification; the others only show in the panel. key: the same problem has the same key at every poll. */
-export interface Alert { key: string; tone: Tone; title: string; body: string; notify: boolean }
+/** notify: worth a desktop notification. inPlace: the panel shows it on its host or thread, so not again above them. key: the same problem has the same key at every poll. */
+export interface Alert { key: string; tone: Tone; title: string; body: string; notify: boolean; inPlace: boolean }
 /** Megabytes; null: not known, which is not 0. charged: what wd keeps for it, used or not. */
 export interface ThreadMemory { used: number | null; charged: number | null; cap: number | null; peak: number | null }
 export interface Running { id: string; name: string; repo: string; runner: string; state: string; memory: ThreadMemory; caller: string; startedAt: number; stepAt: number; step: string; paused: boolean; quiet: boolean }
-export interface Waiting { id: string; name: string; repo: string; runner: string; since: number; followUp: boolean; reasons: string[]; stuck: boolean; text: string }
+export interface Waiting { id: string; name: string; repo: string; runner: string; since: number; followUp: boolean; short: string; reasons: string[]; stuck: boolean; text: string }
 /** Megabytes, all the coordinator's own numbers; null: not known. unused: reserved for running turns and not used yet. left: below 0 when the host is over. */
 export interface HostMemory { total: number; used: number; wdUsed: number | null; charged: number | null; unused: number | null; reserve: number | null; growth: number | null; left: number | null }
+/** note: what the panel says under the name; reason: only in the detail. brief: nothing to show but that it is away. */
 export interface Host {
+  note: string; brief: boolean;
   live: boolean; seenAt: number | null; memory: HostMemory | null; threads: Running[];
   name: string; tone: "ok" | "off" | "warning" | "danger"; state: string; reason: string; running: number; paused: number;
   cores: number; requested: number; diskFreePct: number; diskFreeGb: number | null; diskTone: "ok" | "warning" | "danger"; idle: number; checksFail: string[];
@@ -42,6 +44,15 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const localTimes = (s: string, now: number) => s.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, (t) => clock(Date.parse(t), now));
 /** 0.8 GB, 12 GB; a dash when not known. */
 export const gb = (mb: number | null) => (mb === null ? "–" : `${Math.abs(mb) < 9950 ? +(mb / 1024).toFixed(1) : Math.round(mb / 1024)} GB`);
+/** The line under a memory bar: one "GB" for all of it, nothing for a zero reservation, and unknown said as such. */
+export function memoryLine(m: HostMemory): string[] {
+  const n = (mb: number) => gb(mb).replace(" GB", ""), used = `${n(m.used)} of ${gb(m.total)} used`;
+  if (m.unused === null && m.left === null) return [used, "rest unknown"];
+  return [used, m.unused === null ? "unknown reserved" : m.unused ? `+${n(m.unused)} reserved` : "", m.left === null ? "unknown left" : m.left < 0 ? `${n(-m.left)} over` : `${n(m.left)} left`].filter(Boolean);
+}
+/** 3 / 8.3 GB: what a thread uses and what is reserved for it. */
+export const usedOf = ({ used, charged }: ThreadMemory) =>
+  used === null && charged === null ? "memory unknown" : `${used === null ? "?" : gb(used).replace(" GB", "")} / ${charged === null ? "? GB" : gb(charged)}`;
 const repoName = (r: string) => r.split("/").pop()!;
 
 /** Whether the host is in its daily off-window, or so soon after it that it may still be starting. */
@@ -65,9 +76,28 @@ export function splitReasons(waiting: string, hosts: string[]): { host: string; 
   return out;
 }
 
+// The coordinator's reasons that clear by themselves, in plain words; "on" is followed by the host.
+const PLAIN: [RegExp, string, boolean][] = [
+  [/^frozen$/, "wd is frozen", false], [/^project paused$/, "Project is paused", false], [/^usage-limit hold/, "Waiting for a usage limit to reset", false],
+  [/^memory /, "Waiting for memory", true], [/^(cpu |load |\d+ paused turn)/, "Waiting for CPU", true], [/^full /, "Waiting for a free slot", true],
+  [/^held for /, "Waiting behind another thread", true], [/^waiting for a heartbeat/, "Waiting for a heartbeat", true], [/^doctor not run yet$/, "Waiting for the setup check", true], [/^off /, "Waiting for the off hours to end", true],
+];
+/** One short reason for the whole thread; the reasons of each host are in the detail. */
+export function shortReason(why: { host: string; why: string }[], stuck: boolean): string {
+  if (!why.length) return "Starts next";
+  const one = new Set(why.map((r) => r.why)).size === 1 ? why[0]! : null;
+  if (stuck) return `No host can take it${one ? `: ${one.why}` : ""}`;
+  for (const [re, text, on] of PLAIN) {
+    const hosts = why.filter((r) => re.test(r.why)).map((r) => r.host).filter(Boolean);
+    if (why.some((r) => re.test(r.why))) return !on || !hosts.length ? text : `${text} on ${hosts.length > 2 ? `${hosts.length} hosts` : hosts.join(" or ")}`;
+  }
+  if (!one) return "Waiting for a host to come back";
+  return !one.host ? one.why[0]!.toUpperCase() + one.why.slice(1) : /^(draining|lost|asleep|refused|closed)$/.test(one.why) ? `${one.host} is ${one.why}` : `${one.host}: ${one.why}`;
+}
+
 export function buildView(q: QueueView, o: Options, now: number): View {
   const alerts: Alert[] = [], names = q.hosts.map((h) => h.name), off = new Set(q.hosts.filter((h) => isOff(h.schedule, now)).map((h) => h.name));
-  const alert = (key: string, tone: Tone, title: string, body: string, notify = tone !== "info") => alerts.push({ key, tone, title, body: localTimes(body, now), notify });
+  const alert = (key: string, tone: Tone, title: string, body: string, notify = tone !== "info") => alerts.push({ key, tone, title, body: localTimes(body, now), notify, inPlace: /^(lost|refused|disk|quiet|stuck):/.test(key) });
 
   const threadsOn = (h: QueueView["hosts"][number]) => h.threads.map((t): Running => {
     const stepAt = Math.max(t.startedAt, t.activity?.at ?? 0), name = t.tag ?? t.title ?? t.id, live = h.state === "ok";
@@ -95,24 +125,28 @@ export function buildView(q: QueueView, o: Options, now: number): View {
       : h.state === "lost" ? ["danger", "Lost", reason]
       : h.state === "refused" ? ["danger", "Refused", reason]
       : !live ? ["off", h.state === "asleep" ? "Asleep" : "Closed", reason]
-      : h.draining ? ["warning", "Draining", `Starts nothing new${until(h.drainUntil)}`]
+      : h.draining ? ["warning", `Draining${until(h.drainUntil)}`, "Starts nothing new"]
       : h.reservedFor ? ["warning", "Reserved", `For ${h.reservedFor}${until(h.reservedUntil)}`]
       : h.paused ? ["warning", "Overloaded", `${plural(h.paused, "turn")} paused until the CPU frees up`]
       : off.has(h.name) ? ["off", "Off hours", `Scheduled off ${h.schedule!.off}`]
       : ["ok", "OK", ""];
-    return { name: h.name, live, seenAt: h.lastSeenAt ?? null, memory: memoryOf(h), threads: threadsOn(h), tone, state, reason: why, running: h.threads.length, paused: h.paused, cores: h.cores, requested: h.cpuRequested,
+    const note = state === "Refused" || state === "Reserved" ? why : live && floor ? "Too little disk to start anything new" : "";
+    return { name: h.name, live, note, brief: !live && !h.threads.length && !note, seenAt: h.lastSeenAt ?? null, memory: memoryOf(h), threads: threadsOn(h), tone, state, reason: note === why ? "" : why, running: h.threads.length, paused: h.paused, cores: h.cores, requested: h.cpuRequested,
       diskFreePct: h.diskFreePct, diskFreeGb: h.diskFreeGb, diskTone: floor ? "danger" : low ? "warning" : "ok", idle, checksFail: h.doctorFailed.map(repoName) };
   });
 
+  // What needs attention first, hosts that are away for a known reason last; the order is otherwise wd's.
+  const place = (h: Host) => (h.tone === "danger" ? 0 : h.live ? 1 : 2);
+  hosts.sort((a, b) => place(a) - place(b));
   const running = hosts.reduce((n, h) => n + h.threads.length, 0);
 
   const wait = (e: QueueView["queued"][number] | QueueView["followUps"][number], followUp: boolean): Waiting => {
-    const why = e.waiting ? splitReasons(e.waiting, names) : [], by = new Map<string, string[]>();
+    const why = e.waiting ? splitReasons(followUp ? e.waiting.replace(/^host (?=\S+: )/, "") : e.waiting, names) : [], by = new Map<string, string[]>();
     for (const { host, why: w } of why) by.set(w, [...(by.get(w) ?? []), host].filter(Boolean));
     const stuck = !followUp && why.length > 0 && !why.some((r) => BUSY.test(r.why) || LATER.test(r.why) || off.has(r.host));
     const name = e.tag ?? e.title ?? e.id, reasons = [...by].map(([w, on]) => localTimes(on.length ? `${on.join(", ")}: ${w}` : w, now));
     if (stuck && now - e.since >= STUCK_MS) alert(`stuck:${e.id}`, "warning", `No host can take ${name}`, reasons.join("; "));
-    return { id: e.id, name, repo: repoName(e.repo), runner: e.runner ?? "", since: e.since, followUp, reasons: reasons.length ? reasons : ["Starts on the next tick"], stuck,
+    return { id: e.id, name, repo: repoName(e.repo), runner: e.runner ?? "", since: e.since, followUp, short: localTimes(shortReason(why, stuck), now), reasons, stuck,
       text: "prompt" in e ? e.prompt : e.texts.join("\n\n") };
   };
   const waiting = [...q.queued.map((e) => wait(e, false)), ...q.followUps.map((e) => wait(e, true))];

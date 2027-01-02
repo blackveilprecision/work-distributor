@@ -3,10 +3,11 @@
 An Orca plugin that shows what wd is doing. It only reads: it cannot cancel, release or drain anything.
 
 - **Status bar:** what runs, what is queued and which account is held. It is coloured when something needs you. Click it for the panel.
-- **Panel:** what needs attention, each host with its memory and the threads running on it, waiting work with the reason, accounts, and idle worktrees per host.
-  - A thread shows its state, how long it has run, its latest step, and the memory it uses now, what wd keeps for it in all (used or not) and its cap. Click it for more.
-  - A host's memory bar has four parts: used (by anything), reserved for running threads but not used yet, kept free (wd's floor and the room for a command to grow), and left to place. They are the coordinator's own numbers from `GET /queue`. One it does not send shows as unknown.
-  - A host that does not answer shows the age of its last reading.
+- **Panel:** each host with its memory and the threads running on it, waiting work with the reason, accounts, and idle worktrees per host. Every row opens for more, by click or keyboard. What is normal is left out, and a problem shows once, where it is: a lost host comes first in the list, and only what belongs to no host or thread has a section above it.
+  - A thread shows how long it has run, its project, its latest step, and its memory: used now / reserved for it in all. It shows a state only when it is quiet, paused or out of contact. Its runner, cap, peak and steps are in the detail.
+  - A host's memory bar has four parts: used (by anything), reserved for running threads but not used yet (the `+` under the bar), kept free (wd's floor and the room for a command to grow), and left to place. They are the coordinator's own numbers from `GET /queue`. One it does not send shows as unknown. The breakdown, cores and disk are in the detail; a low disk also shows on the host.
+  - A host that does not answer shows when it was last seen, and is one line when nothing runs there.
+  - Waiting work shows one reason; the reason of each host is in the detail.
 - **Desktop notifications**, once per problem:
   - a host is lost outside its schedule;
   - no Claude account is usable;

@@ -1,4 +1,4 @@
-import { ago, clock, gb, type Host, type Running, type Snapshot, type View, type Waiting } from "../src/model.ts";
+import { ago, clock, gb, memoryLine, usedOf, type Host, type Running, type Snapshot, type View, type Waiting } from "../src/model.ts";
 import type { Step } from "../../../../src/shared/types.ts";
 
 type Child = Node | string | null | false;
@@ -31,76 +31,80 @@ function row(key: string, onOpen: (() => void) | null, ...body: Child[]) {
 }
 
 const facts = (...f: (string | false)[]) => f.filter(Boolean).join(" · ");
+const fact = (label: string, value: string, cls = "") => el("div", "line", el("span", "dim", label), el("span", `right mono ${cls}`, value));
+const known = (mb: number | null) => (mb === null ? "unknown" : gb(mb));
 function threadRow(t: Running) {
-  const s = steps.get(t.id), m = t.memory;
+  const s = steps.get(t.id), m = t.memory, state = t.quiet ? `Quiet ${ago(t.stepAt)}` : t.state === "Running" ? "" : t.state, mem = el("span", "right mono", usedOf(m));
+  mem.title = `Memory: ${known(m.used)} used, ${known(m.charged)} reserved`;
   return el("div", "thread",
     row(t.id, () => void loadSteps(t.id),
-      el("div", "line", el("span", "name cut", t.name), el("span", `right small ${t.quiet || t.paused ? "warning" : "dim"}`, `${t.quiet ? `Quiet ${ago(t.stepAt)}` : t.state} · ${ago(t.startedAt)}`)),
-      el("div", "small dim cut", facts(t.repo, t.runner, t.step || "No step yet")),
-      el("div", "small mem", ...([["used", m.used], ["reserved", m.charged], ["cap", m.cap]] as const).map(([k, v]) => el("span", "", el("span", "mono", v === null ? "unknown" : gb(v)), ` ${k}`)))),
-    open.has(t.id) && el("div", "more small", el("div", "dim wrap", facts(t.id, `from ${t.caller}`, m.peak !== null && `peak ${gb(m.peak)}`)),
+      el("div", "line", el("span", "name cut", t.name), state && el("span", `right small ${t.quiet || t.paused ? "warning" : "dim"}`, state), el("span", "right small dim", ago(t.startedAt))),
+      el("div", "line small dim", el("span", "cut", facts(t.repo, t.step)), mem)),
+    open.has(t.id) && el("div", "more small",
+      fact("Memory cap", known(m.cap)), m.peak !== null && fact("Memory peak", gb(m.peak)),
+      el("div", "dim wrap", facts(t.runner, t.id, `from ${t.caller}`)),
       ...(Array.isArray(s) ? s.map((x) => el("div", "line", el("span", x.text.startsWith("↳") ? "dim wrap" : "wrap", x.text), el("span", "right mono dim", x.at ? ago(x.at) : "")))
         : [el("div", "dim", s ?? "Loading steps…")])));
 }
 function waitingCard(t: Waiting) {
   return el("div", "card",
     row(`w:${t.id}`, null,
-      el("div", "line", el("span", "name cut", t.name), el("span", "right mono dim", `${t.followUp ? "follow-up · " : ""}${ago(t.since)}`)),
-      el("div", "small dim cut", facts(t.repo, t.runner)),
-      t.stuck && el("div", "small warning", "No host can take this now"),
-      ...t.reasons.map((r) => el("div", "small dim wrap", r))),
-    open.has(`w:${t.id}`) && el("div", "more small", el("div", "dim", t.id), el("div", "wrap", t.text)));
+      el("div", "line", el("span", "name cut", t.name), el("span", "right small dim", `${t.followUp ? "follow-up · " : ""}${ago(t.since)}`)),
+      el("div", `small cut ${t.stuck ? "warning" : "dim"}`, t.short)),
+    open.has(`w:${t.id}`) && el("div", "more small", ...t.reasons.map((r) => el("div", "wrap", r)), el("div", "dim wrap", facts(t.repo, t.runner, t.id)), el("div", "wrap", t.text)));
 }
-function memory(h: Host, old: boolean) {
+const PARTS = [["used", "Used"], ["unused", "Reserved"], ["kept", "Kept free"], ["left", "Left"]] as const;
+const kept = (m: NonNullable<Host["memory"]>) => (m.reserve === null || m.growth === null ? null : m.reserve + m.growth);
+function memory(h: Host, old: boolean): Child[] {
   const m = h.memory;
-  if (!m) return el("div", "line small", el("span", "dim", "Memory"), el("span", "right", "unknown"));
-  const kept = m.reserve === null || m.growth === null ? null : m.reserve + m.growth;
-  const parts: [string, string, number | null, string][] = [
-    ["used", "Used", m.used, m.wdUsed === null ? "" : `${gb(m.wdUsed)} by wd's threads`],
-    ["unused", "Reserved, not used", m.unused, m.charged === null ? "" : `${gb(m.charged)} reserved in all`],
-    ["kept", "Kept free", kept, kept === null ? "" : `${gb(m.reserve)} reserve, ${gb(m.growth)} to grow`],
-    ["left", "Left to place", m.left === null ? null : Math.max(0, m.left), m.left !== null && m.left < 0 ? `over by ${gb(-m.left)}` : h.live && h.state !== "Draining" ? "" : "nothing new starts here now"],
-  ];
-  const sum = Math.max(m.total, parts.reduce((n, p) => n + (p[2] ?? 0), 0)), bar = el("div", `membar${old ? " old" : ""}`);
-  for (const [cls, label, mb] of parts) if (mb && cls !== "left") {
+  if (!m) return [el("div", "small dim", "Memory unknown")];
+  const mb = { used: m.used, unused: m.unused, kept: kept(m) }, bar = el("div", `membar${old ? " old" : ""}`);
+  const sum = Math.max(m.total, m.used + (m.unused ?? 0) + (mb.kept ?? 0) + Math.max(0, m.left ?? 0));
+  for (const [cls, label] of PARTS) if (cls !== "left" && mb[cls]) {
     const i = el("i", cls);
-    i.style.width = `${(100 * mb) / sum}%`;
-    i.title = `${label}: ${gb(mb)}`;
+    i.style.width = `${(100 * mb[cls]!) / sum}%`;
+    i.title = `${label}: ${gb(mb[cls])}`;
     bar.append(i);
   }
-  bar.setAttribute("role", "img");
-  bar.setAttribute("aria-label", `Memory, ${gb(m.total)}: ${parts.map(([, label, mb]) => `${label} ${mb === null ? "unknown" : gb(mb)}`).join(", ")}`);
-  return el("div", "memory", el("div", "line small", el("span", "dim", "Memory"), el("span", "right mono", `${gb(m.total)} total`)), bar,
-    el("div", "legend small", ...parts.map(([cls, label, mb, note]) => el("div", "", el("i", `key ${cls}`), el("span", "", label, note && el("span", "dim note", note)), el("span", "right mono", mb === null ? "unknown" : gb(mb))))));
+  bar.setAttribute("aria-hidden", "true");   // the line under it and the detail say the same in words
+  return [bar, el("div", "figures small", ...memoryLine(m).map((t) => el("span", t.endsWith(" over") ? "warning" : t.includes("unknown") ? "dim" : "", t)))];
+}
+function hostDetail(h: Host) {
+  const m = h.memory;
+  return el("div", "more small", h.reason && el("div", "wrap", h.reason),
+    ...(m ? [...(h.brief ? [el("div", "", memoryLine(m).join(" · "))] : []), fact("Used by wd's threads", known(m.wdUsed)), fact("Reserved, used or not", known(m.charged)),
+      fact("Kept free: reserve", known(m.reserve)), fact("Kept free: room to grow", known(m.growth)),
+      fact("Cores requested", `${h.requested} of ${h.cores}`), fact("Disk free", `${h.diskFreeGb === null ? "" : `${Math.round(h.diskFreeGb)} GB · `}${Math.round(h.diskFreePct)}%`, h.diskTone === "ok" ? "" : h.diskTone)]
+      : [el("div", "dim", "No memory, core or disk reading")]),
+    h.idle > 0 && fact("Idle worktrees", String(h.idle)));
 }
 function hostCard(h: Host) {
-  const bar = el("i");
-  bar.style.width = `${Math.min(100, Math.max(0, 100 - h.diskFreePct))}%`;
-  const old = !h.live || (h.seenAt !== null && Date.now() - h.seenAt >= 60_000), known = h.memory !== null;
+  const old = !h.live || (h.seenAt !== null && Date.now() - h.seenAt >= 60_000), key = `h:${h.name}`, problem = h.tone !== "ok";
+  const seen = old && (h.seenAt === null ? "never seen" : `seen ${ago(h.seenAt)} ago`), cores = h.threads.length ? `${h.requested}/${h.cores} cores` : "Idle";
   return el("div", "card",
-    el("div", "line", el("span", "cut", el("span", `dot ${h.tone}`), el("span", "name", h.name)), el("span", `right small ${h.tone}`, h.state)),
-    h.reason && el("div", "small dim wrap", h.reason),
-    old && el("div", "small wrap", h.seenAt === null ? "Never reported" : `Last reading ${ago(h.seenAt)} ago. The numbers below are from then.`),
-    memory(h, old),
-    known && el("div", "line small", el("span", "dim", "Cores requested"), el("span", "right mono", `${h.requested} of ${h.cores}`)),
-    known && el("div", "line small", el("span", "dim", `Disk · ${h.idle} idle worktree${h.idle === 1 ? "" : "s"}`),
-      el("span", `right mono ${h.diskTone === "ok" ? "" : h.diskTone}`, `${h.diskFreeGb === null ? "" : `${Math.round(h.diskFreeGb)} GB · `}${Math.round(h.diskFreePct)}% free`)),
-    known && el("div", `bar ${old ? "off" : h.diskTone}`, bar),
-    h.checksFail.length > 0 && el("div", "small dim wrap", `Setup check fails for ${h.checksFail.join(", ")}`),
-    el("div", "threads", el("h3", "small", h.threads.length ? `${h.threads.length} running thread${h.threads.length === 1 ? "" : "s"}${h.paused ? `, ${h.paused} paused` : ""}` : "No threads running"), ...h.threads.map(threadRow)));
+    row(key, null,
+      el("div", "line", el("span", "cut", el("span", `dot ${h.tone}`), el("span", "name", h.name)), el("span", "right small", problem && el("span", h.tone, h.state), el("span", "dim", `${problem && seen ? " · " : ""}${seen || (problem ? "" : cores)}`))),
+      h.note && el("div", "small wrap", h.note),
+      ...(h.brief ? [] : memory(h, old)),
+      h.live && h.diskTone !== "ok" && el("div", `small ${h.diskTone}`, `Disk ${Math.round(h.diskFreePct)}% free`),
+      h.live && h.checksFail.length > 0 && el("div", "small warning wrap", `Setup check fails for ${h.checksFail.join(", ")}`)),
+    open.has(key) && hostDetail(h),
+    h.threads.length > 0 && el("div", "threads", ...h.threads.map(threadRow)));
 }
 
 function body(v: View): Child[] {
+  const alerts = v.alerts.filter((a) => !a.inPlace), well = v.accounts.filter((a) => !a.heldUntil && a.ok.length && !a.problems.length);
+  const legend = el("div", "legend small dim", ...PARTS.map(([cls, label]) => el("span", "", el("i", `key ${cls}`), label)), el("span", "", "Threads: used / reserved"));
   return [
-    v.alerts.length > 0 && section("Needs attention", null, ...v.alerts.map((a) => el("div", `card alert ${a.tone}`, el("p", "name", a.title), el("p", "small dim wrap", a.body)))),
-    section("Hosts", null, ...v.hosts.map(hostCard)),
-    section("Waiting", v.waiting.length + v.moreWaiting, ...(v.waiting.length ? v.waiting.map(waitingCard) : [el("p", "small dim", "Nothing is waiting.")]),
-      v.moreWaiting > 0 && el("p", "small dim", `and ${v.moreWaiting} more in wd queue`)),
-    v.accounts.length > 0 && section("Accounts", null, el("div", "card stack", ...v.accounts.map((a) => el("div", "",
+    alerts.length > 0 && section("Needs attention", null, ...alerts.map((a) => el("div", `card alert ${a.tone}`, el("p", "name", a.title), el("p", "small dim wrap", a.body)))),
+    section("Hosts", null, legend, ...v.hosts.map(hostCard)),
+    v.waiting.length > 0 && section("Waiting", v.waiting.length + v.moreWaiting, ...v.waiting.map(waitingCard), v.moreWaiting > 0 && el("p", "small dim", `and ${v.moreWaiting} more in wd queue`)),
+    v.accounts.length > 0 && section("Accounts", null, el("div", "card stack", ...v.accounts.filter((a) => !well.includes(a)).map((a) => el("div", "",
       el("div", "line", el("span", "cut", a.name), a.heldUntil ? el("span", "right small warning", `held until ${clock(a.heldUntil)}`)
         : a.ok.length ? el("span", "right small ok", "OK") : el("span", "right small danger", "not usable")),
-      a.problems.length > 0 && el("div", "small dim wrap", a.problems.join(", ")))))),
-    v.idleTotal > 0 && el("section", "", el("div", "card", row("idle", null, el("div", "line", el("span", "name", "Idle worktrees"), el("span", "right mono dim", String(v.idleTotal)))),
+      a.problems.length > 0 && el("div", "small dim wrap", a.problems.join(", ")))),
+      well.length > 0 && el("div", "line", el("span", "wrap", well.map((a) => a.name).join(", ")), el("span", "right small ok", "OK")))),
+    v.idleTotal > 0 && el("section", "", el("div", "card", row("idle", null, el("div", "line", el("span", "name", "Idle worktrees"), el("span", "right small dim", String(v.idleTotal)))),
       open.has("idle") && el("div", "more small", ...v.idle.map((i) => el("div", "line", el("span", "", i.host), el("span", "right mono dim", `${i.count} · oldest ${ago(i.oldest)}`)))))),
   ];
 }
