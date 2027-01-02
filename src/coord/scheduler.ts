@@ -106,14 +106,14 @@ type Hold = Anchor & { spare: number; growth: number; slots: number; cores: numb
 // growth: the most one running command may still grow past what it is charged (its cap less its charge), kept free once per host.
 type Slot = { row: HostRow; hb: Heartbeat; max: number | null; drain: boolean; older: string | null; reserve: string | null; off: string | null; sched: Schedule | null; run: number; last: number;
   doctors: Map<string, { ok: number; output: string }>; reserved: number; growth: number; currentMb: number; releases: Map<string, { mb: number; growth: number; cpu: number; thread: string; started: number }>; cpu: number; paused: number };
+// A thread's place in the plan: the host it starts on next tick (null: none), each host's reason when not, the host it holds.
+type Placed = { t: ThreadRow; est: Est; host: Slot | null; why: Record<string, string>; holds: string | null; expectedStartAt?: number };
+const whyText = (why: Record<string, string>) => Object.entries(why).map(([n, w]) => `${n}: ${w}`).join("; ") || "no host has reported";
 // The room a host keeps for running commands to grow, whether growth is one amount or a list of them.
 const growthOf = (s: Slot) => [s.growth].flat().reduce((n, mb) => n + mb, 0);
 // What a host has left for new work.
 const placeable = (s: Slot, memReserveMb: number) => s.hb.probe.memAvailMb - s.reserved - growthOf(s) - memReserveMb;
 const titleOf = (t: ThreadRow) => (t.tag ? undefined : t.prompt?.trim().split("\n")[0]!.slice(0, 80) || undefined);
-// A thread's place in the plan: the host it starts on next tick (null: none), each host's reason when not, the host it holds.
-type Placed = { t: ThreadRow; est: Est; host: Slot | null; why: Record<string, string>; holds: string | null; expectedStartAt?: number };
-const whyText = (why: Record<string, string>) => Object.entries(why).map(([n, w]) => `${n}: ${w}`).join("; ") || "no host has reported";
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
 // PUT /hosts/:name/schedule's body as stored; tz defaults to the coordinator's zone.
