@@ -867,8 +867,10 @@ export class Scheduler {
     if (want === "command" && b.runtime && t.turns === b.turn && u.host === b.host) this.confirm(u, b.runtime);
     // Wall time: claude's duration_ms leaves out time spent in tools.
     const cost = total - t.cost, secs = (now - u.started) / 1000;
+    // An agent that restarted during the turn measured only from then on; the heartbeats before it reported the rest.
+    const peak = Math.max(b.memPeakMb, u.mem_peak);
     this.db.run("UPDATE turns SET ended=?, kind=?, cost=?, mem_peak=?, result=?, exit_code=?, is_error=?, error=?, head=?, pushed=?, push_error=?, runner=? WHERE thread=? AND n=?",
-      now, b.kind, cost, b.kind === "oom" ? Math.max(b.memPeakMb, u.mem_max) : b.memPeakMb, r?.text ?? null,
+      now, b.kind, cost, b.kind === "oom" ? Math.max(peak, u.mem_max) : peak, r?.text ?? null,
       b.exitCode, r ? +r.isError : null, b.kind === "exited" && r && !r.isError ? null : (want === "command" && b.kind === "exited" ? `exit ${b.exitCode}` : want === "codex" && r?.text ? r.text.slice(0, 1000) : b.stderrTail.slice(-1000) || (r && want !== "command" ? `${want} reported is_error` : null)), b.head, +b.pushed, b.pushError, b.runner ?? null, b.thread, b.turn);
     this.db.setThread(b.thread, { head: b.head ?? t.head, cost: total, last_message: r?.text ? r.text.slice(0, MESSAGE_MAX) : t.last_message });
     const o: Partial<Report> = { message: r?.text ?? null, pushed: b.pushed, head: b.head ?? t.head, turnCostUsd: cost, turnSeconds: secs, load: loadOf(u), ...pausesOf(this.db, u.thread, u.n) };

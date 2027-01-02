@@ -172,7 +172,7 @@ async function beat(ctx: Ctx) {
       if (!installed || !safe()) return;
       console.error(`wd agent: updated ${VERSION} -> ${v}; exiting for the service manager to restart it`);
       process.exit(0);
-    }, (e) => console.error(`wd agent: update to ${v} failed (retrying in about a minute):`, (e as Error).message)).finally(() => { updating = null; });
+    }, (e) => console.error(`wd agent: update to ${v} failed (retrying in 1 to 10 minutes):`, (e as Error).message)).finally(() => { updating = null; });
   }
 }
 let updating: Promise<void> | null = null, trim: Promise<unknown> | null = null;

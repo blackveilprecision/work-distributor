@@ -270,7 +270,7 @@ describe.skipIf(process.platform !== "linux")("out of memory in a unit", () => {
     const a = await agent(), t = a.turn({ memoryMaxMb: 400, ...o });
     await a.call("/start", t);
     const end = await until(() => a.coord.ends(t.thread)[0], 40_000, "turn end");
-    return { end, lines: a.coord.lines.get(`${t.thread}-${t.epoch}-${t.turn}`) ?? [] };
+    return { t, end, lines: a.coord.lines.get(`${t.thread}-${t.epoch}-${t.turn}`) ?? [] };
   };
   test("a session outlives the command killed for memory, and its turn ends as usual", async () => {
     const { end, lines } = await run({ prompt: `RUN:${HOG}` });
@@ -282,5 +282,13 @@ describe.skipIf(process.platform !== "linux")("out of memory in a unit", () => {
   });
   test("a command's turn still ends as oom", async () => {
     expect((await run({ runner: "command", prompt: HOG, noPush: true })).end.kind).toBe("oom");
+  });
+  test("an agent that stops after the unit is let go, before the turn's end is written, still reports oom", async () => {
+    const { t } = await run({ runner: "command", prompt: HOG, noPush: true });
+    const dir = h!.turnDir(t);
+    await until(() => existsSync(join(dir, "ended")));
+    for (const f of ["turnend.json", "ended"]) rmSync(join(dir, f));   // as that agent would have left it
+    await h!.restartAgent();
+    expect((await until(() => h!.coord.ends(t.thread)[1], 20_000, "second turn end")).kind).toBe("oom");
   });
 });

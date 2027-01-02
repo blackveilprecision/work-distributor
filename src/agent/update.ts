@@ -5,17 +5,17 @@ import { chmodSync, copyFileSync, linkSync, renameSync, rmSync, writeFileSync } 
 import { basename } from "node:path";
 import { releaseUrl, VERSION } from "../shared/version";
 
-const RETRY_MS = 60 * 1000;
-const tried = new Map<string, number>();
+// A release is about 95 MB, so each failure in a row doubles the wait, from 1 minute up to 10, counted from the failure.
+const failed = new Map<string, { times: number; at: number }>();
+const waitMs = (times: number) => Math.min(2 ** (times - 1), 10) * 60_000;
 
 // Only a compiled wd replaces itself; an agent run from source has bun as its executable.
 export const compiled = (exe = process.execPath) => !/^bun(\.exe)?$/.test(basename(exe));
 
 export function wantUpdate(target: string | undefined, now = Date.now(), exe = process.execPath): target is string {
   if (!target || !compiled(exe) || target === VERSION) return false;
-  if (now - (tried.get(target) ?? -Infinity) < RETRY_MS) return false;
-  tried.set(target, now);
-  return true;
+  const f = failed.get(target);
+  return !f || now - f.at >= waitMs(f.times);
 }
 
 const versionOf = (bin: string) => { try { return Bun.spawnSync([bin, "--version"], { stdout: "pipe", stderr: "pipe" }).stdout.toString().trim(); } catch { return null; } };
@@ -29,7 +29,7 @@ export async function replaceBinary(target: string, exe: string, os: string = pr
   try {
     if (versionOf(prev) === target) copyFileSync(prev, tmp);
     else {
-      // About 95 MB, possibly onto a busy host: a generous limit.
+      // Possibly onto a busy host: a generous limit.
       const res = await fetch(releaseUrl(target, os, arch, base), { signal: AbortSignal.timeout(600_000) });
       if (!res.ok) throw new Error(`download ${res.status}`);
       writeFileSync(tmp, new Uint8Array(await res.arrayBuffer()));
@@ -38,11 +38,14 @@ export async function replaceBinary(target: string, exe: string, os: string = pr
     const got = versionOf(tmp);
     if (got !== target) throw new Error(`downloaded binary reports ${JSON.stringify(got)}, not ${target}`);
     // A watchdog turn may have started during the download. Even a later manual restart must keep its agent.
-    if (!safe()) { tried.delete(target); return false; }
+    if (!safe()) { failed.delete(target); return false; }
     rmSync(prev, { force: true });
     linkSync(exe, prev);
     renameSync(tmp, exe);
     return true;
+  } catch (e) {
+    failed.set(target, { times: (failed.get(target)?.times ?? 0) + 1, at: Date.now() });
+    throw e;
   } finally {
     rmSync(tmp, { force: true });
   }

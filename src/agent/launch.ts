@@ -516,11 +516,18 @@ export function classify(u: { load: string; active: string; result: string } | n
   return { kind: "exited", exitCode: exit };
 }
 export async function endOf(meta: TurnMeta): Promise<{ kind: TurnEnd["kind"]; exitCode: number | null }> {
+  const saved = join(meta.dir, "end.json");
+  if (existsSync(saved)) return JSON.parse(readFileSync(saved, "utf8"));
   const e = read(join(meta.dir, "exit")), u = meta.mode === "systemd" ? await again(() => showUnit(meta.unit!)) : null;
   const end = classify(u, e === null ? null : Number(e), read(join(meta.dir, "reason")), meta.mode, existsSync(join(meta.dir, "oom")));
   if ((end.kind === "lost" || end.kind === "timeout") && !existsSync(join(meta.dir, "lock"))) end.kind = "launch-failed";   // run.sh never began: there is no session to resume
-  // A failed transient unit stays loaded until reset; now that its Result is read, let it go.
-  if (u) await run(["systemctl", "--user", "reset-failed", meta.unit!], { timeout: 20_000 });
+  // A failed transient unit stays loaded until reset. Its Result may be the only record of a memory kill or a timeout, and
+  // the agent can stop before the turn's end is written, so the end is saved before the unit is let go.
+  if (u) {
+    writeFileSync(saved + ".tmp", JSON.stringify(end));
+    renameSync(saved + ".tmp", saved);
+    await run(["systemctl", "--user", "reset-failed", meta.unit!], { timeout: 20_000 });
+  }
   return end;
 }
 // Without a pid the agent died right after it started the turn (macOS); run.sh wrote its own.

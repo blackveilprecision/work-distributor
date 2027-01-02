@@ -111,6 +111,14 @@ test("a command's memory is what was asked and counts in no agent's estimate", a
   expect(h.sched.estimate(thread(command({ memory: "512M" }))).mb).toBe(512);
 });
 
+test("a turn's recorded peak keeps what was reported before an agent restart", async () => {
+  const c = command();
+  await ready(h, ["a"], NEW);
+  h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: c, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 7000 }] }));
+  end(c, { memPeakMb: 200 });
+  expect(h.db.turn(c, 1)!.mem_peak).toBe(7000);
+});
+
 test("a command ends by its exit code, which the record and the report carry", async () => {
   const ok = command({ memory: "1G" }), bad = command({ memory: "1G" });
   await ready(h, ["a"], NEW);
