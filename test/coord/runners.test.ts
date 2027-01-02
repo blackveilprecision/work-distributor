@@ -490,10 +490,14 @@ test("a command killed for memory does not start from the repo's runs, nor does 
   expect(startOf()).toMatchObject({mb:8192,memorySource:"cold+oom"});
   h.advance(7*3600_000);
   expect(startOf().mb).toBe(8192);   // killed below the cold minimum: still counts
+  // Killed under a profile, then submitted without it, with enough small runs since to push the kill out of the repo's last 20.
+  sample(5000,"auto:build","oom","make other");
+  peaksOf(...Array(20).fill(1000));
+  expect(startOf({prompt:"make other"})).toMatchObject({mb:8192,memorySource:"cold"});
   const burst = command({memory:"auto",prompt:"make burst",memoryBurst:"1G"});
   expect(thread(burst).mem_mb).toBe(8192);
   expect(h.sched.estimate(thread(burst)).mb).toBe(8192);
-  expect(startOf({prompt:"make burst"}).mb).toBe(7500);   // the killed run's 5000 MB is among the repo's peaks
+  expect(startOf({prompt:"make burst"}).mb).toBe(4096);
 });
 
 test("a command started from the repo's runs keeps the 8192 MB cap, and is charged all of it once it outgrows its charge", async () => {
@@ -511,7 +515,7 @@ test("a host that cannot give a cold command its 8192 MB cap takes none, and is 
   const id = command({memory:"auto",prompt:"make new"});
   await ready(h, ["a"], {...NEW,memAvailMb:8192 + 2048 - 1});
   const q = h.sched.queue([]).queued[0]!;
-  expect(q.waiting).toBe("a: memory 10239 MB free without wd's jobs, needs 8192+2048");
+  expect(q.waiting).toBe("a: memory 10239 MB free, needs 4096+2048+4096 as room to grow");
   expect(q.holds ?? null).toBeNull();
   h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb:8192 + 2048}));
   await agrees(h);
@@ -1060,6 +1064,17 @@ test("priority follow-up precedes an older ordinary job", async () => {
   await agrees(h);
   expect(thread(session).state).toBe("running");
   expect(thread(big).state).toBe("queued");
+});
+
+test("a command started from the repo's runs is expected when its whole cap fits, not its lower charge", async () => {
+  for (const [prompt,minutes] of [["one",10],["two",60]] as const)
+    for (let i=0;i<5;i++) h.db.run("UPDATE turns SET started=ended-? WHERE thread=?",minutes*MIN,sample(3000,"5G","exited",prompt));
+  const both = [command({memory:"5G",prompt:"one"}), command({memory:"5G",prompt:"two"})];
+  await ready(h,["a"],{...NEW,memAvailMb:14000});
+  h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb:3760,units:both.map(thread => ({thread,epoch:1,turn:1,running:true,cpuMs:1,memMb:5120,memPeakMb:5120}))}));
+  command({memory:"auto",prompt:"make new"});
+  await agrees(h);
+  expect(h.sched.queue([]).queued[0]).toMatchObject({estimateMb:4500,holds:"a",expectedStartAt:h.clock.t+60*MIN});   // 8880 MB after the first is too little
 });
 
 test("start prediction needs both blockers and updates when one finishes", async () => {

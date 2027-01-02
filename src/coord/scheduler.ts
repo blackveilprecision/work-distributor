@@ -1038,7 +1038,9 @@ export class Scheduler {
     if (command && size !== "heavy" && !burst && !rows.length) {
       const all = recent("", []), samples = all.filter((r) => r.kind !== "oom").length;
       const mb = Math.min(cold, Math.max(REPO_START.minMb, Math.ceil(REPO_START.times * p90(all.map((r) => r.mem_peak)))));
-      if (samples >= HEAVY_SEEN) return { memorySource: "repo", memorySamples: samples, mb, minMb: mb, leastCapMb: cold };
+      // The same command killed under another profile is not in rows, but disproves a low start all the same.
+      const killed = () => recent("AND u.kind='oom' AND x.mem_key=?", [key]).length > 0;
+      if (samples >= HEAVY_SEEN && !killed()) return { memorySource: "repo", memorySamples: samples, mb, minMb: mb, leastCapMb: cold };
     }
     const peaks = rows.filter(r => r.kind !== "oom").map(r => r.mem_peak);
     // A small failed cap disproves sparse history. Keep that evidence across idle periods.
@@ -1299,8 +1301,6 @@ export class Scheduler {
     // Memory is checked first, but a host short of CPU too says both: else the thread seems to wait for memory alone.
     const cpuShort = back ? null : this.cpuShort(est, s), andCpu = cpuShort ? `, and ${cpuShort}` : "";
     if (freeMb < f.memReserveMb) return `memory ${room} MB free, needs ${mb}+${f.memReserveMb}${andCpu}`;
-    // A start has room for its whole cap by the growth check below; this keeps a hold off a host that could never give it.
-    if ((est.leastCapMb ?? 0) > ceiling) return `memory ${idleMb} MB free without wd's jobs, needs ${est.leastCapMb}+${f.memReserveMb}${andCpu}`;
     // An automatic command keeps a cold build's cap (or what the idle host has) even when its history is small: the same
     // recipe peaks at 1.5 GB with its compiles cached and at 8 GB without. Room for one such growth stays free per host,
     // and for what one more job released (growthRoom), this start's own growth included, so on an idle host it only needs its
@@ -1335,6 +1335,8 @@ export class Scheduler {
   // Only the original blockers can give room back. Crediting later borrowers
   // on every heartbeat would let each new arrival spend the same spare twice.
   private holdFor(t: ThreadRow, est: Est, slots: Slot[], prior?: Anchor): Hold | null {
+    // fit() leaves the room to grow out of a hold, so a job that must get its whole cap is held for, and expected, as if charged it.
+    if (est.leastCapMb) est = { ...est, mb: est.leastCapMb, minMb: est.leastCapMb };
     let best: Hold | null = null;
     for (const s of slots) {
       const saved = prior?.host === s.row.name ? prior : undefined;
