@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountNames, cgroupMemMb, classify, claudeArgs, closeInput, userLine, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, stopTurn, surelyEnded, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, envScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, quotaArgs, quotaCores, weightArgs } from "../../src/agent/launch";
+import { accountNames, cgroupMemMb, classify, claudeArgs, closeInput, endOf, userLine, HEADLESS_NOTE, cpuCounter, cpuMsOf, status, stopTurn, surelyEnded, sweep, type TurnMeta, parsePs, piArgs, quote, runScript, envScript, sessionEnv, systemdRunArgs, treeOf, turnEnv, outside, quotaArgs, quotaCores, weightArgs } from "../../src/agent/launch";
 import { readLines } from "../../src/agent/tail";
 import { until } from "./harness";
 import { authArgs } from "../../src/agent/workspace";
@@ -444,4 +444,15 @@ test("a unit's memory leaves out its file cache, and an ended unit's cgroup read
   writeFileSync(join(root, "u/memory.stat"), `anon ${300 * 1048576}\nfile ${5600 * 1048576}\nactive_file ${2000 * 1048576}\ninactive_file ${3200 * 1048576}\n`);
   expect(cgroupMemMb("/u", root)).toBe(800);
   expect(cgroupMemMb("/gone", root)).toBe(0);
+});
+
+test("a saved end that cannot be read counts as absent, so the turn is classified again", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wd-end-")), meta = { dir, mode: "pgroup" } as TurnMeta;
+  writeFileSync(join(dir, "lock"), ""); writeFileSync(join(dir, "exit"), "3\n");
+  for (const cut of ["", '{"kind":"oo']) {
+    writeFileSync(join(dir, "end.json"), cut);
+    expect(await endOf(meta)).toEqual({ kind: "exited", exitCode: 3 });
+  }
+  writeFileSync(join(dir, "end.json"), '{"kind":"oom","exitCode":null}');
+  expect(await endOf(meta)).toEqual({ kind: "oom", exitCode: null });
 });

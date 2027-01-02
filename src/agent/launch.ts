@@ -515,18 +515,25 @@ export function classify(u: { load: string; active: string; result: string } | n
   if (exit === null) return { kind: "lost", exitCode: null };
   return { kind: "exited", exitCode: exit };
 }
-export async function endOf(meta: TurnMeta): Promise<{ kind: TurnEnd["kind"]; exitCode: number | null }> {
-  const saved = join(meta.dir, "end.json");
-  if (existsSync(saved)) return JSON.parse(readFileSync(saved, "utf8"));
+type End = { kind: TurnEnd["kind"]; exitCode: number | null };
+export async function endOf(meta: TurnMeta): Promise<End> {
+  const file = join(meta.dir, "end.json");
+  let saved: End | null = null;
+  try { saved = JSON.parse(readFileSync(file, "utf8")); } catch {}   // absent, or cut off by a power loss: classified again
+  const reset = () => run(["systemctl", "--user", "reset-failed", meta.unit!], { timeout: 20_000 });
+  if (saved) {
+    if (meta.mode === "systemd") await reset();   // the agent that saved it may have stopped before its own
+    return saved;
+  }
   const e = read(join(meta.dir, "exit")), u = meta.mode === "systemd" ? await again(() => showUnit(meta.unit!)) : null;
   const end = classify(u, e === null ? null : Number(e), read(join(meta.dir, "reason")), meta.mode, existsSync(join(meta.dir, "oom")));
   if ((end.kind === "lost" || end.kind === "timeout") && !existsSync(join(meta.dir, "lock"))) end.kind = "launch-failed";   // run.sh never began: there is no session to resume
   // A failed transient unit stays loaded until reset. Its Result may be the only record of a memory kill or a timeout, and
   // the agent can stop before the turn's end is written, so the end is saved before the unit is let go.
   if (u) {
-    writeFileSync(saved + ".tmp", JSON.stringify(end));
-    renameSync(saved + ".tmp", saved);
-    await run(["systemctl", "--user", "reset-failed", meta.unit!], { timeout: 20_000 });
+    writeFileSync(file + ".tmp", JSON.stringify(end));
+    renameSync(file + ".tmp", file);
+    await reset();
   }
   return end;
 }
