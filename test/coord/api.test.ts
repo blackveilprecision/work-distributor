@@ -218,7 +218,7 @@ describe("hosts and repos registered at runtime", () => {
     const id = (await call("POST", "/threads", { caller: "c", repo: "new/repo", prompt: "p" })).body.id;
     expect((await call("GET", `/threads/${id}`)).body.ref).toBe("dev");
     await h.sched.tick(); await h.sched.idle();
-    expect(h.agent.doctored.map((d) => d.b.repoId)).toContain("new/repo");
+    expect(h.agent.doctored.find((d) => d.b.repoId === "new/repo")!.b.defaultRef).toBe("dev");
     expect((await call("GET", `/threads/${id}`)).body.state).toBe("queued");   // host a has no "gpu" label
     // coord.json wins
     const clash = await call("PUT", "/repos/o%2Fapp", { url: "git@evil:o/app.git" });
