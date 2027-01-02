@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -261,4 +261,34 @@ test.skipIf(process.platform !== "linux")("an unacknowledged extension never mov
   await until(() => existsSync(join(dir, "extend")), 2500);
   const end = await until(() => a.coord.ends(t.thread)[0], 6000);
   expect(end).toMatchObject({ kind: "timeout", runtime: { maxSec: 3 } });
+});
+
+// Real units and a real kernel kill. Swap is off for the unit, or its pages would go there first; tail holds a line that never ends.
+const HOG = 'echo 0 > "/sys/fs/cgroup$(sed s/^0::// /proc/self/cgroup)/memory.swap.max"; head -c 4G /dev/zero | tail -n 1 > /dev/null';
+describe.skipIf(process.platform !== "linux")("out of memory in a unit", () => {
+  const run = async (o: Parameters<Awaited<ReturnType<typeof agent>>["turn"]>[0]) => {
+    const a = await agent(), t = a.turn({ memoryMaxMb: 400, ...o });
+    await a.call("/start", t);
+    const end = await until(() => a.coord.ends(t.thread)[0], 40_000, "turn end");
+    return { t, end, lines: a.coord.lines.get(`${t.thread}-${t.epoch}-${t.turn}`) ?? [] };
+  };
+  test("a session outlives the command killed for memory, and its turn ends as usual", async () => {
+    const { end, lines } = await run({ prompt: `RUN:${HOG}` });
+    expect(lines.join("\n")).toContain("command exited 137");
+    expect(end).toMatchObject({ kind: "exited", exitCode: 0, result: { isError: false, text: "fake done (turn 1)" } });
+  });
+  test("a session that is itself killed ends as oom", async () => {
+    expect((await run({ prompt: "HOG" })).end).toMatchObject({ kind: "oom", exitCode: 137, result: null });
+  });
+  test("a command's turn still ends as oom", async () => {
+    expect((await run({ runner: "command", prompt: HOG, noPush: true })).end.kind).toBe("oom");
+  });
+  test("an agent that stops after the unit is let go, before the turn's end is written, still reports oom", async () => {
+    const { t } = await run({ runner: "command", prompt: HOG, noPush: true });
+    const dir = h!.turnDir(t);
+    await until(() => existsSync(join(dir, "ended")));
+    for (const f of ["turnend.json", "ended"]) rmSync(join(dir, f));   // as that agent would have left it
+    await h!.restartAgent();
+    expect((await until(() => h!.coord.ends(t.thread)[1], 20_000, "second turn end")).kind).toBe("oom");
+  });
 });

@@ -10,7 +10,7 @@ import { checkVerdict } from "../shared/verdict";
 import { steps } from "./steps";
 import { parseResult, USAGE_LIMIT } from "../shared/result";
 import { category, SAMPLE_MS } from "./usage";
-import { newer, VERSION } from "../shared/version";
+import { knowsWatchdog, newer, VERSION } from "../shared/version";
 
 export class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 
@@ -616,8 +616,7 @@ export class Scheduler {
     const frozen = !!this.freeze(), trim = p.diskTotalBytes && !(frozen && newer("0.4.82", hb.agentVersion ?? "0"));
     const to = this.db.meta(`update:${hb.host}`);
     if (to && to === hb.agentVersion) this.db.run("DELETE FROM meta WHERE k=?", `update:${hb.host}`);
-    // An older agent would enforce the original wall-clock limit on recovery.
-    const defer = to && (hb.units.some(u => u.running && u.extendable) ||
+    const defer = to && !knowsWatchdog(to) && (hb.units.some(u => u.running && u.extendable) ||
       this.db.get("SELECT 1 FROM turns WHERE host=? AND ended IS NULL AND command_start IS NOT NULL LIMIT 1", hb.host));
     return { stop, ...(extend.length ? { extend } : {}), ...(to && to !== hb.agentVersion && !defer ? { update: to, version: to } : {}), ...(trim ? { diskFloorBytes: diskFloor(p, this.cfg.floors) } : {}), ...(frozen ? { frozen } : {}),
       ...(state === "ok" ? this.pace(hb.host, p, hb.units) : {}) };
@@ -868,8 +867,10 @@ export class Scheduler {
     if (want === "command" && b.runtime && t.turns === b.turn && u.host === b.host) this.confirm(u, b.runtime);
     // Wall time: claude's duration_ms leaves out time spent in tools.
     const cost = total - t.cost, secs = (now - u.started) / 1000;
+    // An agent that restarted during the turn measured only from then on; the heartbeats before it reported the rest.
+    const peak = Math.max(b.memPeakMb, u.mem_peak);
     this.db.run("UPDATE turns SET ended=?, kind=?, cost=?, mem_peak=?, result=?, exit_code=?, is_error=?, error=?, head=?, pushed=?, push_error=?, runner=? WHERE thread=? AND n=?",
-      now, b.kind, cost, b.kind === "oom" ? Math.max(b.memPeakMb, u.mem_max) : b.memPeakMb, r?.text ?? null,
+      now, b.kind, cost, b.kind === "oom" ? Math.max(peak, u.mem_max) : peak, r?.text ?? null,
       b.exitCode, r ? +r.isError : null, b.kind === "exited" && r && !r.isError ? null : (want === "command" && b.kind === "exited" ? `exit ${b.exitCode}` : want === "codex" && r?.text ? r.text.slice(0, 1000) : b.stderrTail.slice(-1000) || (r && want !== "command" ? `${want} reported is_error` : null)), b.head, +b.pushed, b.pushError, b.runner ?? null, b.thread, b.turn);
     this.db.setThread(b.thread, { head: b.head ?? t.head, cost: total, last_message: r?.text ? r.text.slice(0, MESSAGE_MAX) : t.last_message });
     const o: Partial<Report> = { message: r?.text ?? null, pushed: b.pushed, head: b.head ?? t.head, turnCostUsd: cost, turnSeconds: secs, load: loadOf(u), ...pausesOf(this.db, u.thread, u.n) };

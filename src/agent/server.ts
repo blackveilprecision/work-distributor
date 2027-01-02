@@ -10,7 +10,7 @@ import { type Active, type Ctx, deliverTurnEnd, type Preparing, stopStale, tailT
 import { ensureMirror, git, prepareWorktree, releaseWorktree, wtPath } from "./workspace";
 
 import { replaceBinary, wantUpdate } from "./update";
-import { VERSION } from "../shared/version";
+import { knowsWatchdog, VERSION } from "../shared/version";
 
 function track(ctx: Ctx, meta: ReturnType<typeof readMeta>, launched = false): Active {
   const a: Active = { meta, launched, cpuMs: 0, memMb: 0, memPeakMb: 0, running: true, stale: false, done: Promise.resolve() };
@@ -165,14 +165,14 @@ async function beat(ctx: Ctx) {
   set(reply?.quota, (a, st) => quotaArgs(a.meta.unit!, st.cores));
   if (reply?.diskFloorBytes && !trim) trim = trimCaches(ctx, reply.diskFloorBytes, !!reply.frozen).catch((e) => console.error("wd agent: cache trim:", e)).finally(() => { trim = null; });
   // In the background: heartbeats go on while the binary downloads, or a slow download gets the host marked lost.
-  const safe = () => !ctx.closed && !ctx.preparing.size && ![...ctx.active.values()].some(a => a.meta.watchdog);
+  const safe = () => !ctx.closed && !ctx.preparing.size && (knowsWatchdog(reply?.update ?? "") || ![...ctx.active.values()].some(a => a.meta.watchdog));
   if (!updating && safe() && wantUpdate(reply?.update)) {
     const v = reply!.update!;
     updating = replaceBinary(v, process.execPath, process.platform, process.arch, undefined, safe).then((installed) => {
       if (!installed || !safe()) return;
       console.error(`wd agent: updated ${VERSION} -> ${v}; exiting for the service manager to restart it`);
       process.exit(0);
-    }, (e) => console.error(`wd agent: update to ${v} failed (retrying in 10 minutes):`, (e as Error).message)).finally(() => { updating = null; });
+    }, (e) => console.error(`wd agent: update to ${v} failed (retrying in 1 to 10 minutes):`, (e as Error).message)).finally(() => { updating = null; });
   }
 }
 let updating: Promise<void> | null = null, trim: Promise<unknown> | null = null;

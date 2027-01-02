@@ -10,6 +10,8 @@
 //   DEAF        results carry no user_message_uuids, as an older CLI's do
 //   BASHHANG    a foreground Bash call without a timeout that never returns: tool_progress heartbeats only, and a message
 //               written meanwhile is queued (command_lifecycle), never read, as real claude does while a command runs
+//   RUN:<cmd>   run the rest of the prompt with bash, as a Bash call, and say its exit code
+//   HOG         use up the memory of its own cgroup (Linux, no swap) until the kernel kills this process
 // Cost is cumulative per session across --resume, like the real total_cost_usd. A file named .fake-claude-nologin in
 // $HOME makes every call answer "Not logged in".
 // With --input-format stream-json, as measured on claude 2.1.337: messages are stdin lines; one written during a turn is
@@ -135,6 +137,12 @@ if (kw("BASHHANG")) {
 if (kw("BIGLINE")) say("x".repeat(10 * 1024 * 1024));
 const tick = kw("TICK");
 if (tick) for (let i = 0; i < Number(tick[1]); i++) { say(`tick ${i}`); await Bun.sleep(100); }
+const cmd = /RUN:([^]*)/.exec(prompt);
+if (cmd) say(`command exited ${await Bun.spawn(["bash", "-c", cmd[1]], { detached: true, stdio: ["ignore", "ignore", "ignore"] }).exited}`);
+if (kw("HOG")) {
+  writeFileSync(`/sys/fs/cgroup${readFileSync("/proc/self/cgroup", "utf8").trim().replace("0::", "")}/memory.swap.max`, "0");
+  for (const held: Buffer[] = []; held.length < 256; await Bun.sleep(1)) held.push(Buffer.alloc(16 * 1024 * 1024, 1));
+}
 const sleep = kw("SLEEP");
 if (sleep) await Bun.sleep(Number(sleep[1]) * 1000);
 for (const m of inbox.splice(0)) { uuids.push(m.uuid); say(`read mid-turn: ${m.text}`); }

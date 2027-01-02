@@ -137,6 +137,9 @@ export function runScript(dir: string, claude: string, args: string[], stream = 
     // The tail never notices that claude has gone, and bash waits for the whole pipeline, so the claude side kills it.
     stream ? `/bin/sh -c 'echo $$ > "$1/tail.pid"; exec tail -n +1 -f "$1/in.jsonl"' sh "$JOB" | { ${cmd} > "$JOB/out.jsonl" 2> "$JOB/err.log"; echo $? > "$JOB/exit.tmp"; until [ -s "$JOB/tail.pid" ]; do sleep 1; done; kill "$(cat "$JOB/tail.pid")" 2>/dev/null; }`
       : `${cmd} ${merged ? `< /dev/null > "$JOB/out.jsonl" 2>&1` : `< "$JOB/prompt.txt" > "$JOB/out.jsonl" 2> "$JOB/err.log"`}; echo $? > "$JOB/exit.tmp"`,
+    // With OOMPolicy=continue the unit's Result does not say that the session itself was the process killed, so this does,
+    // while its cgroup still exists. Builtins only: there may be no memory left to start anything.
+    ...(merged ? [] : [`if [[ $(<"$JOB/exit.tmp") == 137 ]] && read -r cg < /proc/self/cgroup && [[ $(<"/sys/fs/cgroup\${cg#0::}/memory.events") =~ oom_kill\\ [1-9] ]]; then : > "$JOB/oom"; fi 2>/dev/null`]),
     `mv "$JOB/exit.tmp" "$JOB/exit"`,
   ].join("\n") + "\n";
 }
@@ -217,10 +220,13 @@ export function closeInput(dir: string) {
 }
 
 // Fixed words and paths only. Never --collect: the plain unit plus the exit file keeps every ending readable.
-export function systemdRunArgs(o: { unit: string; dir: string; cwd: string; memoryMb: number; seconds: number; watchdog?: boolean; cpuQuota?: number; cpuWeight?: number }): string[] {
+export function systemdRunArgs(o: { unit: string; dir: string; cwd: string; memoryMb: number; seconds: number; watchdog?: boolean; agentTurn?: boolean; cpuQuota?: number; cpuWeight?: number }): string[] {
   return [
     "--user", "--quiet", `--unit=${o.unit}`, "-p", `MemoryMax=${o.memoryMb}M`, "-p", `RuntimeMaxSec=${o.watchdog ? COMMAND_LIMIT_SEC : o.seconds || "infinity"}`,
     ...(o.watchdog ? ["-p", "KillMode=control-group", "-p", "SendSIGKILL=yes"] : []),
+    // Out of memory, the kernel kills the biggest process, usually a test: systemd must not then stop the session that
+    // started it. A command has no such session, so its unit stops (systemd's default) and its turn ends as oom.
+    ...(o.agentTurn ? ["-p", "OOMPolicy=continue"] : []),
     ...(o.cpuQuota ? ["-p", `CPUQuota=${Math.round(o.cpuQuota * 100)}%`] : []),
     ...(o.cpuWeight ? ["-p", `CPUWeight=${o.cpuWeight}`] : []),
     "-p", "TimeoutStopSec=10", `--working-directory=${o.cwd}`, "/bin/bash", join(o.dir, "run.sh"),
@@ -263,7 +269,7 @@ export async function launch(cfg: AgentConfig, s: StartTurn, wt: string): Promis
   if (mode === "systemd") {
     if (/[$%]/.test(dir + wt)) throw new Error(`a path with "$" or "%" cannot go on a systemd-run line: ${dir} ${wt}`);
     save();
-    const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: s.runtimeMaxSec, watchdog: meta.watchdog, cpuQuota: s.cpuQuota, cpuWeight: s.cpuWeight })]);
+    const r = await run(["systemd-run", ...systemdRunArgs({ unit: meta.unit!, dir, cwd: wt, memoryMb: s.memoryMaxMb, seconds: s.runtimeMaxSec, watchdog: meta.watchdog, agentTurn: runner !== "command", cpuQuota: s.cpuQuota, cpuWeight: s.cpuWeight })]);
     if (!r.ok) {
       // It may have started the unit all the same (a timeout), so the turn counts as not started only when run.sh never
       // began (its first act is the lock) and cannot any more: the request never reached systemd, or the unit is stopped or
@@ -497,23 +503,38 @@ export async function sweep(meta: TurnMeta): Promise<void> {
 
 // How a turn that is no longer running ended. For a unit the Result wins over the exit file, because a memory kill can
 // leave an exit file of 137 or none at all.
-export function classify(u: { load: string; active: string; result: string } | null, exit: number | null, reason: string | null, mode: "systemd" | "pgroup"): { kind: TurnEnd["kind"]; exitCode: number | null } {
+export function classify(u: { load: string; active: string; result: string } | null, exit: number | null, reason: string | null, mode: "systemd" | "pgroup", oom = false): { kind: TurnEnd["kind"]; exitCode: number | null } {
   if (reason === "finished") return { kind: "exited", exitCode: exit };
   if (reason) return { kind: reason === "timeout" ? "timeout" : "killed", exitCode: exit };
+  // run.sh saw its session killed for memory; without cgroups, a SIGKILL nobody sent from here is most likely that too.
+  if (oom || (mode === "pgroup" && exit === 137)) return { kind: "oom", exitCode: exit };
   // Result "timeout" is also a stop timeout: the turn ended, and a daemon it left (kache-engine) outlived the stop
   // SIGTERM. An exit file says run.sh finished on its own, which a RuntimeMaxSec kill never lets it do.
   if (u && u.load === "loaded" && u.active === "failed" && !(u.result === "timeout" && exit !== null))
     return { kind: u.result === "timeout" ? "timeout" : u.result === "oom-kill" ? "oom" : "killed", exitCode: exit };
   if (exit === null) return { kind: "lost", exitCode: null };
-  // Without cgroups a SIGKILL nobody sent from here is most likely the system under memory pressure.
-  return { kind: mode === "pgroup" && exit === 137 ? "oom" : "exited", exitCode: exit };
+  return { kind: "exited", exitCode: exit };
 }
-export async function endOf(meta: TurnMeta): Promise<{ kind: TurnEnd["kind"]; exitCode: number | null }> {
+type End = { kind: TurnEnd["kind"]; exitCode: number | null };
+export async function endOf(meta: TurnMeta): Promise<End> {
+  const file = join(meta.dir, "end.json");
+  let saved: End | null = null;
+  try { saved = JSON.parse(readFileSync(file, "utf8")); } catch {}   // absent, or cut off by a power loss: classified again
+  const reset = () => run(["systemctl", "--user", "reset-failed", meta.unit!], { timeout: 20_000 });
+  if (saved) {
+    if (meta.mode === "systemd") await reset();   // the agent that saved it may have stopped before its own
+    return saved;
+  }
   const e = read(join(meta.dir, "exit")), u = meta.mode === "systemd" ? await again(() => showUnit(meta.unit!)) : null;
-  const end = classify(u, e === null ? null : Number(e), read(join(meta.dir, "reason")), meta.mode);
+  const end = classify(u, e === null ? null : Number(e), read(join(meta.dir, "reason")), meta.mode, existsSync(join(meta.dir, "oom")));
   if ((end.kind === "lost" || end.kind === "timeout") && !existsSync(join(meta.dir, "lock"))) end.kind = "launch-failed";   // run.sh never began: there is no session to resume
-  // A failed transient unit stays loaded until reset; now that its Result is read, let it go.
-  if (u) await run(["systemctl", "--user", "reset-failed", meta.unit!], { timeout: 20_000 });
+  // A failed transient unit stays loaded until reset. Its Result may be the only record of a memory kill or a timeout, and
+  // the agent can stop before the turn's end is written, so the end is saved before the unit is let go.
+  if (u) {
+    writeFileSync(file + ".tmp", JSON.stringify(end));
+    renameSync(file + ".tmp", file);
+    await reset();
+  }
   return end;
 }
 // Without a pid the agent died right after it started the turn (macOS); run.sh wrote its own.

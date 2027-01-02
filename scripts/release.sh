@@ -87,7 +87,7 @@ back() {
 update() {
   local h left="" want=" $* "
   for h in "$@"; do "$wd" host update "$h" || back "$h could not be told to update"; done
-  echo "waiting for$want: an agent updates in a gap between commands with a deadline, so a busy host can take a while"
+  echo "waiting for$want: an agent up to 0.4.93 updates in a gap between commands with a deadline, so a busy host can take a while"
   for _ in $(seq 720); do
     left=$("$wd" hosts --json | bun -e 'const [v, names] = process.argv.slice(1);
       console.log(JSON.parse(await Bun.stdin.text()).filter((h) => names.includes(` ${h.name} `) && !(h.state === "ok" && h.agentVersion === v)).map((h) => `${h.name}=${h.agentVersion} (${h.state})`).join(" "));' "$v" "$want") || left="wd hosts failed"

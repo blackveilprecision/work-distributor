@@ -111,6 +111,14 @@ test("a command's memory is what was asked and counts in no agent's estimate", a
   expect(h.sched.estimate(thread(command({ memory: "512M" }))).mb).toBe(512);
 });
 
+test("a turn's recorded peak keeps what was reported before an agent restart", async () => {
+  const c = command();
+  await ready(h, ["a"], NEW);
+  h.sched.onHeartbeat(hb("a", { ...NEW, units: [{ thread: c, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 7000 }] }));
+  end(c, { memPeakMb: 200 });
+  expect(h.db.turn(c, 1)!.mem_peak).toBe(7000);
+});
+
 test("a command ends by its exit code, which the record and the report carry", async () => {
   const ok = command({ memory: "1G" }), bad = command({ memory: "1G" });
   await ready(h, ["a"], NEW);
@@ -363,6 +371,15 @@ test("updates wait through pending and confirmed extensions, including rollback 
   expect(beat().update).toBeUndefined();
   end(id);
   expect(beat().update).toBe("0.4.90");
+});
+
+test("an update to a release that knows command watchdogs does not wait for running commands", async () => {
+  const id = command({ maxTime: "30s" }), startedAt = stamp(h.clock.t);
+  await ready(h, ["a"], NEW);
+  h.db.setMeta("prev:a", "0.4.91");
+  h.sched.update("a", true);
+  const units = [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { elapsedMs: 0, startedAt, maxSec: 30 } }];
+  expect(h.sched.onHeartbeat(hb("a", { ...NEW, units })).update).toBe("0.4.91");
 });
 
 test("extensions respect actual time to shutdown across spring forward and whole days", async () => {
