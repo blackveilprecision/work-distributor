@@ -88,8 +88,10 @@ export function shortReason(why: { host: string; why: string }[], stuck: boolean
   const one = new Set(why.map((r) => r.why)).size === 1 ? why[0]! : null;
   if (stuck) return `No host can take it${one ? `: ${one.why}` : ""}`;
   for (const [re, text, on] of PLAIN) {
-    const hosts = why.filter((r) => re.test(r.why)).map((r) => r.host).filter(Boolean);
-    if (why.some((r) => re.test(r.why))) return !on || !hosts.length ? text : `${text} on ${hosts.length > 2 ? `${hosts.length} hosts` : hosts.join(" or ")}`;
+    const match = why.filter((r) => re.test(r.why)), hosts = match.map((r) => r.host).filter(Boolean);
+    // A host short of memory names CPU after it when that is short too.
+    const what = text === "Needs memory" && match.every((r) => r.why.includes(", and ")) ? "Needs memory and CPU" : text;
+    if (match.length) return !on || !hosts.length ? what : `${what} on ${hosts.length > 2 ? `${hosts.length} hosts` : hosts.join(" or ")}`;
   }
   if (!one) return "Needs a host to come back";
   return !one.host ? one.why[0]!.toUpperCase() + one.why.slice(1) : /^(draining|lost|asleep|refused|closed)$/.test(one.why) ? `${one.host} is ${one.why}` : `${one.host}: ${one.why}`;

@@ -306,6 +306,16 @@ describe("placement", () => {
     expect(h.agent.started[0].b).toMatchObject({ cpuQuota: 8, cpuWeight: 400 });   // no history: twice the default request of 4
   });
 
+  test("a host short of memory and CPU says both", async () => {
+    const h = harness();
+    const why = async (o: Parameters<typeof hb>[1]) => { h.sched.onHeartbeat(hb("a", o)); await h.sched.tick(); return h.sched.eligibility("o/app").a; };
+    await ready(h, ["a"], { memAvailMb: 3000 });
+    expect(await why({ memAvailMb: 3000 })).toBe("memory 3000 MB free, needs 2048+2048");
+    expect(await why({ memAvailMb: 3000, load1: 20 })).toBe("memory 3000 MB free, needs 2048+2048, and cpu load 20 on 8 cores, limit 12");
+    expect(await why({ memAvailMb: 3000, load1: 20, pressure: { avg10: 90, avg60: 90 } })).toBe("memory 3000 MB free, needs 2048+2048, and cpu pressure 90%, starts below 40%");
+    expect(await why({ memAvailMb: 16000, load1: 20 })).toBe("cpu load 20 on 8 cores, limit 12");
+  });
+
   test("a running turn counts the CPU request it started with, after history raises the estimate; one started before est_cpu counts it as it is now", async () => {
     const h = harness();
     await ready(h, ["a"], { memAvailMb: 100_000, cores: 16 });

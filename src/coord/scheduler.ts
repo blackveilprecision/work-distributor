@@ -86,6 +86,8 @@ const PAUSE_HOLD_MS = 10 * 60_000;
 const p90 = (v: number[]) => (v.sort((a, b) => a - b), v.length ? v[Math.ceil(0.9 * v.length) - 1] : 0);
 const median = (v: number[]) => (v.sort((a, b) => a - b), v.length ? (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2 : 0);
 const coldMb = (size: string | null) => size === "heavy" ? 16384 : 8192;   // a command nothing is known about
+// With no run of its own, a command is charged this many times the repo's p90, between these bounds; its cap stays coldMb.
+const REPO_START = { times: 1.5, minMb: 4096 };
 const SETTLE_MS = 5 * 60_000;
 const USE_MS = 10 * 60_000, USE_GAP_MS = 60_000;   // how long a command's recent use looks back; a longer silence starts it again
 // What a running command is charged for. A fixed amount or a burst: its whole cap until it exits. An automatic one: its
@@ -99,8 +101,9 @@ function commandReserve(u: { est_mb: number; mem_max: number; mem_peak: number; 
   const outgrown = u.mem_peak > u.est_mb, most = outgrown ? cap : u.est_mb, use = recent || (outgrown ? 0 : u.mem_peak);
   return !u.hold_mem && use && ranMs >= SETTLE_MS ? Math.min(most, Math.ceil(1.5 * use)) : most;
 }
-type Sized = Pick<ThreadRow, "repo" | "size"> & Partial<Pick<ThreadRow, "runner" | "mem_mb" | "mem_min" | "mem_group" | "mem_key" | "id" | "state">>;
-export type Est = MemoryDecision & { burst?: number; mb: number; capMb?: number; minMb?: number; cpu: number };
+type Sized = Pick<ThreadRow, "repo" | "size"> & Partial<Pick<ThreadRow, "runner" | "mem_mb" | "mem_min" | "mem_group" | "mem_key" | "mem_burst" | "id" | "state">>;
+// leastCapMb: a cap the host must be able to give, however low the charge.
+export type Est = MemoryDecision & { burst?: number; mb: number; capMb?: number; minMb?: number; leastCapMb?: number; cpu: number };
 // growth: what a command may still grow past its charge (its cap less its charge). released: how much lower that charge is
 // because of its recent use (commandReserve); 0 for one about to start.
 type Grow = { growth: number; released: number };
@@ -296,7 +299,7 @@ export class Scheduler {
     const group = auto && r.memory?.startsWith("auto:") ? r.memory.slice(5) : null;
     // Persist both bounds so queued commands survive restarts and older coordinators see a safe fixed cap.
     const key = command ? commandKey(r.prompt) : null;
-    const learned = auto ? this.memory(r.repo, r.size ?? "small", "command", group, key) : null;
+    const learned = auto ? this.memory(r.repo, r.size ?? "small", "command", group, key, r.memoryBurst !== undefined) : null;
     const memMb = learned ? learned.mb :
       command ? amount(r.memoryOverride, /^(\d+(?:\.\d+)?)\s*([MG])B?$/i, { m: 1, g: 1024 }) : null;
     if (fixed && (!Number.isSafeInteger(memMb) || memMb! <= 0))
@@ -1004,7 +1007,7 @@ export class Scheduler {
   }
   releaseFailures(host: string) { return [...this.releaseFailed].filter(([, f]) => f.host === host).map(([id, f]) => `${id}: ${f.error}`); }
 
-  private memory(repo: string, size: "small" | "heavy", runner: string, group: string | null = null, key: string | null = null) {
+  private memory(repo: string, size: "small" | "heavy", runner: string, group: string | null = null, key: string | null = null, burst = false) {
     const command = runner === "command";
     const cold = command ? coldMb(size) : DEFAULT_MB[size];
     // A verified example also identifies its recipe when the caller omits the profile.
@@ -1022,13 +1025,23 @@ export class Scheduler {
     const match = !command ? "" : inferred
       ? `AND (x.mem_group=? OR x.mem_key=? OR (x.mem_group IS NULL AND (0${prior})))`
       : `AND (x.mem_group=? OR (x.mem_group IS NULL AND (x.mem_key=?${prior})))`;
-    const rows = this.db.all<{ mem_peak: number; kind: string; mem_group: string | null }>(
+    const recent = (match: string, args: (string | null)[]) => this.db.all<{ mem_peak: number; kind: string; mem_group: string | null }>(
       `SELECT u.mem_peak,u.kind,x.mem_group FROM threads x JOIN turns u ON x.id=u.thread
        WHERE x.repo=? ${inferred ? "" : "AND COALESCE(x.size,'small')=?"} AND COALESCE(x.runner,'claude')=? ${match}
        AND u.ended IS NOT NULL AND u.mem_peak>0 AND (u.runner IS NULL OR u.runner=COALESCE(x.runner,'claude'))
        AND ((u.kind='oom' AND (u.ended>? OR u.mem_peak<?)) OR
          (u.kind='exited' AND u.is_error=0 AND u.exit_code=0 AND u.error IS NULL AND u.push_error IS NULL))
-       ORDER BY u.ended DESC,u.rowid DESC LIMIT 20`, repo, ...(inferred ? [] : [size]), runner, ...(command ? [group, key, ...ids] : []), this.now() - 6 * 3600_000, command ? cold : 0);
+       ORDER BY u.ended DESC,u.rowid DESC LIMIT 20`, repo, ...(inferred ? [] : [size]), runner, ...args, this.now() - 6 * 3600_000, command ? cold : 0);
+    const rows = recent(match, command ? [group, key, ...ids] : []);
+    // Nothing known about this command, not even an OOM: start from what the repo's commands use. Not with a burst, which
+    // takes its cap from the charge.
+    if (command && size !== "heavy" && !burst && !rows.length) {
+      const all = recent("", []), samples = all.filter((r) => r.kind !== "oom").length;
+      const mb = Math.min(cold, Math.max(REPO_START.minMb, Math.ceil(REPO_START.times * p90(all.map((r) => r.mem_peak)))));
+      // The same command killed under another profile is not in rows, but disproves a low start all the same.
+      const killed = () => recent("AND u.kind='oom' AND x.mem_key=?", [key]).length > 0;
+      if (samples >= HEAVY_SEEN && !killed()) return { memorySource: "repo", memorySamples: samples, mb, minMb: mb, leastCapMb: cold };
+    }
     const peaks = rows.filter(r => r.kind !== "oom").map(r => r.mem_peak);
     // A small failed cap disproves sparse history. Keep that evidence across idle periods.
     const recover = command && peaks.length < HEAVY_SEEN && rows.some(r => r.kind === "oom");
@@ -1062,7 +1075,7 @@ export class Scheduler {
        HAVING SUM(u.ended-u.started)>=? AND avg>=? ORDER BY MAX(u.started) DESC LIMIT 20`, t.repo, size, command, command ? COMMAND_SAMPLE.ms : 0, command ? COMMAND_SAMPLE.cores : 0);
     const half = (n: number) => Math.max(0.5, Math.ceil(n * 2) / 2);
     const memory = !command ? this.memory(t.repo, size, t.runner ?? "claude") :
-      t.state === "queued" && t.mem_min != null ? this.memory(t.repo, size, "command", t.mem_group, t.mem_key) :
+      t.state === "queued" && t.mem_min != null ? this.memory(t.repo, size, "command", t.mem_group, t.mem_key, t.mem_burst != null) :
       { mb: t.mem_mb!, memorySource: "fixed", memorySamples: 0 };
     return { ...memory, cpu: cpu.length >= HEAVY_SEEN ? half(median(cpu.map((r) => r.avg))) : DEFAULT_CPU[size] };
   }
@@ -1269,8 +1282,9 @@ export class Scheduler {
     const room = p.memAvailMb + back - s.reserved;
     const mb = Math.max(est.minMb ?? est.mb, Math.min(est.mb, ceiling, back || followUp ? room - f.memReserveMb - (back ? 0 : growthRoom(s.growth)) : Infinity));
     // Before what passes with time (load, disk, a full host), which would hide it: no wait helps, so it is not in BUSY.
-    if (p.memTotalMb && mb + f.memReserveMb > p.memTotalMb) return `needs ${mb}+${f.memReserveMb} MB, the host has ${p.memTotalMb} MB`;
-    if (runner === "command" && p.memTotalMb && mb > Math.floor(p.memTotalMb * 0.9)) return `needs ${mb} MB, the host has ${p.memTotalMb} MB and caps a command at 90% of it`;
+    const least = Math.max(mb, est.leastCapMb ?? 0);
+    if (p.memTotalMb && least + f.memReserveMb > p.memTotalMb) return `needs ${least}+${f.memReserveMb} MB, the host has ${p.memTotalMb} MB`;
+    if (runner === "command" && p.memTotalMb && least > Math.floor(p.memTotalMb * 0.9)) return `needs ${least} MB, the host has ${p.memTotalMb} MB and caps a command at 90% of it`;
     // Checked whatever back is, so a thread waiting only for a quieter host holds none.
     if (t.max_load != null && (p.load1 ?? 0) > t.max_load) return `load ${+(p.load1 ?? 0).toFixed(1)} > ${t.max_load}`;
     // shortcut: an agent before 0.4.76 reports no bytes, so it is held to the percentage alone; drop this when no host runs one.
@@ -1284,36 +1298,45 @@ export class Scheduler {
     // Memory promised to running turns and not used yet (their estimate less their peak so far) is not free, whatever
     // the last probe says: a build that peaks twenty minutes in must not find its memory handed to another thread.
     const freeMb = room - mb;
-    if (freeMb < f.memReserveMb) return `memory ${room} MB free, needs ${mb}+${f.memReserveMb}`;
+    // Memory is checked first, but a host short of CPU too says both: else the thread seems to wait for memory alone.
+    const cpuShort = back ? null : this.cpuShort(est, s), andCpu = cpuShort ? `, and ${cpuShort}` : "";
+    if (freeMb < f.memReserveMb) return `memory ${room} MB free, needs ${mb}+${f.memReserveMb}${andCpu}`;
     // An automatic command keeps a cold build's cap (or what the idle host has) even when its history is small: the same
     // recipe peaks at 1.5 GB with its compiles cached and at 8 GB without. Room for one such growth stays free per host,
     // and for what one more job released (growthRoom), this start's own growth included, so on an idle host it only needs its
     // cap. A hold looks past it, as it ends with the running turns.
-    const capMb = runner === "command" && t.mem_min != null && !t.mem_burst ? Math.max(mb, Math.min(coldMb(t.size), ceiling)) : mb;
+    const capMb = runner === "command" && t.mem_min != null && !t.mem_burst ? Math.max(least, Math.min(coldMb(t.size), ceiling)) : mb;
     const growth = growthRoom([...s.growth, starting({ mb, capMb })]);
-    if (!back && freeMb < f.memReserveMb + growth) return `memory ${room} MB free, needs ${mb}+${f.memReserveMb}+${growth} as room to grow`;
-    // CPU, as in Kubernetes, is requested: a start needs its request to fit in the cores beside the requests of the turns
-    // already here (paused ones too). Pressure and load then guard against requests set too low, and the score ranks hosts
-    // by single-core speed times the idle share, split over the turns there. A hold looks past all of it (back > 0): the
-    // requests and the load end with the running turns, like their memory.
+    if (!back && freeMb < f.memReserveMb + growth) return `memory ${room} MB free, needs ${mb}+${f.memReserveMb}+${growth} as room to grow${andCpu}`;
     if (!p.cores) return { mb, capMb, score: 0, freeMb };
+    if (cpuShort) return cpuShort;
+    // A host takes its next start only after a heartbeat newer than its last one, so one tick cannot pile a queue onto a
+    // host that looked idle a moment ago.
+    if (p.cpuPressure && !back && s.last >= h.seen) return "waiting for a heartbeat after its last start";
+    return { mb, capMb, score: ((p.cpuScore ?? 1) * Math.max(0.05, 1 - (p.load1 ?? 0) / p.cores)) / (1 + s.run), freeMb };
+  }
+
+  // Why host s has no CPU for a start now, else null. CPU, as in Kubernetes, is requested: a start needs its request to fit in
+  // the cores beside the requests of the turns already here (paused ones too). Pressure and load then guard against requests
+  // set too low, and the score in fit() ranks hosts by single-core speed times the idle share, split over the turns there. A
+  // hold looks past all of it: the requests and the load end with the running turns, like their memory.
+  private cpuShort(est: Est, s: Slot): string | null {
+    const p = s.hb.probe, f = this.cfg.floors, load = p.load1 ?? 0, cp = p.cpuPressure;
+    if (!p.cores) return null;
     const ask = Math.min(est.cpu, p.cores);
-    if (!back && s.cpu + ask > p.cores) return `cpu ${s.cpu} of ${p.cores} cores requested, needs ${ask}`;
-    const load = p.load1 ?? 0, cp = p.cpuPressure;
-    // With CPU pressure: paused turns resume before anything new starts, and a host takes its next start only after a
-    // heartbeat newer than its last one, so one tick cannot pile a queue onto a host that looked idle a moment ago.
-    if (cp && !back) {
-      if (s.paused) return `${s.paused} paused turn${s.paused > 1 ? "s" : ""} resume first`;
-      if (overloaded(p, cp.avg10, f.pressureStart)) return `cpu pressure ${Math.round(cp.avg10)}%, starts below ${f.pressureStart}%`;
-      if (s.last >= h.seen) return "waiting for a heartbeat after its last start";
-    }
-    if (!cp && !back && load > p.cores * f.loadPerCore) return `cpu load ${load} on ${p.cores} cores, limit ${+(p.cores * f.loadPerCore).toFixed(1)}`;
-    return { mb, capMb, score: ((p.cpuScore ?? 1) * Math.max(0.05, 1 - load / p.cores)) / (1 + s.run), freeMb };
+    if (s.cpu + ask > p.cores) return `cpu ${s.cpu} of ${p.cores} cores requested, needs ${ask}`;
+    // With CPU pressure, paused turns resume before anything new starts.
+    if (cp && s.paused) return `${s.paused} paused turn${s.paused > 1 ? "s" : ""} resume first`;
+    if (cp && overloaded(p, cp.avg10, f.pressureStart)) return `cpu pressure ${Math.round(cp.avg10)}%, starts below ${f.pressureStart}%`;
+    if (!cp && load > p.cores * f.loadPerCore) return `cpu load ${load} on ${p.cores} cores, limit ${+(p.cores * f.loadPerCore).toFixed(1)}`;
+    return null;
   }
 
   // Only the original blockers can give room back. Crediting later borrowers
   // on every heartbeat would let each new arrival spend the same spare twice.
   private holdFor(t: ThreadRow, est: Est, slots: Slot[], prior?: Anchor): Hold | null {
+    // fit() leaves the room to grow out of a hold, so a job that must get its whole cap is held for, and expected, as if charged it.
+    if (est.leastCapMb) est = { ...est, mb: est.leastCapMb, minMb: est.leastCapMb };
     let best: Hold | null = null;
     for (const s of slots) {
       const saved = prior?.host === s.row.name ? prior : undefined;
