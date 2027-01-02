@@ -72,7 +72,7 @@ test("the memory lines are short, and never show unknown as 0", () => {
 test("a problem shows once: on its host or thread, with hosts in trouble first and the ones with nothing to show in one line", () => {
   const v = buildView(queue({ freeze: { note: "moving", until: null }, hosts: [host("worker-a", { state: "asleep", repos: { "acme/shop": "disk 3% free" } }), host("worker-f"), host("worker-b", { repos: { "acme/shop": "disk 3% free" } }),
     host("worker-c", { state: "lost", threads: [thread("t1")] }), host("worker-d", { state: "lost" }), host("worker-e", { state: "refused", reason: "wrong token" })] }), OPTS, NOW);
-  expect(v.hosts.map((h) => [h.name, h.brief, h.note])).toEqual([["worker-b", false, "Too little disk to start anything new"], ["worker-c", false, ""], ["worker-d", true, ""], ["worker-e", false, "wrong token"], ["worker-f", false, ""], ["worker-a", true, ""]]);
+  expect(v.hosts.map((h) => [h.name, h.brief, h.note])).toEqual([["worker-b", false, "Too little disk for new work"], ["worker-c", false, ""], ["worker-d", true, ""], ["worker-e", false, "wrong token"], ["worker-f", false, ""], ["worker-a", true, ""]]);
   expect(v.alerts.filter((a) => !a.inPlace).map((a) => a.key)).toEqual(["freeze"]);
   expect(v.alerts.length).toBe(5);
 });
@@ -88,9 +88,9 @@ test("waiting work gives one short reason in plain words", () => {
   const short = (w: string | null, kind: "queued" | "followUps" = "queued") => buildView(queue({ hosts: ["worker-a", "worker-b", "worker-c"].map((n) => host(n)),
     [kind]: [kind === "queued" ? queued("t1", w) : { ...queued("t1", w), texts: ["more"] }] }), OPTS, NOW).waiting[0]!.short;
   expect(short(null)).toBe("Starts next");
-  expect(short("worker-a: memory 900 MB free, needs 8000+2048; worker-b: draining")).toBe("Waiting for memory on worker-a");
-  expect(short("worker-a: full 4/4; worker-b: full 2/2")).toBe("Waiting for a free slot on worker-a or worker-b");
-  expect(short("worker-a: cpu 8 of 8 cores requested, needs 2; worker-b: load 9 > 4; worker-c: 1 paused turn resume first")).toBe("Waiting for CPU on 3 hosts");
+  expect(short("worker-a: memory 900 MB free, needs 8000+2048; worker-b: draining")).toBe("Needs memory on worker-a");
+  expect(short("worker-a: full 4/4; worker-b: full 2/2")).toBe("Needs a slot on worker-a or worker-b");
+  expect(short("worker-a: cpu 8 of 8 cores requested, needs 2; worker-b: load 9 > 4; worker-c: 1 paused turn resume first")).toBe("Needs CPU on 3 hosts");
   expect(short("worker-a: lacks label gpu; worker-b: lacks label gpu")).toBe("No host can take it: lacks label gpu");
   expect(short("worker-a: lacks label gpu; worker-b: draining")).toBe("No host can take it");
   expect(short("host worker-b: draining", "followUps")).toBe("worker-b is draining");
