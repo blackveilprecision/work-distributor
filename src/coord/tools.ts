@@ -14,7 +14,7 @@ export const TOOLS = [
     maxLoad: { type: "number", description: "start only on a host whose 1-minute load average is at most this" },
     once: { type: "boolean", description: "one turn and no more: no sends, no resume after a lost host" },
     noPush: { type: "boolean", description: "nothing it commits leaves its host" },
-    holdMemory: { type: "boolean", description: "keep its whole memory estimate reserved until the turn ends" },
+    holdMemory: { type: "boolean", description: "keep its whole memory estimate reserved until the turn ends, also what it has not used lately" },
   }, ["repo", "prompt"]),
   tool("wd_send", "Send a message to a thread, also to a failed, stalled or lost one whose worktree is still there. A running Claude turn gets it after its current tool call (state delivered); otherwise (Codex or pi, or a Claude turn that cannot take it) it queues a follow-up turn that starts when the current turn ends (state queued). A thread that runs once (once, a command, a verdict) takes none. now: stop the running turn (and its background work) and start this follow-up at once, in the same session.", { thread: str, text: str, now: { type: "boolean" } }, ["thread", "text"]),
   tool("wd_cancel", "Cancel a thread.", { thread: str }, ["thread"]),

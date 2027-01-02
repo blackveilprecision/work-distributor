@@ -49,7 +49,7 @@ export interface SubmitRequest {
   maxLoad?: number;          // start only on a host whose load1 is at most this
   once?: boolean;            // one turn and no more: no sends, no revive, no resume after a lost host, which it survives for 10 minutes
   noPush?: boolean;          // nothing it commits leaves its host, also not at release: the commits stay there on refs/wd/left/<thread>/
-  holdMemory?: boolean;      // its memory estimate stays reserved in full until the turn ends, also once it has peaked
+  holdMemory?: boolean;      // its memory estimate stays reserved in full until the turn ends, also once it has peaked (a session) or not used it lately (a command)
 }
 // listening: a report stream or webhook is there for the caller; false means reports wait until someone asks for them.
 export interface MemoryDecision { memorySource?: string; memorySamples?: number }
