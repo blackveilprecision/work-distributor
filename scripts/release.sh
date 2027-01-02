@@ -6,12 +6,12 @@
 # the Linux binaries and SHA256SUMS and commits Formula/wd.rb to main; this waits for it.
 #   <version>          first sets package.json's version, commits that ("wd <version>") and pushes it to main.
 #   --deploy <host>    then runs `wd coord install <host>` and changes the hosts one step at a time: first one host that can
-#                      take a job (the coordinator's own when it can) is told to update, and a one-line smoke thread must
+#                      take a job (the coordinator's own when it can) is told to update, and a one-line smoke command must
 #                      end without error; then the other hosts that are ok do the same together. wd chooses the smoke
-#                      thread's host; the output says when it was not an updated one. Hosts not ok are named with the
-#                      command to run when they are back; draining or reserved ones and those without a claude login are
-#                      updated without a smoke thread. It stops at the first failure, with the hosts not reached still on
-#                      their release, and prints the way back.
+#                      command's host; the output says when it was not an updated one. Hosts not ok are named with the
+#                      command to run when they are back; draining or reserved ones are updated without a smoke command.
+#                      It stops at the first failure, with the hosts not reached still on their release, and prints the
+#                      way back.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -97,14 +97,14 @@ update() {
   back "not on $v after 2 hours: $left"
 }
 
-# One haiku turn on wd's own repo, in an inbox of its own. wd chooses the host (a fleet with placement.automaticOnly refuses
+# One command on wd's own repo, in an inbox of its own. wd chooses the host (a fleet with placement.automaticOnly refuses
 # a host name), so it says when that was not one of the hosts just updated.
 smoke=(--caller release-smoke)
 smoke() {
   local id out
-  id=$("$wd" submit blackveilprecision/work-distributor "Reply with exactly: ok" --model haiku --once --priority --ttl 0 --tag "smoke v$v" "${smoke[@]}" | bun -e 'console.log(JSON.parse(await Bun.stdin.text()).id)') || back "the smoke thread could not be submitted"
-  echo "smoke thread: $id"
-  # An error in any report, no ok or no end by the deadline fails the release. 30 min gives a priority thread on a full
+  id=$("$wd" submit blackveilprecision/work-distributor "echo ok" --runner command --once --priority --ttl 0 --tag "smoke v$v" "${smoke[@]}" | bun -e 'console.log(JSON.parse(await Bun.stdin.text()).id)') || back "the smoke command could not be submitted"
+  echo "smoke command: $id"
+  # An error in any report, no ok or no end by the deadline fails the release. 30 min gives a priority command on a full
   # fleet time to take the first free slot; one still queued then is named with the queue's reason.
   out=$(bun -e '
     const [wd, id, ...updated] = process.argv.slice(1), c = ["--caller", "release-smoke"];
@@ -114,14 +114,14 @@ smoke() {
       if (bad) return `FAILED on ${bad.host} (${bad.state}: ${bad.reason ?? bad.message ?? ""})`;
       if (mine.some((r) => r.kind === "final" || r.state === "idle")) {
         const ok = mine.find((r) => /\bok\b/i.test(r.message ?? ""));
-        return !ok ? "FAILED (no ok)" : `ok on ${ok.host}` + (updated.includes(ok.host) ? "" : `; wd did not choose ${updated.join(" or ")}, so no smoke thread ran there`);
+        return !ok ? "FAILED (no ok)" : `ok on ${ok.host}` + (updated.includes(ok.host) ? "" : `; wd did not choose ${updated.join(" or ")}, so no smoke command ran there`);
       }
       if (!last) return null;
       const t = await Bun.$`${wd} status ${id} ${c}`.json(), q = await Bun.$`${wd} queue --json ${c}`.json();
       return t.state === "queued" ? `FAILED (not run in 30 min: ${q.queued.find((e) => e.id === id)?.waiting ?? "queued"})` : `FAILED (${t.state} after 30 min)`;
     };
     for (let i = 0; i < 180; i++) { const v = await verdict(i === 179).catch((e) => (i === 179 ? `FAILED (no reports: ${e.message})` : null)); if (v) { console.log(v); break; } await Bun.sleep(10_000); }' "$wd" "$id" "$@") || out=""
-  # Acknowledge and free the smoke thread whatever happened, so it leaves no unread inbox and no worktree.
+  # Acknowledge and free the smoke command whatever happened, so it leaves no unread inbox and no worktree.
   "$wd" release "$id" "${smoke[@]}" >/dev/null 2>&1 || "$wd" cancel "$id" "${smoke[@]}" >/dev/null 2>&1 || true
   "$wd" reports "${smoke[@]}" | bun -e 'console.log(JSON.parse(await Bun.stdin.text()).map((r) => r.id).join(" "))' | xargs "$wd" ack "${smoke[@]}" 2>/dev/null || true
   case "$out" in
@@ -137,11 +137,11 @@ while read -r kind h; do
   case "$kind" in first) first=$h ;; rest) rest+=("$h") ;; quiet) quiet+=("$h") ;; esac
 done < <("$wd" hosts --json | bun -e '
   const own = process.argv[1].split("@").pop(), hs = JSON.parse(await Bun.stdin.text());
-  const up = hs.filter((h) => h.state === "ok"), takes = up.filter((h) => !h.draining && !h.reservedFor && (!h.loginError || h.accounts?.length));
+  const up = hs.filter((h) => h.state === "ok"), takes = up.filter((h) => !h.draining && !h.reservedFor);
   const first = takes.find((h) => h.name === own) ?? takes[0];
   for (const h of hs) if (h.state !== "ok") console.error(`${h.name} is ${h.state}: run wd host update ${h.name} when it is back`);
   for (const h of up) console.log(h === first ? "first" : takes.includes(h) ? "rest" : "quiet", h.name);' "$deploy")
-[ -n "$first" ] || back "no host can take a smoke thread: no agent was updated"
+[ -n "$first" ] || back "no host can take a smoke command: no agent was updated"
 update "$first"; smoke "$first"
 if [ ${#rest[@]} -gt 0 ]; then update "${rest[@]}"; smoke "${rest[@]}"; fi
-if [ ${#quiet[@]} -gt 0 ]; then update "${quiet[@]}"; echo "no smoke thread on (draining, reserved or without a claude login): ${quiet[*]}"; fi
+if [ ${#quiet[@]} -gt 0 ]; then update "${quiet[@]}"; echo "no smoke command on (draining or reserved): ${quiet[*]}"; fi
