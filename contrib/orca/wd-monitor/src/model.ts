@@ -136,7 +136,7 @@ export function buildView(q: QueueView, o: Options, now: number): View {
   });
 
   // What needs attention first, hosts that are away for a known reason last; the order is otherwise wd's.
-  const place = (h: Host) => (h.tone === "danger" ? 0 : h.live ? 1 : 2);
+  const place = (h: Host) => (h.tone === "danger" || (h.live && h.diskTone === "danger") ? 0 : h.live ? 1 : 2);
   hosts.sort((a, b) => place(a) - place(b));
   const running = hosts.reduce((n, h) => n + h.threads.length, 0);
 
@@ -150,6 +150,7 @@ export function buildView(q: QueueView, o: Options, now: number): View {
       text: "prompt" in e ? e.prompt : e.texts.join("\n\n") };
   };
   const waiting = [...q.queued.map((e) => wait(e, false)), ...q.followUps.map((e) => wait(e, true))];
+  waiting.sort((a, b) => Number(b.stuck) - Number(a.stuck));   // the list is cut, and a stuck thread shows nowhere else
 
   // Only hosts that answer count: a lost one keeps saying what it last had.
   const up = q.hosts.filter((h) => h.state === "ok"), accounts = [...new Set(up.flatMap((h) => h.accountStates.map((a) => a.name)))].sort().map((name): Account => {

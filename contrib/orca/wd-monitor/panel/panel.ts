@@ -83,7 +83,7 @@ function hostCard(h: Host) {
   const seen = old && (h.seenAt === null ? "never seen" : `seen ${ago(h.seenAt)} ago`), cores = h.threads.length ? `${h.requested}/${h.cores} cores` : "Idle";
   return el("div", "card",
     row(key, null,
-      el("div", "line", el("span", "cut", el("span", `dot ${h.tone}`), el("span", "name", h.name)), el("span", "right small", problem && el("span", h.tone, h.state), el("span", "dim", `${problem && seen ? " · " : ""}${seen || (problem ? "" : cores)}`))),
+      el("div", "line", el("span", "cut", el("span", `dot ${problem ? h.tone : h.diskTone}`), el("span", "name", h.name)), el("span", "right small", problem && el("span", h.tone, h.state), el("span", "dim", `${problem && seen ? " · " : ""}${seen || (problem ? "" : cores)}`))),
       h.note && el("div", "small wrap", h.note),
       ...(h.brief ? [] : memory(h, old)),
       h.live && h.diskTone !== "ok" && el("div", `small ${h.diskTone}`, `Disk ${Math.round(h.diskFreePct)}% free`),

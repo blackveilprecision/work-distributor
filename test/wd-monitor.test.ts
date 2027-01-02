@@ -69,12 +69,19 @@ test("the memory lines are short, and never show unknown as 0", () => {
     .toEqual(["3 / 8.3 GB", "0 / ? GB", "? / 1 GB", "memory unknown"]);
 });
 
-test("a problem shows once: on its host or thread, with lost hosts first and the ones with nothing to show in one line", () => {
-  const v = buildView(queue({ freeze: { note: "moving", until: null }, hosts: [host("worker-a", { state: "asleep" }), host("worker-b", { repos: { "acme/shop": "disk 3% free" } }),
+test("a problem shows once: on its host or thread, with hosts in trouble first and the ones with nothing to show in one line", () => {
+  const v = buildView(queue({ freeze: { note: "moving", until: null }, hosts: [host("worker-a", { state: "asleep", repos: { "acme/shop": "disk 3% free" } }), host("worker-f"), host("worker-b", { repos: { "acme/shop": "disk 3% free" } }),
     host("worker-c", { state: "lost", threads: [thread("t1")] }), host("worker-d", { state: "lost" }), host("worker-e", { state: "refused", reason: "wrong token" })] }), OPTS, NOW);
-  expect(v.hosts.map((h) => [h.name, h.brief, h.note])).toEqual([["worker-c", false, ""], ["worker-d", true, ""], ["worker-e", false, "wrong token"], ["worker-b", false, "Too little disk to start anything new"], ["worker-a", true, ""]]);
+  expect(v.hosts.map((h) => [h.name, h.brief, h.note])).toEqual([["worker-b", false, "Too little disk to start anything new"], ["worker-c", false, ""], ["worker-d", true, ""], ["worker-e", false, "wrong token"], ["worker-f", false, ""], ["worker-a", true, ""]]);
   expect(v.alerts.filter((a) => !a.inPlace).map((a) => a.key)).toEqual(["freeze"]);
   expect(v.alerts.length).toBe(5);
+});
+
+test("a stuck thread is in the waiting list however many wait before it", () => {
+  const v = buildView(queue({ queued: [...Array.from({ length: 55 }, (_, i) => queued(`t${i}`, "worker-a: memory 1 MB free")), queued("stuck", "worker-a: lacks label gpu")] }), OPTS, NOW);
+  expect(v.waiting.slice(0, 3).map((w) => w.id)).toEqual(["stuck", "t0", "t1"]);
+  expect([v.waiting.length, v.moreWaiting]).toEqual([50, 6]);
+  expect(v.alerts.map((a) => [a.key, a.inPlace])).toEqual([["stuck:stuck", true]]);
 });
 
 test("waiting work gives one short reason in plain words", () => {
