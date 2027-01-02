@@ -222,7 +222,8 @@ export interface StopTurn { thread: string; epoch: number }
 export interface Deliver { thread: string; epoch: number; turn: number; uuid: string; text: string }
 // Remove worktree + tmp, release lane. The agent first saves unique work (commits pushed, leftovers kept on the host); work it cannot save keeps the worktree and fails the release.
 export interface Release { thread: string }
-export interface DoctorRequest { repoId: string; repoUrl: string; command: string }
+// defaultRef: the branch the command runs on, as origin has it now (absent: a coordinator up to 0.4.94; the mirror's HEAD names one)
+export interface DoctorRequest { repoId: string; repoUrl: string; command: string; defaultRef?: string }
 export interface DoctorResult { ok: boolean; output: string }   // output tail, 4000 chars
 
 // ---- Agent -> coordinator (HTTP on the coordinator, bearer = host token) ----

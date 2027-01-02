@@ -995,6 +995,29 @@ describe("release, doctor, probe", () => {
     expect(existsSync(join(h.cfg.dataDir, "doctor/acme__app"))).toBe(false);
   });
 
+  test("doctor checks the default branch as origin has it now, with the ref in the request or without", async () => {
+    const seed = join(h.root, "seed"), ask = (o: object = {}) => h.call("/doctor", { repoId: "acme/app", repoUrl: h.origin, command: "cat README", ...o }).then((r) => r.body);
+    const push = (text: string, branch: string) => { writeFileSync(join(seed, "README"), text); sh(seed, "git", "commit", "-qam", text); sh(seed, "git", "push", "-q", "origin", `HEAD:refs/heads/${branch}`); };
+    sh(seed, "git", "push", "-q", "origin", "HEAD:refs/tags/main");   // a tag of the same name must not win
+    expect(await ask({ defaultRef: "main" })).toEqual({ ok: true, output: "seed" });   // clones the mirror
+    push("moved", "main");
+    expect(await ask({ defaultRef: "main" })).toEqual({ ok: true, output: "moved" });
+    push("again", "main");
+    expect(await ask()).toEqual({ ok: true, output: "again" });   // a coordinator up to 0.4.94
+    push("dev", "dev");
+    expect(await ask({ defaultRef: "dev" })).toEqual({ ok: true, output: "dev" });   // not the branch the mirror's HEAD names
+    expect(await ask({ defaultRef: "gone" })).toEqual({ ok: false, output: "ref gone not found" });
+  });
+
+  test("doctor of a repo cloned before its default branch exists passes once the branch is there", async () => {
+    const origin = join(h.root, "empty.git"), ask = (o: object = {}) => h.call("/doctor", { repoId: "acme/empty", repoUrl: origin, command: "cat README", ...o }).then((r) => r.body);
+    sh(h.root, "git", "init", "-q", "--bare", "-b", "main", origin);
+    expect(await ask({ defaultRef: "main" })).toEqual({ ok: false, output: "ref main not found" });
+    sh(join(h.root, "seed"), "git", "push", "-q", origin, "HEAD:main");
+    expect(await ask({ defaultRef: "main" })).toEqual({ ok: true, output: "seed" });
+    expect(await ask()).toEqual({ ok: true, output: "seed" });
+  });
+
   test("probe reports the host, the version and a working login; a missing login marks the runner, not the host", async () => {
     const { resetLoginCache } = await import("../../src/agent/probe");
     resetLoginCache();

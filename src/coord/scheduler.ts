@@ -1235,7 +1235,7 @@ export class Scheduler {
         if (!repo.doctor || (d && now - d.at < (d.ok ? DAY : 600_000))) continue;
         if (this.docKeys.has(key)) continue;
         this.docKeys.add(key);
-        const p: Promise<unknown> = this.agent.doctor(h.name, { repoId: id, repoUrl: repo.url, command: repo.doctor })
+        const p: Promise<unknown> = this.agent.doctor(h.name, { repoId: id, repoUrl: repo.url, command: repo.doctor, defaultRef: repo.defaultRef })
           .then((res) => this.db.run("INSERT OR REPLACE INTO doctor(host,repo,ok,output,at) VALUES(?,?,?,?,?)", h.name, id, res.ok ? 1 : 0, res.output, this.now()))
           .catch(() => {})
           .finally(() => { this.docKeys.delete(key); this.docWork.delete(p); });

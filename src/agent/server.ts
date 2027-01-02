@@ -7,7 +7,7 @@ import { watchdogSample, accountNames, launch, readMeta, turnDir, userLine, quot
 import { probe } from "./probe";
 import { SWEEP_EVERY_MS, sweepOrphans, trimCaches, trimming } from "./sweep";
 import { type Active, type Ctx, deliverTurnEnd, type Preparing, stopStale, tailTurn } from "./tail";
-import { ensureMirror, git, prepareWorktree, releaseWorktree, wtPath } from "./workspace";
+import { ensureMirror, git, prepareWorktree, releaseWorktree, resolveRef, wtPath } from "./workspace";
 
 import { replaceBinary, wantUpdate } from "./update";
 import { knowsWatchdog, VERSION } from "../shared/version";
@@ -96,10 +96,12 @@ async function release(ctx: Ctx, r: Release) {
 async function doctor(cfg: AgentConfig, r: DoctorRequest): Promise<DoctorResult> {
   try {
     const mirror = await ensureMirror(cfg, r.repoId, r.repoUrl);
+    // By name: the branch the mirror's HEAD points to is as old as the clone, and a fetch moves only origin's.
+    const commit = await resolveRef(cfg, mirror, r.defaultRef ?? ((await git(cfg, mirror, ["symbolic-ref", "-q", "HEAD"])).out.replace("refs/heads/", "") || "HEAD"));
     const wt = join(cfg.dataDir, "doctor", r.repoId.replaceAll("/", "__"));
     rmSync(wt, { recursive: true, force: true });
     mkdirSync(join(cfg.dataDir, "doctor"), { recursive: true });
-    const w = await git(cfg, mirror, ["worktree", "add", "-q", "--detach", wt, "HEAD"]);
+    const w = await git(cfg, mirror, ["worktree", "add", "-q", "--detach", wt, commit]);
     if (!w.ok) return { ok: false, output: lastChars(`worktree: ${w.err}`) };
     try {
       const c = await run(["/bin/sh", "-c", r.command], { cwd: wt, timeout: 600_000, env: { ...process.env, PATH: cfg.path ?? process.env.PATH } });

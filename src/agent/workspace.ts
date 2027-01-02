@@ -61,7 +61,7 @@ export function ensureMirror(cfg: AgentConfig, repoId: string, url: string): Pro
   });
 }
 
-async function resolveRef(cfg: AgentConfig, dir: string, ref: string): Promise<string> {
+export async function resolveRef(cfg: AgentConfig, dir: string, ref: string): Promise<string> {
   for (const name of [`refs/remotes/origin/${ref}`, ref]) {
     const r = await git(cfg, dir, ["rev-parse", "--verify", "-q", `${name}^{commit}`]);
     if (r.ok) return r.out;
