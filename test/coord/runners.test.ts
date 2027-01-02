@@ -1,6 +1,6 @@
 import { hostViews } from "../../src/coord/api";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { Scheduler } from "../../src/coord/scheduler";
+import { growthRoom, Scheduler } from "../../src/coord/scheduler";
 import type { CommandRuntime, StartStamp, TurnEnd } from "../../src/shared/types";
 import { checkVerdict } from "../../src/shared/verdict";
 import { endings, verdictOf } from "../../src/coord/db";
@@ -584,7 +584,7 @@ const charge = (memAvailMb:number, jobs:string[], peaks:number[], use:(number|un
   h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb,turns:jobs.map(id => `${id}-${thread(id).epoch}-${thread(id).turns}`),units:jobs.map((id,i) =>
     ({thread:id,epoch:thread(id).epoch,turn:thread(id).turns,running:true,cpuMs:1,memPeakMb:peaks[i]!,memMb:use[i],paused}))}));
   const s = h.sched.snapshot().get("a")!;
-  return { mb: jobs.map(id => [...s.releases.values()].find(r => r.thread === id)!.mb), growth: s.growth };
+  return { mb: jobs.map(id => [...s.releases.values()].find(r => r.thread === id)!.mb), growth: growthRoom(s.growth) };
 };
 
 test("a running command is charged its estimate, then what it turned out to need, and never loses a cold build's cap", async () => {
@@ -593,13 +593,13 @@ test("a running command is charged its estimate, then what it turned out to need
   await ready(h, ["a"], {...NEW,memAvailMb:40000});
   for (const id of jobs) expect(body(id).memoryMaxMb).toBe(8192);
   const at = (...peaks:number[]) => charge(40000,jobs,peaks);
-  expect(at(1000,1500,1500,1000)).toEqual({mb:[2000,8192,8192,2000],growth:[6192,6192]});
+  expect(at(1000,1500,1500,1000)).toEqual({mb:[2000,8192,8192,2000],growth:6192});
   h.db.run("INSERT INTO pauses(thread,turn,started,ended) VALUES(?,1,?,?)", jobs[1], h.clock.t, h.clock.t + 60_000);
   h.advance(5*60_000);
-  expect(at(1000,1500,1500,1000)).toEqual({mb:[1500,8192,8192,2000],growth:[6692,6192]});   // the paused one has run 4 minutes
+  expect(at(1000,1500,1500,1000)).toEqual({mb:[1500,8192,8192,2000],growth:6692});   // the paused one has run 4 minutes
   h.advance(60_000);
-  expect(at(1000,1500,1500,1000)).toEqual({mb:[1500,2250,8192,2000],growth:[6692,6192]});
-  expect(at(2100,6000,1500,2100)).toEqual({mb:[8192,8192,8192,8192],growth:[]});   // compiling after all
+  expect(at(1000,1500,1500,1000)).toEqual({mb:[1500,2250,8192,2000],growth:6692});
+  expect(at(2100,6000,1500,2100)).toEqual({mb:[8192,8192,8192,8192],growth:0});   // compiling after all
 });
 
 test("a running command releases what it has not used for 10 minutes, as room for it to grow again", async () => {
@@ -612,18 +612,18 @@ test("a running command releases what it has not used for 10 minutes, as room fo
     for (let i = 0; i < minutes * 2; i++) { h.advance(30_000); peaks = peaks.map((p,j) => Math.max(p,use[j]!)); charge(40000,jobs,peaks,use,o.paused); }
     return charge(40000,jobs,peaks,use,o.paused);
   };
-  const high = [6000,2100,6000,2100], low = [400,400,400,400], full = {mb:[8192,3150,8192,8192],growth:[5042]};
+  const high = [6000,2100,6000,2100], low = [400,400,400,400], full = {mb:[8192,3150,8192,8192],growth:5042};
   expect(run(1,high).mb).toEqual([8192,8192,8192,8192]);   // not settled: the outgrown ones are charged their cap
   // Not watched for 10 minutes yet: the one that outgrew its estimate may still be growing, so it keeps its cap.
-  expect(run(8.5,high)).toEqual({mb:[8192,8192,8192,8192],growth:[]});
+  expect(run(8.5,high)).toEqual({mb:[8192,8192,8192,8192],growth:0});
   expect(run(2.5,high)).toEqual(full);
   expect(run(9.5,low)).toEqual(full);
-  const released = {mb:[600,600,8192,8192],growth:[7592,7592]};
+  const released = {mb:[600,600,8192,8192],growth:2*7592};
   expect(run(0.5,low)).toEqual(released);
   const slot = h.sched.snapshot().get("a")!;
   expect(slot.reserved).toBe(200 + 200 + 7792 + 7792);
   // Growing again is charged at once, and again for 10 minutes.
-  expect(run(0.5,[5000,400,400,400])).toEqual({mb:[7500,600,8192,8192],growth:[7592,692]});
+  expect(run(0.5,[5000,400,400,400])).toEqual({mb:[7500,600,8192,8192],growth:7592 + 692});
   expect(run(9.5,low).mb[0]).toBe(7500);
   expect(run(0.5,low)).toEqual(released);
   // A new peak between two heartbeats counts, though use is low again at the second.
@@ -631,7 +631,7 @@ test("a running command releases what it has not used for 10 minutes, as room fo
   expect(run(0.5,low).mb[1]).toBe(4500);
   expect(run(10,low)).toEqual(released);
   // Time a job is paused, or its host is silent, is not time it was seen to need little.
-  expect(run(0.5,low,{paused:true})).toEqual({mb:[8192,8192,8192,8192],growth:[]});
+  expect(run(0.5,low,{paused:true})).toEqual({mb:[8192,8192,8192,8192],growth:0});
   expect(run(9.5,low).mb).toEqual([8192,8192,8192,8192]);
   expect(run(1,low)).toEqual(released);
   h.advance(2 * MIN);
@@ -673,7 +673,7 @@ test("only real readings of this very run, without a silence over 60 s, release 
   expect(run(10,low)).toEqual(released);
 });
 
-test("released memory starts another job only beside the room for two to grow back", async () => {
+test("released memory starts another job only beside the room for one to grow back and another to take back what it released", async () => {
   sample(931);
   const big = ["make a","make b"].map(prompt => command({prompt,memory:"auto"}));
   await ready(h, ["a"], {...NEW,memAvailMb:30000});
@@ -690,7 +690,7 @@ test("released memory starts another job only beside the room for two to grow ba
   await run(11,need-1,[6000,6000]);
   await run(10,need-1,[400,400]);
   expect(thread(small).state).toBe("queued");
-  expect(h.sched.queue([]).queued[0]!.waiting).toBe(`a: memory ${need-1-400} MB free, needs 1164+2048+15184 for up to 2 jobs to grow`);
+  expect(h.sched.queue([]).queued[0]!.waiting).toBe(`a: memory ${need-1-400} MB free, needs 1164+2048+15184 as room to grow`);
   await run(0.5,need,[400,400]);
   expect(thread(small).state).toBe("running");
   // Both grow back to their whole caps: the small job's estimate and the reserve are still there, and nothing more starts.
@@ -699,17 +699,17 @@ test("released memory starts another job only beside the room for two to grow ba
   expect(thread(next).state).toBe("queued");
 });
 
-test("jobs served from the cache share a host, which keeps room for two of them to miss it", async () => {
+test("jobs served from the cache share a host, which keeps room for one of them to miss it", async () => {
   sample(1600);
   const jobs = [1,2,3,4].map(() => command({memory:"auto"}));
-  await ready(h, ["a"], {...NEW,memAvailMb:2048 + 3*2000 + 2*6192});
+  await ready(h, ["a"], {...NEW,memAvailMb:2048 + 3*2000 + 6192});
   expect(jobs.map(id => thread(id).state)).toEqual(["running","running","running","queued"]);
-  expect(JSON.stringify(h.sched.queue([]))).toContain("needs 2000+2048+12384 for up to 2 jobs to grow");
-  // Two miss and take their whole caps: the room was there, and nothing more starts.
-  charge(2048 + 1000, jobs.slice(0,3), [1000,8192,8192]);
+  expect(JSON.stringify(h.sched.queue([]))).toContain("needs 2000+2048+6192 as room to grow");
+  // One misses and takes its whole cap: the room was there, and nothing more starts.
+  charge(2048 + 2*1000, jobs.slice(0,3), [1000,1000,8192]);
   await h.sched.tick();
   expect(thread(jobs[3]!).state).toBe("queued");
-  expect(h.sched.snapshot().get("a")!.reserved).toBe(1000);
+  expect(h.sched.snapshot().get("a")!.reserved).toBe(2000);
 });
 
 test("the growth room never keeps a job from a host it fits alone, and later jobs cannot overtake it there", async () => {
@@ -731,26 +731,102 @@ test("the growth room never keeps a job from a host it fits alone, and later job
   }
 });
 
-test("a job beside one other starts when both caps fit", async () => {
-  sample(931);
-  await ready(h, ["a"], {...NEW,memAvailMb:2*8192 + 2048});
-  const jobs = [1,2,3].map(() => command({memory:"auto"}));
-  await agrees(h);
-  expect(jobs.map(id => thread(id).state)).toEqual(["running","running","queued"]);
+test("beside the most one job may grow, a host keeps what one other released, and nothing for one that released nothing", async () => {
+  const g = (growth:number, released = 0) => ({growth,released});
+  expect(growthRoom([])).toBe(0);
+  expect(growthRoom([g(6000),g(5000),g(4000)])).toBe(6000);
+  expect(growthRoom([g(3000,700),g(6000),g(5000,400)])).toBe(6700);
+  expect(growthRoom([g(6000,900)])).toBe(6000);   // what it released is part of what it may grow
+  expect(growthRoom([g(6000,900),g(6000)])).toBe(6900);
+
+  // The same through the scheduler: the first job peaked at 5000 and uses 2000 now, the second never passed 1000.
+  sample(1600);
+  const jobs = [command({prompt:"make new",memory:"auto"}), command({memory:"auto"})];
+  await ready(h, ["a"], {...NEW,memAvailMb:60000});
+  const run = (use:number[]) => { let c; for (let i = 0; i < 22; i++) { h.advance(30_000); c = charge(60000,jobs,[5000,1000],use); } return c; };
+  expect(run([5000,1000])).toEqual({mb:[7500,1500],growth:6692});   // charged 1.5 x 5000, as by its peak: nothing released
+  expect(run([2000,1000])).toEqual({mb:[3000,1500],growth:6692 + 4500});
+
+  // A start, a hold and a follow-up all keep that room; an untouched second job would leave them 4500 more.
+  const s = h.sched.snapshot().get("a")!, start = command({memory:"auto"}), any = h.sched as any;
+  const own = {...s,growth:s.growth.map((x) => ({...x,released:0}))}, est = {mb:2000,minMb:1000,capMb:8192,cpu:0};
+  const at = (slot:typeof s, free:number) => ({...slot,run:0,last:0,cpu:0,hb:{...s.hb,probe:{...s.hb.probe,memAvailMb:s.reserved + free}}});
+  const need = 2000 + 2048 + 6692;
+  expect(any.fit(thread(start),est,at(s,need + 4499))).toBe(`memory ${need + 4499} MB free, needs 2000+2048+${6692 + 4500} as room to grow`);
+  expect(any.fit(thread(start),est,at(s,need + 4500)).mb).toBe(2000);
+  expect(any.fit(thread(start),est,at(own,need)).mb).toBe(2000);
+  const turn = {...thread(start),runner:"claude",mem_min:null};
+  expect([s,own].map(x => any.fit(turn,est,at(x,2048 + 6692 + 4500 + 1500),0,true).mb)).toEqual([1500,2000]);
+  // The hold began when only a third job ran; these two are still there when that one ends.
+  const held = (x:typeof s) => any.holdFor(thread(start),est,[{...at(x,20000),releases:new Map([
+    ...[...x.releases].map(([k,r],i) => [k,{...r,...x.growth[i]}] as const), ["old",{mb:8192,growth:0,released:0,cpu:0,thread:start,started:h.clock.t}]])}],
+    {host:"a",thread:start,baseline:["old"]}).spare;
+  expect(held(own)).toBe(20000 + 8192 - need);
+  expect(held(own) - held(s)).toBe(4500);
 });
 
-test("a hold lends nothing to a job whose growth would keep the holder out", async () => {
+test("no start ever needs more free memory than with every job charged by its peak and room for one to grow", async () => {
+  let x = 7; const rnd = (n:number) => (x = (x * 48271) % 2147483647) % n;
+  const jobs = [1,2,3,4,5].map(i => command({memory:"auto",prompt:`make v${i}`}));
+  await ready(h, ["a"], {...NEW,memAvailMb:200000,cores:64});
+  expect(jobs.map(id => thread(id).state)).toEqual(jobs.map(() => "running"));
+  let less = 0, same = 0;
+  for (let round = 0; round < 60; round++) {
+    h.sched = new Scheduler(h.db, h.cfg, h.agent, h.reports, () => h.clock.t);
+    const began = h.clock.t, est = jobs.map(() => 600 + rnd(7593)), hold = jobs.map(() => rnd(5) === 0), peaks = jobs.map(() => 0);
+    jobs.forEach((id,i) => {
+      h.db.run("UPDATE turns SET est_mb=?, mem_max=8192, mem_peak=0, started=? WHERE thread=?", est[i]!, began, id);
+      h.db.run("UPDATE threads SET hold_mem=? WHERE id=?", hold[i] ? 1 : null, id);
+    });
+    for (const phase of [1,2]) {
+      const use = jobs.map(() => 100 + rnd(rnd(2) ? 8000 : 1500));
+      for (let beat = 0; beat < 24; beat++) {
+        h.advance(30_000);
+        use.forEach((mb,i) => peaks[i] = Math.max(peaks[i]!,mb));
+        charge(200000,jobs,peaks,use);
+        const s = h.sched.snapshot().get("a")!, own = rnd(8192);
+        const asks = s.reserved + growthRoom([...s.growth,{growth:own,released:0}]);
+        const before = jobs.map((_,i) => peaks[i]! > est[i]! ? 8192 : !hold[i] && h.clock.t - began >= 5*MIN ? Math.min(est[i]!,Math.ceil(1.5*peaks[i]!)) : est[i]!);
+        const asked = before.reduce((n,mb,i) => n + Math.max(0,mb - use[i]!),0) + Math.max(own,...before.map(mb => 8192 - mb));
+        expect(asks).toBeLessThanOrEqual(asked);
+        if (s.growth.every(g => !g.released)) { expect(asks).toBe(asked); same++; } else if (asks < asked) less++;
+      }
+    }
+  }
+  expect(Math.min(less,same)).toBeGreaterThan(100);   // both kinds came up
+});
+
+test("a hold lends to a job whose growth the holder's own room already covers", async () => {
   sample(1600);
   h.db.run("UPDATE threads SET size='heavy' WHERE id=?", sample(1600));
   sample(1600);
   const big = command({prompt:"make big"});
   await ready(h, ["a"], {...NEW,memAvailMb:25000});
   // Beside big 16808 is free: the heavy one needs 2000+2048+14384, the small one 2000+2048+6192. Started now, the small one
-  // would still be there when big ends, and the heavy one needs 24624+2000 beside it.
-  const heavy = command({memory:"auto",size:"heavy"}), small = command({memory:"auto"}), fixed = command({memory:"1G",prompt:"make small"});
+  // would still be there when big ends, and the heavy one needs 18432+2000 beside it.
+  const heavy = command({memory:"auto",size:"heavy"}), small = command({memory:"auto"}), large = command({memory:"5G",prompt:"make large"});
   await agrees(h);
-  expect([big,heavy,small,fixed].map(id => thread(id).state)).toEqual(["running","queued","queued","running"]);
-  expect(h.sched.queue([]).queued.find(q => q.id === small)!.waiting).toBe(`a: held for ${heavy}`);
+  expect([big,heavy,small,large].map(id => thread(id).state)).toEqual(["running","queued","running","queued"]);
+  expect(h.sched.queue([]).queued.find(q => q.id === large)!.waiting).toBe(`a: held for ${heavy}`);
+});
+
+test("a hold lends nothing to a job whose growth would keep the holder out", async () => {
+  sample(1600);
+  const big = command({prompt:"make big"});
+  await ready(h, ["a"], {...NEW,memAvailMb:25000});
+  // When big ends, 25000-16384-2048 = 6568 is spare beside the holder: enough for 4096 fixed, not for 2000 that may grow 6192.
+  const holder = command({memory:"16G",prompt:"make holder"}), small = command({memory:"auto"}), fixed = command({memory:"4G",prompt:"make fixed"});
+  await agrees(h);
+  expect([big,holder,small,fixed].map(id => thread(id).state)).toEqual(["running","queued","queued","running"]);
+  expect(h.sched.queue([]).queued.find(q => q.id === small)!.waiting).toBe(`a: held for ${holder}`);
+});
+
+test("a job started in the same tick already counts toward the growth room", async () => {
+  sample(1600);
+  const first = command({memory:"auto"}), fixed = command({memory:"1G",prompt:"make fixed"});
+  await ready(h, ["a"], {...NEW,memAvailMb:2048 + 2000 + 6192 + 1023});
+  expect([first,fixed].map(id => thread(id).state)).toEqual(["running","queued"]);
+  expect(h.sched.queue([]).queued[0]!.waiting).toContain("needs 1024+2048+6192 as room to grow");
 });
 
 test("a held job's own growth is not lent, and a follow-up is trimmed to what the growth leaves", async () => {
@@ -763,9 +839,9 @@ test("a held job's own growth is not lent, and a follow-up is trimmed to what th
   await agrees(h);
   expect([big,learned,small,large].map(id => thread(id).state)).toEqual(["running","queued","running","queued"]);
   const s = h.sched.snapshot().get("a")!, t = {...thread(learned),runner:"claude" as const,mem_min:null};
-  const fit = (growth:number[]) => (h.sched as any).fit(t, {mb:4000,minMb:1000,cpu:0}, {...s,hb:{...s.hb,probe:{...s.hb.probe,memAvailMb:s.reserved+6688}},growth,run:0,last:0}, 0, true);
+  const fit = (growth:{growth:number;released:number}[]) => (h.sched as any).fit(t, {mb:4000,minMb:1000,cpu:0}, {...s,hb:{...s.hb,probe:{...s.hb.probe,memAvailMb:s.reserved+6688}},growth,run:0,last:0}, 0, true);
   expect(fit([]).mb).toBe(4000);
-  expect(fit([1500,500]).mb).toBe(2640);
+  expect(fit([{growth:1500,released:0},{growth:900,released:500}]).mb).toBe(2640);
 });
 
 test("an OOM invalidates a sparse low estimate even after an idle night", () => {
