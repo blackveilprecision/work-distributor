@@ -15,7 +15,7 @@ let snap: Snapshot = { view: null, error: null };
 
 async function loadSteps(id: string) {
   try { steps.set(id, await orcaApi.plugin.request("steps", { id })); }
-  catch { if (!Array.isArray(steps.get(id))) steps.set(id, "Could not read its steps."); }
+  catch { if (!Array.isArray(steps.get(id))) steps.set(id, "Steps unavailable"); }
   render();
 }
 
@@ -41,7 +41,7 @@ function threadRow(t: Running) {
       el("div", "line", el("span", "name cut", t.name), state && el("span", `right small ${t.quiet || t.paused ? "warning" : "dim"}`, state), el("span", "right small dim", ago(t.startedAt))),
       el("div", "line small dim", el("span", "cut", facts(t.repo, t.step)), mem)),
     open.has(t.id) && el("div", "more small",
-      fact("Memory cap", known(m.cap)), m.peak !== null && fact("Memory peak", gb(m.peak)),
+      fact("Memory cap", known(m.cap)), m.peak !== null && fact("Peak", gb(m.peak)),
       el("div", "dim wrap", facts(t.runner, t.id, `from ${t.caller}`)),
       ...(Array.isArray(s) ? s.map((x) => el("div", "line", el("span", x.text.startsWith("↳") ? "dim wrap" : "wrap", x.text), el("span", "right mono dim", x.at ? ago(x.at) : "")))
         : [el("div", "dim", s ?? "Loading steps…")])));
@@ -72,10 +72,10 @@ function memory(h: Host, old: boolean): Child[] {
 function hostDetail(h: Host) {
   const m = h.memory;
   return el("div", "more small", h.reason && el("div", "wrap", h.reason),
-    ...(m ? [...(h.brief ? [el("div", "", memoryLine(m).join(" · "))] : []), fact("Used by wd's threads", known(m.wdUsed)), fact("Reserved, used or not", known(m.charged)),
-      fact("Kept free: reserve", known(m.reserve)), fact("Kept free: room to grow", known(m.growth)),
-      fact("Cores requested", `${h.requested} of ${h.cores}`), fact("Disk free", `${h.diskFreeGb === null ? "" : `${Math.round(h.diskFreeGb)} GB · `}${Math.round(h.diskFreePct)}%`, h.diskTone === "ok" ? "" : h.diskTone)]
-      : [el("div", "dim", "No memory, core or disk reading")]),
+    ...(m ? [...(h.brief ? [el("div", "", memoryLine(m).join(" · "))] : []), fact("Threads used", known(m.wdUsed)), fact("Threads reserved", known(m.charged)),
+      fact("Safety margin", known(m.reserve)), fact("Room to grow", known(m.growth)),
+      fact("Cores", `${h.requested} of ${h.cores}`), fact("Disk free", `${h.diskFreeGb === null ? "" : `${Math.round(h.diskFreeGb)} GB · `}${Math.round(h.diskFreePct)}%`, h.diskTone === "ok" ? "" : h.diskTone)]
+      : [el("div", "dim", "No readings")]),
     h.idle > 0 && fact("Idle worktrees", String(h.idle)));
 }
 function hostCard(h: Host) {
@@ -87,7 +87,7 @@ function hostCard(h: Host) {
       h.note && el("div", "small wrap", h.note),
       ...(h.brief ? [] : memory(h, old)),
       h.live && h.diskTone !== "ok" && el("div", `small ${h.diskTone}`, `Disk ${Math.round(h.diskFreePct)}% free`),
-      h.live && h.checksFail.length > 0 && el("div", "small warning wrap", `Setup check fails for ${h.checksFail.join(", ")}`)),
+      h.live && h.checksFail.length > 0 && el("div", "small warning wrap", `Setup check fails: ${h.checksFail.join(", ")}`)),
     open.has(key) && hostDetail(h),
     h.threads.length > 0 && el("div", "threads", ...h.threads.map(threadRow)));
 }
@@ -98,7 +98,7 @@ function body(v: View): Child[] {
   return [
     alerts.length > 0 && section("Needs attention", null, ...alerts.map((a) => el("div", `card alert ${a.tone}`, el("p", "name", a.title), el("p", "small dim wrap", a.body)))),
     section("Hosts", null, legend, ...v.hosts.map(hostCard)),
-    v.waiting.length > 0 && section("Waiting", v.waiting.length + v.moreWaiting, ...v.waiting.map(waitingCard), v.moreWaiting > 0 && el("p", "small dim", `and ${v.moreWaiting} more in wd queue`)),
+    v.waiting.length > 0 && section("Waiting", v.waiting.length + v.moreWaiting, ...v.waiting.map(waitingCard), v.moreWaiting > 0 && el("p", "small dim", `${v.moreWaiting} more in wd queue`)),
     v.accounts.length > 0 && section("Accounts", null, el("div", "card stack", ...v.accounts.filter((a) => !well.includes(a)).map((a) => el("div", "",
       el("div", "line", el("span", "cut", a.name), a.heldUntil ? el("span", "right small warning", `held until ${clock(a.heldUntil)}`)
         : a.ok.length ? el("span", "right small ok", "OK") : el("span", "right small danger", "not usable")),

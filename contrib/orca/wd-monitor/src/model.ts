@@ -78,9 +78,9 @@ export function splitReasons(waiting: string, hosts: string[]): { host: string; 
 
 // The coordinator's reasons that clear by themselves, in plain words; "on" is followed by the host.
 const PLAIN: [RegExp, string, boolean][] = [
-  [/^frozen$/, "wd is frozen", false], [/^project paused$/, "Project is paused", false], [/^usage-limit hold/, "Waiting for a usage limit to reset", false],
-  [/^memory /, "Waiting for memory", true], [/^(cpu |load |\d+ paused turn)/, "Waiting for CPU", true], [/^full /, "Waiting for a free slot", true],
-  [/^held for /, "Waiting behind another thread", true], [/^waiting for a heartbeat/, "Waiting for a heartbeat", true], [/^doctor not run yet$/, "Waiting for the setup check", true], [/^off /, "Waiting for the off hours to end", true],
+  [/^frozen$/, "wd is frozen", false], [/^project paused$/, "Project paused", false], [/^usage-limit hold/, "Usage limit reached", false],
+  [/^memory /, "Needs memory", true], [/^(cpu |load |\d+ paused turn)/, "Needs CPU", true], [/^full /, "Needs a slot", true],
+  [/^held for /, "Behind another thread", true], [/^waiting for a heartbeat/, "No new heartbeat", true], [/^doctor not run yet$/, "No setup check yet", true], [/^off /, "Off hours", true],
 ];
 /** One short reason for the whole thread; the reasons of each host are in the detail. */
 export function shortReason(why: { host: string; why: string }[], stuck: boolean): string {
@@ -91,7 +91,7 @@ export function shortReason(why: { host: string; why: string }[], stuck: boolean
     const hosts = why.filter((r) => re.test(r.why)).map((r) => r.host).filter(Boolean);
     if (why.some((r) => re.test(r.why))) return !on || !hosts.length ? text : `${text} on ${hosts.length > 2 ? `${hosts.length} hosts` : hosts.join(" or ")}`;
   }
-  if (!one) return "Waiting for a host to come back";
+  if (!one) return "Needs a host to come back";
   return !one.host ? one.why[0]!.toUpperCase() + one.why.slice(1) : /^(draining|lost|asleep|refused|closed)$/.test(one.why) ? `${one.host} is ${one.why}` : `${one.host}: ${one.why}`;
 }
 
@@ -121,16 +121,16 @@ export function buildView(q: QueueView, o: Options, now: number): View {
     if (h.releaseFailed?.length) alert(`release:${h.name}`, "warning", `${plural(h.releaseFailed.length, "worktree")} on ${h.name} could not be removed`, h.releaseFailed[0]!, false);
     const until = (t?: number | null) => (t ? ` until ${clock(t, now)}` : "");
     const [tone, state, why]: [Host["tone"], string, string] =
-      away ? ["off", "Off", `Scheduled off ${h.schedule!.off}`]
+      away ? ["off", "Off", `Off ${h.schedule!.off}`]
       : h.state === "lost" ? ["danger", "Lost", reason]
       : h.state === "refused" ? ["danger", "Refused", reason]
       : !live ? ["off", h.state === "asleep" ? "Asleep" : "Closed", reason]
-      : h.draining ? ["warning", `Draining${until(h.drainUntil)}`, "Starts nothing new"]
+      : h.draining ? ["warning", `Draining${until(h.drainUntil)}`, "No new work"]
       : h.reservedFor ? ["warning", "Reserved", `For ${h.reservedFor}${until(h.reservedUntil)}`]
-      : h.paused ? ["warning", "Overloaded", `${plural(h.paused, "turn")} paused until the CPU frees up`]
-      : off.has(h.name) ? ["off", "Off hours", `Scheduled off ${h.schedule!.off}`]
+      : h.paused ? ["warning", "Overloaded", `${plural(h.paused, "turn")} paused for CPU`]
+      : off.has(h.name) ? ["off", "Off hours", h.schedule!.off]
       : ["ok", "OK", ""];
-    const note = state === "Refused" || state === "Reserved" ? why : live && floor ? "Too little disk to start anything new" : "";
+    const note = state === "Refused" || state === "Reserved" ? why : live && floor ? "Too little disk for new work" : "";
     return { name: h.name, live, note, brief: !live && !h.threads.length && !note, seenAt: h.lastSeenAt ?? null, memory: memoryOf(h), threads: threadsOn(h), tone, state, reason: note === why ? "" : why, running: h.threads.length, paused: h.paused, cores: h.cores, requested: h.cpuRequested,
       diskFreePct: h.diskFreePct, diskFreeGb: h.diskFreeGb, diskTone: floor ? "danger" : low ? "warning" : "ok", idle, checksFail: h.doctorFailed.map(repoName) };
   });
@@ -161,12 +161,12 @@ export function buildView(q: QueueView, o: Options, now: number): View {
   if (q.accountHolds["@codex"]) accounts.push({ name: "Codex login", heldUntil: q.accountHolds["@codex"], ok: [], problems: [] });
   const claude = accounts.filter((a) => a.name !== "Codex login"), held = claude.filter((a) => a.heldUntil), next = Math.min(...held.map((a) => a.heldUntil!));
   const none = held.length > 0 && claude.every((a) => a.heldUntil || !a.ok.length);
-  if (none) alert("accounts", "danger", "No Claude account is usable", `Every one is held or has a problem. The first comes back at ${clock(next, now)}.`);
+  if (none) alert("accounts", "danger", "No Claude account is usable", `All are held or have a problem. First back at ${clock(next, now)}.`);
 
   if (q.freeze) alert("freeze", "info", "wd is frozen", `${q.freeze.note ?? "No new turn starts"}${q.freeze.until ? `, until ${clock(q.freeze.until, now)}` : ""}.`);
   for (const n of q.notices ?? []) alert(`notice:${n.slice(0, 60)}`, "warning", n.startsWith("PAUSED") ? "Project paused" : "Coordinator notice", n, false);
   const unread = q.silentCallers.filter((c) => c.caller.startsWith("orca-"));
-  if (unread.length) alert("unread", "info", `${plural(unread.reduce((n, c) => n + c.unacked, 0), "unread report")} in ${plural(unread.length, "Orca chat")}`, "The oldest in each has waited over 30 minutes.");
+  if (unread.length) alert("unread", "info", `${plural(unread.reduce((n, c) => n + c.unacked, 0), "unread report")} in ${plural(unread.length, "Orca chat")}`, "The oldest in each is over 30 minutes old.");
   const rank = { danger: 0, warning: 1, info: 2 };
   alerts.sort((a, b) => rank[a.tone] - rank[b.tone]);
 
