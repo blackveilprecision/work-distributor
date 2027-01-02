@@ -19,6 +19,7 @@ describe("systemd launch (argument building only)", () => {
     const a = systemdRunArgs({ unit: "wd-t1-3-2", dir: "/d/turns/t1-3-2", cwd: "/d/wt/t1", memoryMb: 2048, seconds: 600 });
     expect(a).toEqual(["--user", "--quiet", "--unit=wd-t1-3-2", "-p", "MemoryMax=2048M", "-p", "RuntimeMaxSec=600", "-p", "TimeoutStopSec=10", "--working-directory=/d/wt/t1", "/bin/bash", "/d/turns/t1-3-2/run.sh"]);
     expect(a).not.toContain("--collect");
+    expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0, agentTurn: true })).toContain("OOMPolicy=continue");
     expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0 })).toContain("RuntimeMaxSec=infinity");
     expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0, cpuQuota: 2.5 })).toContain("CPUQuota=250%");
     expect(systemdRunArgs({ unit: "u", dir: "/d", cwd: "/c", memoryMb: 1, seconds: 0 }).join(" ")).not.toMatch(/CPUQuota|CPUWeight/);
@@ -44,6 +45,10 @@ describe("systemd launch (argument building only)", () => {
     expect(classify(null, null, "timeout", "pgroup").kind).toBe("timeout");
     expect(classify(null, 137, null, "pgroup").kind).toBe("oom");
     expect(classify(null, 137, null, "systemd").kind).toBe("exited");
+    const ended = u("inactive", "success");   // OOMPolicy=continue: only run.sh's own note tells that the session was killed for memory
+    expect(classify(ended, 137, null, "systemd", true)).toEqual({ kind: "oom", exitCode: 137 });
+    expect(classify(ended, 137, "killed", "systemd", true).kind).toBe("killed");
+    expect(classify(ended, 137, "finished", "systemd", true).kind).toBe("exited");
   });
 });
 
@@ -139,7 +144,8 @@ describe("run script and environment", () => {
     const s = runScript("/d/x y", "/bin/claude", ["-p"]);
     expect(s).toContain(`JOB='/d/x y'`);
     expect(s).toContain(`env -i /bin/sh -c '. "$0"; exec "$@"' "$JOB/env.sh" '/bin/claude' '-p' < "$JOB/prompt.txt" > "$JOB/out.jsonl" 2> "$JOB/err.log"`);
-    expect(s).toContain(`echo $? > "$JOB/exit.tmp"\nmv "$JOB/exit.tmp" "$JOB/exit"`);
+    expect(s).toContain(`echo $? > "$JOB/exit.tmp"\n`);
+    expect(s).toEndWith(`\nmv "$JOB/exit.tmp" "$JOB/exit"\n`);
   });
 
   test("a stream run reads in.jsonl as it grows and ends with its exit code when closeInput kills the tail", async () => {

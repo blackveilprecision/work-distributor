@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compiled, replaceBinary, wantUpdate } from "../../src/agent/update";
-import { newer, VERSION } from "../../src/shared/version";
+import { knowsWatchdog, newer, VERSION } from "../../src/shared/version";
 
 let stops: (() => void)[] = [];
 afterEach(() => { stops.forEach((f) => f()); stops = []; });
@@ -22,6 +22,10 @@ test("versions compare numerically", () => {
   expect(newer("0.1.9", "0.2.0")).toBe(false);
 });
 
+test("only a release that does not know command watchdogs waits for them", () => {
+  expect(["", "0.4.90", "0.4.91", "0.4.93", "0.5.0"].map(knowsWatchdog)).toEqual([false, false, true, true, true]);
+});
+
 test("only a compiled wd updates itself", () => {
   expect(compiled("/home/u/.bun/bin/bun")).toBe(false);
   expect(compiled("/home/u/.local/bin/wd")).toBe(true);
@@ -31,7 +35,8 @@ test("an agent takes the version it is told, down as well as up, and none when t
   const exe = "/home/u/.local/bin/wd";
   expect(wantUpdate("999.0.0", 0, exe)).toBe(true);
   expect(wantUpdate("0.0.1", 0, exe)).toBe(true);
-  expect(wantUpdate("0.0.1", 60_000, exe)).toBe(false);   // tried a minute ago
+  expect(wantUpdate("0.0.1", 59_999, exe)).toBe(false);   // tried less than a minute ago
+  expect(wantUpdate("0.0.1", 60_000, exe)).toBe(true);
   expect(wantUpdate(VERSION, 0, exe)).toBe(false);
   expect(wantUpdate(undefined, 0, exe)).toBe(false);
 });

@@ -10,7 +10,7 @@ import { checkVerdict } from "../shared/verdict";
 import { steps } from "./steps";
 import { parseResult, USAGE_LIMIT } from "../shared/result";
 import { category, SAMPLE_MS } from "./usage";
-import { newer, VERSION } from "../shared/version";
+import { knowsWatchdog, newer, VERSION } from "../shared/version";
 
 export class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 
@@ -613,8 +613,7 @@ export class Scheduler {
     const frozen = !!this.freeze(), trim = p.diskTotalBytes && !(frozen && newer("0.4.82", hb.agentVersion ?? "0"));
     const to = this.db.meta(`update:${hb.host}`);
     if (to && to === hb.agentVersion) this.db.run("DELETE FROM meta WHERE k=?", `update:${hb.host}`);
-    // An older agent would enforce the original wall-clock limit on recovery.
-    const defer = to && (hb.units.some(u => u.running && u.extendable) ||
+    const defer = to && !knowsWatchdog(to) && (hb.units.some(u => u.running && u.extendable) ||
       this.db.get("SELECT 1 FROM turns WHERE host=? AND ended IS NULL AND command_start IS NOT NULL LIMIT 1", hb.host));
     return { stop, ...(extend.length ? { extend } : {}), ...(to && to !== hb.agentVersion && !defer ? { update: to, version: to } : {}), ...(trim ? { diskFloorBytes: diskFloor(p, this.cfg.floors) } : {}), ...(frozen ? { frozen } : {}),
       ...(state === "ok" ? this.pace(hb.host, p, hb.units) : {}) };

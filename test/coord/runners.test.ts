@@ -365,6 +365,15 @@ test("updates wait through pending and confirmed extensions, including rollback 
   expect(beat().update).toBe("0.4.90");
 });
 
+test("an update to a release that knows command watchdogs does not wait for running commands", async () => {
+  const id = command({ maxTime: "30s" }), startedAt = stamp(h.clock.t);
+  await ready(h, ["a"], NEW);
+  h.db.setMeta("prev:a", "0.4.91");
+  h.sched.update("a", true);
+  const units = [{ thread: id, epoch: 1, turn: 1, running: true, cpuMs: 0, memPeakMb: 1, extendable: { elapsedMs: 0, startedAt, maxSec: 30 } }];
+  expect(h.sched.onHeartbeat(hb("a", { ...NEW, units })).update).toBe("0.4.91");
+});
+
 test("extensions respect actual time to shutdown across spring forward and whole days", async () => {
   h.clock.t = Date.parse("2026-03-08T06:30:00Z");
   const id = command({ maxTime: "10m" });

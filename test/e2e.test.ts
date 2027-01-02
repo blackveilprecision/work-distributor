@@ -3,12 +3,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { Report, ThreadView } from "../src/shared/types";
+import { VERSION } from "../src/shared/version";
 
 const ROOT = join(import.meta.dir, "..");
 const MAIN = join(ROOT, "src/main.ts");
@@ -47,8 +48,8 @@ const dbEvents = (id: string): string[] => {
   const d = new Database(dbFile, { readonly: true });
   try { return (d.query(`SELECT line FROM events WHERE thread=? AND turn=1 ORDER BY "offset"`).all(id) as { line: string }[]).flatMap((r) => JSON.parse(r.line) as string[]); } finally { d.close(); }
 };
-const startAgent = () => {
-  const p = Bun.spawn([process.execPath, MAIN, "agent", "--config", agentCfg], { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+const startAgent = (wd = [process.execPath, MAIN], env: Record<string, string> = {}) => {
+  const p = Bun.spawn([...wd, "agent", "--config", agentCfg], { env: { ...process.env, ...env }, stdout: "ignore", stderr: "ignore", stdin: "ignore" });
   procs.push(p);
   return p;
 };
@@ -267,3 +268,43 @@ test.skipIf(process.platform !== "linux")("extend survives agent recovery and ru
   expect(readFileSync(marker, "utf8")).toBe("run\n");
   expect(await view(id)).toMatchObject({ runtime: { maxSec: 20, pending: false } });
 }, 60_000);
+
+// Only a compiled wd updates itself, so both releases are real binaries: this source, and a copy of it that calls itself 0.0.1.
+test.skipIf(process.platform !== "linux")("an agent updates while a command runs, which runs once and reports after it", async () => {
+  const old = join(root, "old"), exe = join(root, "bin/wd"), release = join(root, "release-wd"), marker = join(root, "update-runs");
+  cpSync(join(ROOT, "src"), join(old, "src"), { recursive: true });
+  symlinkSync(join(ROOT, "node_modules"), join(old, "node_modules"));
+  writeFileSync(join(old, "package.json"), readFileSync(join(ROOT, "package.json"), "utf8").replace(/"version": "[^"]+"/, '"version": "0.0.1"'));
+  sh(old, process.execPath, "build", "--compile", "src/main.ts", "--outfile", exe);
+  sh(ROOT, process.execPath, "build", "--compile", "src/main.ts", "--outfile", release);
+  let downloads = 0;
+  const server = Bun.serve({ port: 0, fetch: (req) => {
+    if (new URL(req.url).pathname !== `/v${VERSION}/wd-linux-${process.arch}`) return new Response("no", { status: 404 });
+    downloads++;
+    return new Response(Bun.file(release));
+  } });
+  try {
+    const env = { WD_RELEASES: `http://127.0.0.1:${server.port}` };
+    agent.kill("SIGTERM");
+    await agent.exited;
+    agent = startAgent([exe], env);
+    const version = async () => (await api("GET", "/hosts")).find((h: any) => h.name === "h1").agentVersion;
+    await until(async () => (await version()) === "0.0.1", 15_000, "the old release");
+    const submission = await cli({ WD_TOKEN: "test-operator" }, "submit", "o/r", `echo run >> '${marker}'; until [ -e '${marker}.go' ]; do sleep 0.2; done; echo finished`,
+      "--runner", "command", "--memory-override", "256M", "--memory-reason", "bounded update test", "--max-time", "2m");
+    expect(submission.code).toBe(0);
+    const { id } = JSON.parse(submission.out);
+    await until(async () => existsSync(marker) && (await view(id)).runtime?.maxSec === 120, 30_000, "the command under its watchdog");
+    await api("PUT", "/hosts/h1/update", {});
+    expect(await Promise.race([agent.exited, Bun.sleep(30_000).then(() => "still up")])).toBe(0);
+    agent = startAgent([exe], env);   // as systemd does
+    await until(async () => (await version()) === VERSION, 15_000, "the new release");
+    expect(await view(id)).toMatchObject({ state: "running", epoch: 1 });
+    expect(await reportsOf(id)).toEqual([]);
+    writeFileSync(`${marker}.go`, "");
+    await until(async () => (await reportsOf(id)).length, 30_000, "command report");
+    expect(await reportsOf(id)).toMatchObject([{ state: "done", exitCode: 0, message: "finished\n" }]);
+    expect(readFileSync(marker, "utf8")).toBe("run\n");
+    expect(downloads).toBe(1);
+  } finally { server.stop(true); }
+}, 180_000);

@@ -5,7 +5,7 @@ import { chmodSync, copyFileSync, linkSync, renameSync, rmSync, writeFileSync } 
 import { basename } from "node:path";
 import { releaseUrl, VERSION } from "../shared/version";
 
-const RETRY_MS = 10 * 60 * 1000;
+const RETRY_MS = 60 * 1000;
 const tried = new Map<string, number>();
 
 // Only a compiled wd replaces itself; an agent run from source has bun as its executable.
