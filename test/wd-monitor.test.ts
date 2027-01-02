@@ -89,6 +89,9 @@ test("waiting work gives one short reason in plain words", () => {
     [kind]: [kind === "queued" ? queued("t1", w) : { ...queued("t1", w), texts: ["more"] }] }), OPTS, NOW).waiting[0]!.short;
   expect(short(null)).toBe("Starts next");
   expect(short("worker-a: memory 900 MB free, needs 8000+2048; worker-b: draining")).toBe("Needs memory on worker-a");
+  const both = "memory 900 MB free, needs 8000+2048, and cpu 8 of 8 cores requested, needs 2";
+  expect(short(`worker-a: ${both}; worker-b: draining`)).toBe("Needs memory and CPU on worker-a");
+  expect(short(`worker-a: ${both}; worker-b: memory 900 MB free, needs 8000+2048`)).toBe("Needs memory on worker-a or worker-b");
   expect(short("worker-a: full 4/4; worker-b: full 2/2")).toBe("Needs a slot on worker-a or worker-b");
   expect(short("worker-a: cpu 8 of 8 cores requested, needs 2; worker-b: load 9 > 4; worker-c: 1 paused turn resume first")).toBe("Needs CPU on 3 hosts");
   expect(short("worker-a: lacks label gpu; worker-b: lacks label gpu")).toBe("No host can take it: lacks label gpu");

@@ -457,12 +457,65 @@ test("named history is isolated, rejects early failures, ages outliers and guard
   expect(thread(command({memory:"auto:build"})).mem_mb).toBe(8192);
   for (let i=0; i<10; i++) sample(i ? 2400 : 7000, "auto:build", "exited", "build "+i);
   expect(thread(command({memory:"auto:build"})).mem_mb).toBe(3000);
-  expect(thread(command({memory:"auto:test"})).mem_mb).toBe(8192);
-  expect(thread(command({memory:"auto"})).mem_mb).toBe(8192);
+  expect(thread(command({memory:"auto:test"})).mem_mb).toBe(4096);   // from the repo's runs, not the profile's 3000
+  expect(thread(command({memory:"auto"})).mem_mb).toBe(4096);
   sample(3200, "auto:build", "oom");
   expect(thread(command({memory:"auto:build"})).mem_mb).toBe(4000);
   for (let i=0; i<5; i++) sample(2400, "auto:build");
   expect(thread(command({memory:"auto:build"})).mem_mb).toBe(3000);
+});
+
+const startOf = (o: Record<string, unknown> = {}) => h.sched.estimate(thread(command({memory:"auto",prompt:"make new",...o})));
+const peaksOf = (...peaks: number[]) => peaks.forEach((mb,i) => sample(mb,"32G","exited","make old"+i));
+
+test("a command with no run of its own starts from the repo's recent runs, between 4096 and 8192 MB", () => {
+  peaksOf(3000,3000,3000,4000);
+  expect(startOf()).toMatchObject({mb:8192,memorySource:"cold",memorySamples:0});   // four runs are too few
+  peaksOf(4000);
+  expect(startOf()).toMatchObject({mb:6000,memorySource:"repo",memorySamples:5});
+  expect(startOf({memory:"auto:new"})).toMatchObject({mb:6000,memorySource:"repo"});
+  expect(startOf({size:"heavy"})).toMatchObject({mb:16384,memorySource:"cold"});
+  expect(startOf({repo:"o/app"})).toMatchObject({mb:8192,memorySource:"cold"});
+  peaksOf(20000);
+  expect(startOf().mb).toBe(8192);
+  peaksOf(...Array(20).fill(500));   // only the last 20 count
+  expect(startOf()).toMatchObject({mb:4096,memorySamples:20});
+  sample(2000,"8G","exited","make new");
+  expect(startOf()).toMatchObject({mb:2500,memorySource:"recipe",memorySamples:1});
+});
+
+test("a command killed for memory does not start from the repo's runs, nor does one with a burst", () => {
+  peaksOf(...Array(6).fill(1000));
+  sample(5000,"8G","oom","make new");
+  expect(startOf()).toMatchObject({mb:8192,memorySource:"cold+oom"});
+  h.advance(7*3600_000);
+  expect(startOf().mb).toBe(8192);   // killed below the cold minimum: still counts
+  const burst = command({memory:"auto",prompt:"make burst",memoryBurst:"1G"});
+  expect(thread(burst).mem_mb).toBe(8192);
+  expect(h.sched.estimate(thread(burst)).mb).toBe(8192);
+  expect(startOf({prompt:"make burst"}).mb).toBe(7500);   // the killed run's 5000 MB is among the repo's peaks
+});
+
+test("a command started from the repo's runs keeps the 8192 MB cap, and is charged all of it once it outgrows its charge", async () => {
+  peaksOf(...Array(5).fill(1000));
+  const jobs = ["a","b","c"].map(x => command({memory:"auto",prompt:"make new "+x}));
+  // Two charges, the room for one to grow and the reserve: two start where one did, and the third waits.
+  await ready(h, ["a"], {...NEW,memAvailMb:2*4096 + 4096 + 2048});
+  expect(jobs.map(id => thread(id).state)).toEqual(["running","running","queued"]);
+  expect(jobs.slice(0,2).map(id => [h.db.turn(id,1)!.est_mb, body(id).memoryMaxMb])).toEqual([[4096,8192],[4096,8192]]);
+  expect(charge(20000,jobs.slice(0,2),[4000,4097])).toEqual({mb:[4096,8192],growth:4096});
+});
+
+test("a host that cannot give a cold command its 8192 MB cap takes none, and is not held for one", async () => {
+  peaksOf(...Array(5).fill(1000));
+  const id = command({memory:"auto",prompt:"make new"});
+  await ready(h, ["a"], {...NEW,memAvailMb:8192 + 2048 - 1});
+  const q = h.sched.queue([]).queued[0]!;
+  expect(q.waiting).toBe("a: memory 10239 MB free without wd's jobs, needs 8192+2048");
+  expect(q.holds ?? null).toBeNull();
+  h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb:8192 + 2048}));
+  await agrees(h);
+  expect(body(id).memoryMaxMb).toBe(8192);
 });
 
 test("a near-ceiling OOM leaves a place for the next agent and expires without a successful retry", async () => {

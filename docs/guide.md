@@ -169,7 +169,7 @@ Constrained submissions report `placement.job` and `placement.repository` separa
 
 ### Choosing command memory
 
-Leave memory flags out. WD uses the first successful peak plus 25% headroom, with a 512 MiB minimum. It recognizes common revision and scratch directory changes in the same repository and size. Keep scripts stable and pass the revision separately.
+Leave memory flags out. WD uses the first successful peak plus 25% headroom, with a 512 MiB minimum; before that, what the repository's other commands use (`memorySource` `repo`). It recognizes common revision and scratch directory changes in the same repository and size. Keep scripts stable and pass the revision separately.
 
 ```sh
 wd submit acme/shop "make check" --runner command --ref "$SHA" --once --no-push
