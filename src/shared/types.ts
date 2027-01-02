@@ -165,7 +165,8 @@ export interface Freeze { allow: string[]; since: number; note?: string; until?:
 
 // GET /queue: what waits for a host and what runs where, across every caller.
 // `waiting` says why an entry has not started; null means it starts on the next scheduler tick.
-export interface QueueEntry { id: string; caller: string; repo: string; tag: string | null; host: string | null; since: number; waiting: string | null }
+// title: the first line of the prompt of a thread without a tag. title and runner are absent from older coordinators.
+export interface QueueEntry { id: string; caller: string; repo: string; tag: string | null; title?: string; runner?: Runner; host: string | null; since: number; waiting: string | null }
 export interface QueueView {
   notices?: string[];                                          // GET /notices: paused projects, a database copy that fails
   freeze?: Freeze | null;                                      // absent from coordinators before 0.4.82
@@ -178,8 +179,12 @@ export interface QueueView {
   // Callers whose oldest unacknowledged report is over 30 min old; listening: a report stream or webhook is there for it now.
   silentCallers: { caller: string; unacked: number; oldestUnackedReportSec: number; listening: boolean }[];
   hosts: (HostView & {
-    reservedMb?: number; currentMb?: number;
-    threads: { id: string; caller: string; repo: string; tag: string | null; turn: number; startedAt: number; activity: Step | null;
+    // Memory as placement counts it. memTotalMb - memAvailMb (used, by anything) + reservedMb (promised to running turns, not
+    // used yet) + memReserveMb (floor) + growthMb (room for a running command to grow) + placeableMb = memTotalMb.
+    // placeableMb: what a start can still get; below 0 when the host is over. currentMb: used by wd's turns.
+    // chargedMb: kept for wd's turns in all, used or not. Absent: an older coordinator, or a host never seen.
+    reservedMb?: number; currentMb?: number; chargedMb?: number; memReserveMb?: number; growthMb?: number; placeableMb?: number;
+    threads: { id: string; caller: string; repo: string; tag: string | null; title?: string; runner?: Runner; chargedMb?: number; turn: number; startedAt: number; activity: Step | null;
       cpu: number; currentMb?: number; requestMb?: number; memoryReason?: string; capMb?: number; memPeakMb: number; paused: boolean }[];      // cpu: cores the turn used between its last two heartbeats
     repos: Record<string, string | null>;                      // every repo: why a new thread of it could not start here now, null when it could
   })[];

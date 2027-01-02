@@ -5,16 +5,21 @@ export interface Options { quietMinutes: number; diskPercent: number }
 export type Tone = "danger" | "warning" | "info";
 /** notify: worth a desktop notification; the others only show in the panel. key: the same problem has the same key at every poll. */
 export interface Alert { key: string; tone: Tone; title: string; body: string; notify: boolean }
-export interface Running { id: string; name: string; repo: string; host: string; caller: string; startedAt: number; stepAt: number; step: string; paused: boolean; quiet: boolean }
-export interface Waiting { id: string; name: string; repo: string; since: number; followUp: boolean; reasons: string[]; stuck: boolean; text: string }
+/** Megabytes; null: not known, which is not 0. charged: what wd keeps for it, used or not. */
+export interface ThreadMemory { used: number | null; charged: number | null; cap: number | null; peak: number | null }
+export interface Running { id: string; name: string; repo: string; runner: string; state: string; memory: ThreadMemory; caller: string; startedAt: number; stepAt: number; step: string; paused: boolean; quiet: boolean }
+export interface Waiting { id: string; name: string; repo: string; runner: string; since: number; followUp: boolean; reasons: string[]; stuck: boolean; text: string }
+/** Megabytes, all the coordinator's own numbers; null: not known. unused: reserved for running turns and not used yet. left: below 0 when the host is over. */
+export interface HostMemory { total: number; used: number; wdUsed: number | null; charged: number | null; unused: number | null; reserve: number | null; growth: number | null; left: number | null }
 export interface Host {
+  live: boolean; seenAt: number | null; memory: HostMemory | null; threads: Running[];
   name: string; tone: "ok" | "off" | "warning" | "danger"; state: string; reason: string; running: number; paused: number;
   cores: number; requested: number; diskFreePct: number; diskFreeGb: number | null; diskTone: "ok" | "warning" | "danger"; idle: number; checksFail: string[];
 }
 export interface Account { name: string; heldUntil: number | null; ok: string[]; problems: string[] }
 export interface Idle { host: string; count: number; oldest: number }
 export interface View {
-  at: number; alerts: Alert[]; running: Running[]; waiting: Waiting[]; moreWaiting: number; hosts: Host[]; accounts: Account[]; idle: Idle[]; idleTotal: number;
+  at: number; alerts: Alert[]; running: number; waiting: Waiting[]; moreWaiting: number; hosts: Host[]; accounts: Account[]; idle: Idle[]; idleTotal: number;
   status: { text: string; tone: "neutral" | "warning" | "danger"; tooltip: string };
 }
 /** view is the last good one; error says why there is no newer one. */
@@ -35,6 +40,8 @@ export const ago = (ms: number, now = Date.now()) => {
 };
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const localTimes = (s: string, now: number) => s.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, (t) => clock(Date.parse(t), now));
+/** 0.8 GB, 12 GB; a dash when not known. */
+export const gb = (mb: number | null) => (mb === null ? "–" : `${Math.abs(mb) < 9950 ? +(mb / 1024).toFixed(1) : Math.round(mb / 1024)} GB`);
 const repoName = (r: string) => r.split("/").pop()!;
 
 /** Whether the host is in its daily off-window, or so soon after it that it may still be starting. */
@@ -62,6 +69,17 @@ export function buildView(q: QueueView, o: Options, now: number): View {
   const alerts: Alert[] = [], names = q.hosts.map((h) => h.name), off = new Set(q.hosts.filter((h) => isOff(h.schedule, now)).map((h) => h.name));
   const alert = (key: string, tone: Tone, title: string, body: string, notify = tone !== "info") => alerts.push({ key, tone, title, body: localTimes(body, now), notify });
 
+  const threadsOn = (h: QueueView["hosts"][number]) => h.threads.map((t): Running => {
+    const stepAt = Math.max(t.startedAt, t.activity?.at ?? 0), name = t.tag ?? t.title ?? t.id, live = h.state === "ok";
+    const quiet = live && !t.paused && now - stepAt >= o.quietMinutes * MIN;
+    if (quiet) alert(`quiet:${t.id}:${t.turn}`, "warning", `${name} has gone quiet`, `No new step on ${h.name} for ${ago(stepAt, now)}, running for ${ago(t.startedAt, now)}.`);
+    return { id: t.id, name, repo: repoName(t.repo), runner: t.runner ?? "", state: !live ? "No contact" : t.paused ? "Paused" : quiet ? "Quiet" : "Running", caller: t.caller, startedAt: t.startedAt, stepAt, step: t.activity?.text ?? "", paused: t.paused, quiet,
+      memory: { used: t.currentMb ?? null, charged: t.chargedMb ?? null, cap: t.capMb || null, peak: t.memPeakMb || null } };
+  }).sort((a, b) => a.startedAt - b.startedAt);
+  // A host never seen, or whose probe failed, says 0 MB in total.
+  const memoryOf = (h: QueueView["hosts"][number]): HostMemory | null => (h.memTotalMb ? { total: h.memTotalMb, used: h.memTotalMb - h.memAvailMb, wdUsed: h.currentMb ?? null,
+    charged: h.chargedMb ?? null, unused: h.reservedMb ?? null, reserve: h.memReserveMb ?? null, growth: h.growthMb ?? null, left: h.placeableMb ?? null } : null);
+
   const hosts = q.hosts.map((h): Host => {
     const idle = q.idle.filter((t) => t.host === h.name).length, reason = localTimes(h.reason ?? "", now);
     const floor = Object.values(h.repos).find((w) => w?.startsWith("disk ")), low = h.diskFreePct < o.diskPercent;
@@ -82,24 +100,19 @@ export function buildView(q: QueueView, o: Options, now: number): View {
       : h.paused ? ["warning", "Overloaded", `${plural(h.paused, "turn")} paused until the CPU frees up`]
       : off.has(h.name) ? ["off", "Off hours", `Scheduled off ${h.schedule!.off}`]
       : ["ok", "OK", ""];
-    return { name: h.name, tone, state, reason: why, running: h.threads.length, paused: h.paused, cores: h.cores, requested: h.cpuRequested,
+    return { name: h.name, live, seenAt: h.lastSeenAt ?? null, memory: memoryOf(h), threads: threadsOn(h), tone, state, reason: why, running: h.threads.length, paused: h.paused, cores: h.cores, requested: h.cpuRequested,
       diskFreePct: h.diskFreePct, diskFreeGb: h.diskFreeGb, diskTone: floor ? "danger" : low ? "warning" : "ok", idle, checksFail: h.doctorFailed.map(repoName) };
   });
 
-  const running = q.hosts.flatMap((h) => h.threads.map((t): Running => {
-    const stepAt = Math.max(t.startedAt, t.activity?.at ?? 0), name = t.tag ?? t.id;
-    const quiet = h.state === "ok" && !t.paused && now - stepAt >= o.quietMinutes * MIN;
-    if (quiet) alert(`quiet:${t.id}:${t.turn}`, "warning", `${name} has gone quiet`, `No new step on ${h.name} for ${ago(stepAt, now)}, running for ${ago(t.startedAt, now)}.`);
-    return { id: t.id, name, repo: repoName(t.repo), host: h.name, caller: t.caller, startedAt: t.startedAt, stepAt, step: t.activity?.text ?? "", paused: t.paused, quiet };
-  })).sort((a, b) => a.startedAt - b.startedAt);
+  const running = hosts.reduce((n, h) => n + h.threads.length, 0);
 
   const wait = (e: QueueView["queued"][number] | QueueView["followUps"][number], followUp: boolean): Waiting => {
     const why = e.waiting ? splitReasons(e.waiting, names) : [], by = new Map<string, string[]>();
     for (const { host, why: w } of why) by.set(w, [...(by.get(w) ?? []), host].filter(Boolean));
     const stuck = !followUp && why.length > 0 && !why.some((r) => BUSY.test(r.why) || LATER.test(r.why) || off.has(r.host));
-    const name = e.tag ?? e.id, reasons = [...by].map(([w, on]) => localTimes(on.length ? `${on.join(", ")}: ${w}` : w, now));
+    const name = e.tag ?? e.title ?? e.id, reasons = [...by].map(([w, on]) => localTimes(on.length ? `${on.join(", ")}: ${w}` : w, now));
     if (stuck && now - e.since >= STUCK_MS) alert(`stuck:${e.id}`, "warning", `No host can take ${name}`, reasons.join("; "));
-    return { id: e.id, name, repo: repoName(e.repo), since: e.since, followUp, reasons: reasons.length ? reasons : ["Starts on the next tick"], stuck,
+    return { id: e.id, name, repo: repoName(e.repo), runner: e.runner ?? "", since: e.since, followUp, reasons: reasons.length ? reasons : ["Starts on the next tick"], stuck,
       text: "prompt" in e ? e.prompt : e.texts.join("\n\n") };
   };
   const waiting = [...q.queued.map((e) => wait(e, false)), ...q.followUps.map((e) => wait(e, true))];
@@ -129,7 +142,7 @@ export function buildView(q: QueueView, o: Options, now: number): View {
   const holdText = none ? `no account until ${clock(next, now)}` : held.length === 1 ? `${held[0]!.name} held to ${clock(next, now)}` : held.length ? `${held.length} accounts held` : "";
   const worst = alerts.find((a) => a.tone !== "info");
   return { at: now, alerts, running, waiting: waiting.slice(0, SHOWN), moreWaiting: Math.max(0, waiting.length - SHOWN), hosts, accounts, idle, idleTotal: q.idle.length,
-    status: { text: [`wd ${running.length} running`, `${q.queued.length} queued`, holdText].filter(Boolean).join(" · ").slice(0, 64),
+    status: { text: [`wd ${running} running`, `${q.queued.length} queued`, holdText].filter(Boolean).join(" · ").slice(0, 64),
       tone: worst ? (worst.tone as "warning" | "danger") : "neutral", tooltip: (alerts.filter((a) => a.tone !== "info").map((a) => a.title).join("\n") || "WD Monitor: nothing needs you").slice(0, 256) } };
 }
 

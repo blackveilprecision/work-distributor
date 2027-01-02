@@ -680,6 +680,21 @@ test("extra cap consumes only spare space after normal starts and stays accounte
   expect(h.sched.queue(hostViews(h.sched)).hosts.find(x=>x.name==="a")?.threads.find(t=>t.id===a)).toMatchObject({requestMb:2000,capMb:2928});
 });
 
+test("the queue shows memory as placement counts it, split without a gap", async () => {
+  for (let i=0;i<5;i++) sample(1000);
+  const a = command({memory:undefined}), view = () => h.sched.queue(hostViews(h.sched)).hosts.find(x=>x.name==="a")!;
+  await ready(h,["a"],{...NEW,memAvailMb:20000});
+  const at = (memAvailMb: number, memMb: number) => h.sched.onHeartbeat(hb("a",{...NEW,memAvailMb,units:[{thread:a,epoch:1,turn:1,running:true,cpuMs:1,memMb,memPeakMb:memMb}]}));
+  at(19500,500);
+  const v = view(), slot = h.sched.snapshot().get("a")!;
+  expect(v).toMatchObject({reservedMb:slot.reserved,currentMb:500,chargedMb:slot.reserved+500,memReserveMb:2048,growthMb:8192-v.threads[0]!.chargedMb!});
+  expect(v.growthMb).toBeGreaterThan(0);
+  expect(v.threads[0]).toMatchObject({id:a,runner:"command",title:"make check",currentMb:500,chargedMb:v.chargedMb!});
+  expect(19500-v.reservedMb!-v.memReserveMb!-v.growthMb!).toBe(v.placeableMb!);
+  at(3000,500);
+  expect(view().placeableMb).toBeLessThan(0);
+});
+
 test("recently quieter projects win ties, age and priority win first", () => {
   const id = sample(1000);
   h.db.run("UPDATE turns SET started=ended-10000 WHERE thread=?",id);

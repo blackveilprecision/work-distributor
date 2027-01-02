@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BUSY, buildView, isOff, newAlerts, splitReasons, type Alert } from "../contrib/orca/wd-monitor/src/model";
+import { BUSY, buildView, gb, isOff, newAlerts, splitReasons, type Alert } from "../contrib/orca/wd-monitor/src/model";
 import { start } from "../contrib/orca/wd-monitor/src/monitor";
 import { BUSY as COORD_BUSY } from "../src/coord/scheduler";
 import type { QueueView } from "../src/shared/types";
@@ -35,6 +35,28 @@ test("a healthy queue raises nothing", () => {
   const v = buildView(queue({ hosts: [host("worker-a", { threads: [thread("t1")] })] }), OPTS, NOW);
   expect(v.alerts).toEqual([]);
   expect(v.status).toMatchObject({ text: "wd 1 running · 0 queued", tone: "neutral" });
+});
+
+test("threads sit under their host with their memory, by tag, title or id", () => {
+  const q = queue({ hosts: [host("worker-a", { threads: [
+    thread("t1", { tag: "build", title: "no", runner: "command", currentMb: 0, chargedMb: 3000, capMb: 8192, memPeakMb: 900 }),
+    thread("t2", { title: "Fix the cart", runner: "claude", paused: true }), thread("t3")] }), host("worker-b", { state: "asleep", threads: [thread("t4")] })] });
+  const v = buildView(q, OPTS, NOW), [a, b] = v.hosts;
+  expect(v.running).toBe(4);
+  expect(a!.threads.map((t) => [t.name, t.runner, t.state])).toEqual([["build", "command", "Running"], ["Fix the cart", "claude", "Paused"], ["t3", "", "Running"]]);
+  expect(a!.threads[0]!.memory).toEqual({ used: 0, charged: 3000, cap: 8192, peak: 900 });
+  expect(a!.threads[2]!.memory).toEqual({ used: null, charged: null, cap: null, peak: null });
+  expect(b!.threads[0]!.state).toBe("No contact");
+});
+
+test("host memory: the coordinator's numbers, unknown when it does not send them, and the last reading of a host that is away", () => {
+  const mem = { memTotalMb: 32000, memAvailMb: 20000, lastSeenAt: NOW - 3 * 60 * MIN }, full = { reservedMb: 4000, currentMb: 9000, chargedMb: 13000, memReserveMb: 2048, growthMb: 0, placeableMb: 13952 };
+  const of = (over: object) => buildView(queue({ hosts: [host("worker-a", over)] }), OPTS, NOW).hosts[0]!;
+  expect(of({ ...mem, ...full }).memory).toEqual({ total: 32000, used: 12000, wdUsed: 9000, charged: 13000, unused: 4000, reserve: 2048, growth: 0, left: 13952 });
+  expect(of(mem).memory).toEqual({ total: 32000, used: 12000, wdUsed: null, charged: null, unused: null, reserve: null, growth: null, left: null });
+  expect(of({ ...mem, ...full, state: "lost" })).toMatchObject({ live: false, seenAt: mem.lastSeenAt, state: "Lost", memory: { used: 12000 } });
+  expect(of({ state: "lost", memTotalMb: 0, memAvailMb: 0, lastSeenAt: null })).toMatchObject({ live: false, seenAt: null, memory: null });
+  expect([gb(null), gb(0), gb(1536), gb(-512), gb(65536)]).toEqual(["–", "0 GB", "1.5 GB", "-0.5 GB", "64 GB"]);
 });
 
 test("a lost host needs attention unless it is scheduled off", () => {
