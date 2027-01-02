@@ -17,7 +17,7 @@ export interface OrcaLike {
   storage: { get(key: string): Promise<unknown>; set(key: string, value: any): Promise<unknown> };
 }
 
-const EVERY_MS = 10_000;
+const EVERY_MS = 15_000;   // how often an agent reports to the coordinator
 
 async function get(path: string): Promise<any> {
   // Read at every call, so a new token or address needs no restart.

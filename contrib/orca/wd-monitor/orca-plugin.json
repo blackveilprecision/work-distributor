@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "wd-monitor",
   "name": "WD Monitor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "What wd runs, what waits and why, its hosts and accounts, and an alert when something needs you. Read-only.",
   "engines": { "orca": ">=1.4.248" },
   "execution": "trusted-worker",
