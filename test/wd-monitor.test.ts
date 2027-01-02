@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BUSY, buildView, isOff, newAlerts, splitReasons, type Alert } from "../contrib/orca/wd-monitor/src/model";
+import { BUSY, buildView, gb, isOff, memoryLine, newAlerts, shortReason, splitReasons, usedOf, type Alert } from "../contrib/orca/wd-monitor/src/model";
 import { start } from "../contrib/orca/wd-monitor/src/monitor";
 import { BUSY as COORD_BUSY } from "../src/coord/scheduler";
 import type { QueueView } from "../src/shared/types";
@@ -35,6 +35,71 @@ test("a healthy queue raises nothing", () => {
   const v = buildView(queue({ hosts: [host("worker-a", { threads: [thread("t1")] })] }), OPTS, NOW);
   expect(v.alerts).toEqual([]);
   expect(v.status).toMatchObject({ text: "wd 1 running · 0 queued", tone: "neutral" });
+});
+
+test("threads sit under their host with their memory, by tag, title or id", () => {
+  const q = queue({ hosts: [host("worker-a", { threads: [
+    thread("t1", { tag: "build", title: "no", runner: "command", currentMb: 0, chargedMb: 3000, capMb: 8192, memPeakMb: 900 }),
+    thread("t2", { title: "Fix the cart", runner: "claude", paused: true }), thread("t3")] }), host("worker-b", { state: "asleep", threads: [thread("t4")] })] });
+  const v = buildView(q, OPTS, NOW), [a, b] = v.hosts;
+  expect(v.running).toBe(4);
+  expect(a!.threads.map((t) => [t.name, t.runner, t.state])).toEqual([["build", "command", "Running"], ["Fix the cart", "claude", "Paused"], ["t3", "", "Running"]]);
+  expect(a!.threads[0]!.memory).toEqual({ used: 0, charged: 3000, cap: 8192, peak: 900 });
+  expect(a!.threads[2]!.memory).toEqual({ used: null, charged: null, cap: null, peak: null });
+  expect(b!.threads[0]!.state).toBe("No contact");
+});
+
+test("host memory: the coordinator's numbers, unknown when it does not send them, and the last reading of a host that is away", () => {
+  const mem = { memTotalMb: 32000, memAvailMb: 20000, lastSeenAt: NOW - 3 * 60 * MIN }, full = { reservedMb: 4000, currentMb: 9000, chargedMb: 13000, memReserveMb: 2048, growthMb: 0, placeableMb: 13952 };
+  const of = (over: object) => buildView(queue({ hosts: [host("worker-a", over)] }), OPTS, NOW).hosts[0]!;
+  expect(of({ ...mem, ...full }).memory).toEqual({ total: 32000, used: 12000, wdUsed: 9000, charged: 13000, unused: 4000, reserve: 2048, growth: 0, left: 13952 });
+  expect(of(mem).memory).toEqual({ total: 32000, used: 12000, wdUsed: null, charged: null, unused: null, reserve: null, growth: null, left: null });
+  expect(of({ ...mem, ...full, state: "lost" })).toMatchObject({ live: false, seenAt: mem.lastSeenAt, state: "Lost", memory: { used: 12000 } });
+  expect(of({ state: "lost", memTotalMb: 0, memAvailMb: 0, lastSeenAt: null })).toMatchObject({ live: false, seenAt: null, memory: null });
+  expect([gb(null), gb(0), gb(1536), gb(-512), gb(65536)]).toEqual(["–", "0 GB", "1.5 GB", "-0.5 GB", "64 GB"]);
+});
+
+test("the memory lines are short, and never show unknown as 0", () => {
+  const m = { total: 65536, used: 22528, wdUsed: null, charged: null, unused: 13312, reserve: 2048, growth: 0, left: 20480 }, t = { cap: null, peak: null };
+  expect(memoryLine(m)).toEqual(["22 of 64 GB used", "+13 reserved", "20 left"]);
+  expect(memoryLine({ ...m, unused: 0, left: -3072 })).toEqual(["22 of 64 GB used", "3 over"]);
+  expect(memoryLine({ ...m, unused: null })).toEqual(["22 of 64 GB used", "unknown reserved", "20 left"]);
+  expect(memoryLine({ ...m, unused: null, left: null })).toEqual(["22 of 64 GB used", "rest unknown"]);
+  expect([usedOf({ ...t, used: 3072, charged: 8500 }), usedOf({ ...t, used: 0, charged: null }), usedOf({ ...t, used: null, charged: 1024 }), usedOf({ ...t, used: null, charged: null })])
+    .toEqual(["3 / 8.3 GB", "0 / ? GB", "? / 1 GB", "memory unknown"]);
+});
+
+test("a problem shows once: on its host or thread, with hosts in trouble first and the ones with nothing to show in one line", () => {
+  const v = buildView(queue({ freeze: { note: "moving", until: null }, hosts: [host("worker-a", { state: "asleep", repos: { "acme/shop": "disk 3% free" } }), host("worker-f"), host("worker-b", { repos: { "acme/shop": "disk 3% free" } }),
+    host("worker-c", { state: "lost", threads: [thread("t1")] }), host("worker-d", { state: "lost" }), host("worker-e", { state: "refused", reason: "wrong token" })] }), OPTS, NOW);
+  expect(v.hosts.map((h) => [h.name, h.brief, h.note])).toEqual([["worker-b", false, "Too little disk to start anything new"], ["worker-c", false, ""], ["worker-d", true, ""], ["worker-e", false, "wrong token"], ["worker-f", false, ""], ["worker-a", true, ""]]);
+  expect(v.alerts.filter((a) => !a.inPlace).map((a) => a.key)).toEqual(["freeze"]);
+  expect(v.alerts.length).toBe(5);
+});
+
+test("a stuck thread is in the waiting list however many wait before it", () => {
+  const v = buildView(queue({ queued: [...Array.from({ length: 55 }, (_, i) => queued(`t${i}`, "worker-a: memory 1 MB free")), queued("stuck", "worker-a: lacks label gpu")] }), OPTS, NOW);
+  expect(v.waiting.slice(0, 3).map((w) => w.id)).toEqual(["stuck", "t0", "t1"]);
+  expect([v.waiting.length, v.moreWaiting]).toEqual([50, 6]);
+  expect(v.alerts.map((a) => [a.key, a.inPlace])).toEqual([["stuck:stuck", true]]);
+});
+
+test("waiting work gives one short reason in plain words", () => {
+  const short = (w: string | null, kind: "queued" | "followUps" = "queued") => buildView(queue({ hosts: ["worker-a", "worker-b", "worker-c"].map((n) => host(n)),
+    [kind]: [kind === "queued" ? queued("t1", w) : { ...queued("t1", w), texts: ["more"] }] }), OPTS, NOW).waiting[0]!.short;
+  expect(short(null)).toBe("Starts next");
+  expect(short("worker-a: memory 900 MB free, needs 8000+2048; worker-b: draining")).toBe("Waiting for memory on worker-a");
+  expect(short("worker-a: full 4/4; worker-b: full 2/2")).toBe("Waiting for a free slot on worker-a or worker-b");
+  expect(short("worker-a: cpu 8 of 8 cores requested, needs 2; worker-b: load 9 > 4; worker-c: 1 paused turn resume first")).toBe("Waiting for CPU on 3 hosts");
+  expect(short("worker-a: lacks label gpu; worker-b: lacks label gpu")).toBe("No host can take it: lacks label gpu");
+  expect(short("worker-a: lacks label gpu; worker-b: draining")).toBe("No host can take it");
+  expect(short("host worker-b: draining", "followUps")).toBe("worker-b is draining");
+  expect(short("current turn still running", "followUps")).toBe("Current turn still running");
+  // Each reason the coordinator calls busy has words of its own.
+  for (const w of ["full 1/1", "memory 1 MB free", "cpu pressure 90%", "load 9 > 4", "2 paused turns resume first", "waiting for a heartbeat after its last start", "held for t-9", "doctor not run yet", "frozen", "project paused"]) {
+    expect(BUSY.test(w)).toBe(true);
+    expect(shortReason([{ host: "worker-a", why: w }], false)).not.toBe(`worker-a: ${w}`);
+  }
 });
 
 test("a lost host needs attention unless it is scheduled off", () => {

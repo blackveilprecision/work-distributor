@@ -123,6 +123,9 @@ type Slot = { row: HostRow; hb: Heartbeat; max: number | null; drain: boolean; o
 // A thread's place in the plan: the host it starts on next tick (null: none), each host's reason when not, the host it holds.
 type Placed = { t: ThreadRow; est: Est; host: Slot | null; why: Record<string, string>; holds: string | null; expectedStartAt?: number };
 const whyText = (why: Record<string, string>) => Object.entries(why).map(([n, w]) => `${n}: ${w}`).join("; ") || "no host has reported";
+// What a host has left for new work.
+const placeable = (s: Slot, memReserveMb: number) => s.hb.probe.memAvailMb - s.reserved - growthRoom(s.growth) - memReserveMb;
+const titleOf = (t: ThreadRow) => (t.tag ? undefined : t.prompt?.trim().split("\n")[0]!.slice(0, 80) || undefined);
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$/;
 // PUT /hosts/:name/schedule's body as stored; tz defaults to the coordinator's zone.
@@ -1457,7 +1460,7 @@ export class Scheduler {
     // Only allocate bursts once every ordinary start has been booked.
     for (const {t, host:s, est:e} of queued) {
       if (!s || !t.mem_burst || s.hb.probe.os !== "linux" || hold?.host === s.row.name) continue;
-      const room = s.hb.probe.memAvailMb - s.reserved - growthRoom(s.growth) - this.cfg.floors.memReserveMb;
+      const room = placeable(s, this.cfg.floors.memReserveMb);
       e.burst = Math.max(0, Math.min(t.mem_burst, room, Math.floor(s.hb.probe.memTotalMb * 0.9)-e.mb));
       s.reserved += e.burst;
     }
@@ -1554,7 +1557,7 @@ export class Scheduler {
     const now = this.now(), until = this.holdOf(""), base = this.snapshot(), p = this.plan(base);
     const accountHolds = Object.fromEntries(this.db.all<{ k: string; v: string }>("SELECT k,v FROM meta WHERE k LIKE 'hold:%'")
       .filter((m) => Number(m.v) > now).map((m) => [m.k.slice(5), Number(m.v)]));
-    const entry = (t: ThreadRow, since: number, waiting: string | null) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, host: t.host, since, waiting });
+    const entry = (t: ThreadRow, since: number, waiting: string | null) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, title: titleOf(t), runner: t.runner ?? "claude" as const, host: t.host, since, waiting });
     const queued = p.queued.map(({ t, est, host, why, holds, expectedStartAt }) =>
       ({ ...entry(t, t.created, host ? null : whyText(why)), priority: !!t.priority, estimateMb: est.mb, memorySource: est.memorySource, memorySamples: est.memorySamples, memoryReason: t.mem_reason ?? undefined, holds, expectedStartAt, prompt: t.prompt.slice(0, 500) }));
     const followUps = this.db.all<ThreadRow & { count: number; first: number }>(
@@ -1573,12 +1576,14 @@ export class Scheduler {
     const repoIds = Object.keys(this.repos()).sort(), elig = Object.fromEntries(repoIds.map((r) => [r, this.eligibility(r, base)]));
     const running = this.db.all<ThreadRow & { started: number; est_mb: number; mem_max: number; cpu_rate: number; mem_peak: number; paused_at: number | null }>(
       "SELECT t.*, u.started, u.est_mb, u.mem_max, u.cpu_rate, u.mem_peak, u.paused_at FROM threads t JOIN turns u ON u.thread=t.id AND u.n=t.turns WHERE t.state='running' ORDER BY u.started");
+    const memory = (s?: Slot) => s && { reservedMb: s.reserved, currentMb: s.currentMb, chargedMb: [...s.releases.values()].reduce((n, r) => n + r.mb, 0),
+      memReserveMb: this.cfg.floors.memReserveMb, growthMb: growthRoom(s.growth), placeableMb: placeable(s, this.cfg.floors.memReserveMb) };
     return {
       notices: this.notices(), freeze: this.freeze(), holdUntil: now < until ? until : null, accountHolds, queued, followUps, idle, silentCallers,
-      hosts: hosts.map((h) => ({ ...h, reservedMb: base.get(h.name)?.reserved, currentMb: base.get(h.name)?.currentMb, threads: running.filter((t) => t.host === h.name)
-        .map((t) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, turn: t.turns, startedAt: t.started,
+      hosts: hosts.map((h) => ({ ...h, ...memory(base.get(h.name)), threads: running.filter((t) => t.host === h.name)
+        .map((t) => ({ id: t.id, caller: t.caller, repo: t.repo, tag: t.tag, title: titleOf(t), runner: t.runner ?? "claude" as const, turn: t.turns, startedAt: t.started,
           activity: steps(this.db, t.id, t.turns, { n: 1, results: false }).steps[0] ?? null,
-          requestMb: t.est_mb, memoryReason: t.mem_reason ?? undefined, capMb: t.mem_max,
+          chargedMb: base.get(h.name)?.releases.get(turnKey({ thread: t.id, epoch: t.epoch, turn: t.turns }))?.mb, requestMb: t.est_mb, memoryReason: t.mem_reason ?? undefined, capMb: t.mem_max,
           currentMb: base.get(h.name)?.hb.units.find(u => u.thread === t.id && u.epoch === t.epoch && u.turn === t.turns)?.memMb,
           cpu: Math.round(t.cpu_rate * 10) / 10, memPeakMb: t.mem_peak, paused: !!t.paused_at })),
         repos: Object.fromEntries(repoIds.map((r) => [r, h.name in elig[r] ? elig[r][h.name] : "never seen"])) })),

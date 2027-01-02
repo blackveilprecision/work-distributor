@@ -23,12 +23,27 @@ h2 span { color: var(--orca-muted-foreground); font-weight: 400; margin-left: 4p
 .alert { border-left: 3px solid currentColor; }
 .alert p { color: var(--orca-card-foreground); }
 .alert p.dim { color: var(--orca-muted-foreground); }
-.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 8px 0; }
-.big { font: 600 20px/1.2 var(--orca-font-mono); }
-.big + span { margin-left: 5px; }
-.bar { height: 3px; border-radius: 2px; background: var(--orca-muted); margin: 5px 0; overflow: hidden; }
-.bar i { display: block; height: 100%; background: currentColor; }
 button.row { all: unset; display: block; width: 100%; box-sizing: border-box; cursor: pointer; }
 button.row:hover .name { text-decoration: underline; }
+/* Every row opens its detail; the mark turns when it is open. */
+button.row > .line:first-child::after { content: "›"; content: "›" / ""; flex: none; width: 6px; color: var(--orca-muted-foreground); }
+button.row[aria-expanded="true"] > .line:first-child::after { transform: rotate(90deg); }
 button.row:focus-visible { outline: 2px solid var(--orca-ring); outline-offset: 4px; border-radius: 4px; }
 .more { border-top: 1px solid var(--orca-border); margin-top: 8px; padding-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+/* Each part of the memory bar has its own pattern, so it reads without colour: solid, stripes, dots, empty. */
+main { --mem: #2a78d6; }
+.dark main { --mem: #3987e5; }
+.membar { display: flex; gap: 2px; height: 12px; margin: 6px 0 4px; border-radius: 3px; overflow: hidden; box-shadow: inset 0 0 0 1px var(--orca-border); }
+.membar i { display: block; flex: none; min-width: 2px; }
+.membar.old { opacity: .5; }
+.used { background: var(--mem); }
+.unused { background: repeating-linear-gradient(135deg, var(--mem) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1px var(--mem); }
+.kept { background: radial-gradient(var(--orca-muted-foreground) 1px, transparent 1.2px) 0 0 / 4px 4px; box-shadow: inset 0 0 0 1px var(--orca-border); }
+.key.left { box-shadow: inset 0 0 0 1px var(--orca-muted-foreground); }
+.legend { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.legend > span { display: flex; align-items: center; gap: 5px; }
+.figures { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.key { flex: none; width: 10px; height: 10px; border-radius: 2px; }
+.threads { border-top: 1px solid var(--orca-border); margin-top: 10px; padding-top: 8px; display: flex; flex-direction: column; gap: 10px; }
+.thread { border-left: 2px solid var(--orca-border); padding-left: 10px; }
+@media (forced-colors: active) { .membar, .membar i, .key { forced-color-adjust: none; } }
